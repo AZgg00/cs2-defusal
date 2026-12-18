@@ -887,7 +887,12 @@ export class MultiplayerManager {
     }
 
     if (rolePref === 'client') {
-      // 未找到该房间号的在线房主
+      // 未找到该房间号的在线房主：彻底清理本次信令连接，绝不残留假房主状态
+      if (this.sigBus === bus) { bus.close(); this.sigBus = null; this.activeBrokers = []; }
+      this.p2pRole = '';
+      this.room = null;
+      this.hostRoom = null;
+      this.connected = false;
       return false;
     }
 
@@ -1462,10 +1467,10 @@ export class MultiplayerManager {
     this.activeBrokers = [];
     this._hostProbeResolver = null;
     this._cleanupSocket();
+    this.room = null;
+    this.hostRoom = null;
+    this.p2pRole = '';
     if (leaveMatch) {
-      this.room = null;
-      this.hostRoom = null;
-      this.p2pRole = '';
       this.game.netRole = 'offline';
       this.clientMeta.clear();
       this._clearFlyMeshes();
