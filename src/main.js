@@ -174,13 +174,19 @@ game.getLocalMuzzle = () => {
   return _muzOut.copy(camera.position).add(_muzLocal);
 };
 function resize() {
-  renderer.setSize(innerWidth, innerHeight, false);
-  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  const ar = settings.aspectRatio || 'native';
+  let w = innerWidth, h = innerHeight;
+  if (ar === '4:3') w = h * (4/3);
+  else if (ar === '16:9') w = h * (16/9);
+  else if (ar === '16:10') w = h * (16/10);
+
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
   vm.camera.aspect = camera.aspect; vm.camera.updateProjectionMatrix();
   if (composer) {
     const pr = renderer.getPixelRatio();
-    composer.setSize(innerWidth, innerHeight);
-    gtao?.setSize(Math.max(1, Math.floor(innerWidth * pr * 0.5)), Math.max(1, Math.floor(innerHeight * pr * 0.5)));
+    composer.setSize(w, h);
+    gtao?.setSize(Math.max(1, Math.floor(w * pr * 0.5)), Math.max(1, Math.floor(h * pr * 0.5)));
   }
 }
 
@@ -208,7 +214,12 @@ function computeTargetDpr() {
 function renderedResolutionText() {
   const pr = renderer.getPixelRatio();
   const pct = Math.round((settings.resScale ?? 1.0) * 100);
-  return `${Math.round(innerWidth * pr)} × ${Math.round(innerHeight * pr)} (${pct}%)`;
+  const ar = settings.aspectRatio || 'native';
+  let w = innerWidth, h = innerHeight;
+  if (ar === '4:3') w = h * (4/3);
+  else if (ar === '16:9') w = h * (16/9);
+  else if (ar === '16:10') w = h * (16/10);
+  return `${Math.round(w * pr)} × ${Math.round(h * pr)} (${pct}%)`;
 }
 function applyDpr() {
   baseDpr = computeTargetDpr();
@@ -1701,6 +1712,9 @@ function settingsMenu(back) {
         </div>
       </div>
     </div>
+    <div class="row"><label>画面比例 (拉伸)</label>
+      <div class="seg" id="s-aspect">${[['native', '自动适应'], ['16:9', '16:9 宽屏'], ['16:10', '16:10'], ['4:3', '4:3 经典 (人物拉宽)']].map(([k, l]) => `<button data-ar="${k}" class="${(s.aspectRatio || 'native') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </div>
     <div class="row"><label>目标帧率</label><div class="seg" id="s-fpscap">${[[120, '120 FPS（高刷推荐）'], [144, '144 FPS'], [240, '240 FPS'], [60, '60 FPS'], [0, '浏览器默认']].map(([v, lbl]) => `<button data-fps="${v}" class="${(s.targetFps ?? 120) === v ? 'on' : ''}">${lbl}</button>`).join('')}</div></div>
     <div class="row"><label>画质</label><div class="seg" id="s-q">${['high', 'medium', 'low'].map(q => `<button data-q="${q}" class="${s.quality === q ? 'on' : ''}">${{ high: '高（软阴影 + 环境反射）', medium: '均衡（推荐高帧）', low: '竞技（极速）' }[q]}</button>`).join('')}</div></div>
     <div class="row"><label>人物建模</label><div class="seg" id="s-char">${['realistic', 'classic'].map(c => `<button data-cs="${c}" class="${(s.characterStyle || 'realistic') === c ? 'on' : ''}">${{ realistic: '写实人体（新）', classic: '经典原版（保留）' }[c]}</button>`).join('')}</div></div>
@@ -1803,6 +1817,10 @@ function settingsMenu(back) {
   });
   m.querySelectorAll('#s-rzpre button').forEach(b => b.onclick = () => {
     s.radarZoom = +b.dataset.rzp; $('#s-rz').value = s.radarZoom; upd(); saveSettings();
+  });
+  m.querySelectorAll('#s-aspect button').forEach(b => b.onclick = () => {
+    s.aspectRatio = b.dataset.ar; m.querySelectorAll('#s-aspect button').forEach(x => x.classList.toggle('on', x === b));
+    resize(); syncResUi(); saveSettings();
   });
   m.querySelectorAll('input').forEach(i => { if (!i.oninput) i.oninput = upd; i.onchange = upd; });
   m.querySelectorAll('#s-fpscap button').forEach(b => b.onclick = () => { s.targetFps = +b.dataset.fps; m.querySelectorAll('#s-fpscap button').forEach(x => x.classList.toggle('on', x === b)); saveSettings(); restartLoop(); });
