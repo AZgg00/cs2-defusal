@@ -375,19 +375,18 @@ button, a, label { touch-action: manipulation; }
 .touch-ui { position: fixed; inset: 0; z-index: 15; pointer-events: none; }
 .t-joy-zone { position: absolute; left: 0; bottom: 0; width: 42vw; height: 62vh; pointer-events: auto; }
 .t-look-zone { position: absolute; right: 0; top: 0; width: 62vw; height: 100vh; pointer-events: auto; }
-.t-joy-base { position: absolute; left: 118px; top: calc(100% - 148px); width: 132px; height: 132px; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,0.06), rgba(15,18,24,0.34)); border: 2px solid rgba(255,255,255,0.22); opacity: 0.65; transition: opacity 0.12s; pointer-events: none; }
+.t-joy-base { position: absolute; left: 118px; top: calc(100% - 178px); width: 132px; height: 132px; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,0.06), rgba(15,18,24,0.34)); border: 2px solid rgba(255,255,255,0.22); opacity: 0.65; transition: opacity 0.12s; pointer-events: none; }
 .t-joy-base.active { opacity: 0.96; border-color: rgba(240,184,74,0.72); }
 .t-joy-ring { position: absolute; left: 50%; top: 50%; width: 68px; height: 68px; transform: translate(-50%, -50%); border-radius: 50%; border: 1px dashed rgba(255,255,255,0.22); }
 .t-joy-knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle at 35% 35%, rgba(255,230,150,0.92), rgba(215,155,40,0.82)); box-shadow: 0 3px 12px rgba(0,0,0,0.65); }
 
-.t-topbar { position: absolute; top: max(8px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); display: flex; gap: 5px; pointer-events: auto; z-index: 4; flex-wrap: wrap; justify-content: flex-end; max-width: 31vw; }
-.t-pill { background: rgba(14,17,22,0.86); border: 1px solid rgba(255,255,255,0.24); color: #eaeef5; font: 700 11px/1 "PingFang SC", "Helvetica Neue", Arial; padding: 7px 9px; border-radius: 14px; cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,0.1), 0 2px 6px rgba(0,0,0,0.45); }
+.t-pill { position: absolute; background: rgba(14,17,22,0.86); border: 1px solid rgba(255,255,255,0.24); color: #eaeef5; font: 700 11px/1 "PingFang SC", "Helvetica Neue", Arial; padding: 7px 10px; border-radius: 14px; cursor: pointer; pointer-events: auto; z-index: 4; white-space: nowrap; box-shadow: inset 0 1px 0 rgba(255,255,255,0.1), 0 2px 6px rgba(0,0,0,0.45); }
 .t-pill:active, .t-pill.held { transform: scale(0.95); background: rgba(240,184,74,0.35); border-color: #ffd24a; }
 .t-pill.buy.ready { background: rgba(56,145,62,0.82); border-color: #a6f79c; color: #fff; box-shadow: 0 0 12px rgba(120,235,105,0.45); }
-.t-pill.cov { border-color: rgba(235,75,75,0.65); color: #ff9c9c; }
-.t-pill.gyro.on { background: rgba(34,112,185,0.78); border-color: #7cc4ff; color: #fff; }
-.t-pill.gyro.warn { background: rgba(205,130,22,0.85); border-color: #ffe082; color: #fff; }
-.t-pill.gyro.off { opacity: 0.68; }
+.t-map { left: 14px; top: 210px; font-size: 10px; padding: 5px 8px; opacity: 0.9; }
+.t-tab { left: max(14px, env(safe-area-inset-left)); top: 324px; }
+.t-buy { left: calc(max(14px, env(safe-area-inset-left)) + 84px); top: 324px; }
+.t-set { left: max(14px, env(safe-area-inset-left)); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 52px); }
 
 .t-btn { position: absolute; border-radius: 50%; background: rgba(16,20,26,0.62); border: 2px solid rgba(255,255,255,0.32); color: #fff; font: 800 17px/1.05 "PingFang SC", Arial; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; pointer-events: auto; z-index: 4; box-shadow: 0 4px 14px rgba(0,0,0,0.45); }
 .t-btn span { font-size: 10px; font-weight: 700; color: rgba(255,255,255,0.86); }
@@ -401,8 +400,8 @@ button, a, label { touch-action: manipulation; }
 .t-duck { right: calc(max(16px, env(safe-area-inset-right)) + 14px); bottom: calc(max(16px, env(safe-area-inset-bottom)) + 18px); width: 58px; height: 58px; }
 .t-reload { right: calc(max(26px, env(safe-area-inset-right)) + 176px); bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64px); width: 56px; height: 56px; }
 .t-ctx { right: calc(max(26px, env(safe-area-inset-right)) + 164px); bottom: calc(max(16px, env(safe-area-inset-bottom)) + 142px); width: 68px; height: 68px; background: rgba(225,160,25,0.82); border-color: #ffe88a; box-shadow: 0 0 16px rgba(255,200,60,0.55); }
-.t-fire-left { left: max(18px, env(safe-area-inset-left)); top: 348px; width: 66px; height: 66px; background: radial-gradient(circle, rgba(235,72,58,0.58), rgba(135,28,22,0.64)); border-color: rgba(255,155,135,0.7); }
-.t-walk { left: calc(max(18px, env(safe-area-inset-left)) + 96px); top: 355px; width: 54px; height: 54px; }
+.t-fire-left { left: max(18px, env(safe-area-inset-left)); top: 372px; width: 66px; height: 66px; background: radial-gradient(circle, rgba(235,72,58,0.58), rgba(135,28,22,0.64)); border-color: rgba(255,155,135,0.7); }
+.t-walk { left: calc(max(18px, env(safe-area-inset-left)) + 96px); top: 379px; width: 54px; height: 54px; }
 
 .t-wbar { position: absolute; bottom: max(10px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 5px; background: rgba(12,15,20,0.86); border: 1px solid rgba(255,255,255,0.2); padding: 5px 8px; border-radius: 12px; pointer-events: auto; z-index: 4; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 4px 12px rgba(0,0,0,0.5); }
 .t-wbar button { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); color: #e8ecf2; font: 700 12px/1 "PingFang SC", Arial; padding: 8px 10px; border-radius: 7px; cursor: pointer; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -414,7 +413,7 @@ button, a, label { touch-action: manipulation; }
 .t-wbar .tw-act { font-size: 11px; color: #cfd6e0; padding: 8px 8px; }
 .t-wbar .tw-sep { width: 1px; height: 20px; background: rgba(255,255,255,0.16); margin: 0 2px; }
 
-body.touch-mode .killfeed { top: 74px; }
+body.touch-mode .killfeed { top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); }
 body.touch-mode .killcards-wrap { bottom: 60px; }
 body.touch-mode .vitals { left: 10px; bottom: 8px; padding: 6px 18px 8px 12px; transform: scale(0.88); transform-origin: left bottom; }
 body.touch-mode .ammo { right: 96px; bottom: 8px; padding: 6px 14px 8px 24px; transform: scale(0.88); transform-origin: right bottom; }
@@ -424,10 +423,9 @@ body.touch-mode .menu .panel { max-height: 92vh; max-height: 92dvh; overflow-y: 
 /* ---------------- 触屏自定义键位布局、底栏拆开、编辑器与键位码库 ---------------- */
 .te-backdrop { display: none; }
 .t-cpos { right: auto !important; bottom: auto !important; margin: 0 !important; transform: translate(-50%, -50%) scale(var(--ts, 1)) !important; opacity: var(--ta, 1); }
-.t-btn.t-cpos.held, .t-btn.t-cpos:active { transform: translate(-50%, -50%) scale(calc(var(--ts, 1) * 0.94)) !important; }
+.t-btn.t-cpos.held, .t-btn.t-cpos:active, .t-pill.t-cpos.held, .t-pill.t-cpos:active { transform: translate(-50%, -50%) scale(calc(var(--ts, 1) * 0.94)) !important; }
 #t-joy-base.t-cpos { position: fixed !important; opacity: calc(var(--ta, 1) * 0.68); }
 #t-joy-base.t-cpos.active { opacity: var(--ta, 1); }
-#t-topbar.t-cpos { max-width: none; }
 
 .t-wbar.split { transform: none !important; left: 0 !important; top: 0 !important; right: 0 !important; bottom: 0 !important; width: auto !important; height: auto !important; background: transparent !important; border: none !important; padding: 0 !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; pointer-events: none !important; }
 .t-wbar.split .tw-sep { display: none !important; }
@@ -442,11 +440,11 @@ body.touch-editing #hud { opacity: 0.35; pointer-events: none !important; }
 .touch-ui.editing #t-joy-zone, .touch-ui.editing #t-look-zone { pointer-events: none !important; }
 .touch-ui.editing #t-joy-base { pointer-events: auto !important; z-index: 4; }
 .touch-ui.editing #tw-c4, .touch-ui.editing #tb-ctx { display: flex !important; opacity: 0.92; }
-.touch-ui.editing #t-topbar > button, .touch-ui.editing #t-wbar:not(.split) > button { pointer-events: none !important; }
-.touch-ui.editing .t-btn, .touch-ui.editing #t-joy-base, .touch-ui.editing #t-topbar, .touch-ui.editing #t-wbar:not(.split), .touch-ui.editing #t-wbar.split > button { cursor: move; outline: 1.5px dashed rgba(255,220,120,0.65); outline-offset: 2px; }
+.touch-ui.editing #t-wbar:not(.split) > button { pointer-events: none !important; }
+.touch-ui.editing .t-btn, .touch-ui.editing #t-joy-base, .touch-ui.editing .t-movable, .touch-ui.editing #t-wbar:not(.split), .touch-ui.editing #t-wbar.split > button { cursor: move; outline: 1.5px dashed rgba(255,220,120,0.65); outline-offset: 2px; }
 .touch-ui.editing .te-active { outline: 2.5px solid #ffd24a !important; box-shadow: 0 0 18px rgba(255,210,74,0.75) !important; z-index: 8 !important; }
 
-.te-bar { position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 48px); left: 50%; transform: translateX(-50%); z-index: 40; width: min(720px, 94vw); background: rgba(12,15,22,0.92); border: 1px solid rgba(240,184,74,0.6); border-radius: 10px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 12px 32px rgba(0,0,0,0.7); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); pointer-events: auto; text-shadow: none; }
+.te-bar { position: fixed; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40; width: min(720px, 94vw); background: rgba(12,15,22,0.92); border: 1px solid rgba(240,184,74,0.6); border-radius: 10px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 12px 32px rgba(0,0,0,0.7); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); pointer-events: auto; text-shadow: none; }
 .te-bar.dock-bottom { top: auto; bottom: max(10px, env(safe-area-inset-bottom)); }
 .te-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .te-head { justify-content: space-between; }

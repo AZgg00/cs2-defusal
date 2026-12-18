@@ -295,7 +295,7 @@ export class HUD {
       if (me.slot === 'c4' && g.phase === 'live') hint = g.map.inSite(me.pos) ? (isTouch ? '按住右侧 <b>安放C4</b> 或 <b>开火</b> 下包' : '按住 <b>左键</b> 安放炸弹') : '前往 <b>A</b> 或 <b>B</b> 包点安放炸弹';
       else if (me.team === 'CT' && planted && me.pos.distanceTo(g.bomb.pos) < 72 && me.defuseT === 0) hint = isTouch ? '按住右侧 <b>拆包</b> 按钮拆除炸弹' : '按住 <b>E</b> 拆除炸弹';
       else if (me.inv.c4 && g.phase === 'live' && g.map.inSite(me.pos)) hint = isTouch ? '点击 <b>安放C4</b> 下包' : '按 <b>5</b> 切换到 C4';
-      else if (g.phase === 'freeze' && g.round <= 1 && g.phaseT > ROUND.freeze - 6) hint = isTouch ? '点击顶部 <b>🛒 购买</b> 买枪 · 点击 <b>🔥 红皮/刀</b> 换肤' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
+      else if (g.phase === 'freeze' && g.round <= 1 && g.phaseT > ROUND.freeze - 6) hint = isTouch ? '点击左下 <b>🛒 商店</b> 买枪与换红皮/刀' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
       if (!hint) {
         this._lookT = (this._lookT || 0) - dt;
         if (this._lookT <= 0) { this._lookT = 0.08; this._lookIdx = g.lookDropped ? g.lookDropped(me) : -1; }
@@ -767,7 +767,7 @@ export class HUD {
       return `<button class="brefund ${ok ? '' : 'used'}" data-ri="${i}" ${ok ? '' : 'disabled'} title="${ok ? '撤回并全额退款' : '已使用/已丢弃，无法撤回'}"><span>${it?.name || e.id}</span><b>$${e.price}</b><i>${ok ? '↩ 撤回' : '不可撤回'}</i></button>`;
     }).join('') : '<span class="bnone">本回合尚未购买任何物品</span>';
     const anyRefund = bought.some(e => g.canRefund(me, e));
-    this.buyEl.innerHTML = `<div class="btitle"><span>购买菜单</span><span class="bmoney">$${me.money}</span><span class="bmin">下回合最低 $${g.minNextMoney(me)}</span><span class="btime"></span><button type="button" class="bknife-btn primary" id="b-close-top" style="margin-left:10px">✕ 关闭</button></div><div class="bcols">${cols}</div><div class="bbought"><span class="blbl">本回合已购买</span><div class="blist">${boughtHtml}</div>${anyRefund ? '<button type="button" class="brefund-all" id="refund-all">↩ 全部撤回</button>' : ''}</div><div class="bfoot"><span>点击购买 · 右键已购物品或点「撤回」退款 · 数字键 [类别][物品] 快速购买 · B / Esc 关闭</span><div class="kacts"><button type="button" class="bknife-btn covert" id="open-knives">🔥 武器隐秘红皮 / ★ CS2 刀具库 [K]</button><button type="button" class="bknife-btn primary" id="b-close">完成 / 返回</button></div></div>`;
+    this.buyEl.innerHTML = `<div class="btitle"><span>购买菜单</span><span class="bmoney">$${me.money}</span><span class="bmin">下回合最低 $${g.minNextMoney(me)}</span><span class="btime"></span><button type="button" class="bknife-btn covert" id="open-knives-top" style="margin-left:10px">🔥 红皮 / 刀库</button><button type="button" class="bknife-btn primary" id="b-close-top" style="margin-left:8px">✕ 关闭</button></div><div class="bcols">${cols}</div><div class="bbought"><span class="blbl">本回合已购买</span><div class="blist">${boughtHtml}</div>${anyRefund ? '<button type="button" class="brefund-all" id="refund-all">↩ 全部撤回</button>' : ''}</div><div class="bfoot"><span>点击购买 · 右键已购物品或点「撤回」退款 · 数字键 [类别][物品] 快速购买 · B / Esc 关闭</span><div class="kacts"><button type="button" class="bknife-btn covert" id="open-knives">🔥 武器隐秘红皮 / ★ CS2 刀具库 [K]</button><button type="button" class="bknife-btn primary" id="b-close">完成 / 返回</button></div></div>`;
     this.buyEl.querySelectorAll('.bitem').forEach(b => {
       b.onclick = () => { if (g.requestBuy ? g.requestBuy(me, b.dataset.id) : g.buy(me, b.dataset.id)) this.renderBuy(); };
       // CS2：在购买菜单里右键已购买的物品即可卖回
@@ -794,8 +794,11 @@ export class HUD {
       }
       this.renderBuy();
     };
+    const openArmory = () => { this.toggleBuy(false); this.toggleKnives(true); };
     const kb = $('#open-knives', this.buyEl);
-    if (kb) kb.onclick = () => { this.toggleBuy(false); this.toggleKnives(true); };
+    if (kb) kb.onclick = openArmory;
+    const kbTop = $('#open-knives-top', this.buyEl);
+    if (kbTop) bindCloseTap(kbTop, openArmory);
     const closeBuy = () => { if (this.onCloseBuy) this.onCloseBuy(); else this.toggleBuy(false); };
     bindCloseTap($('#b-close', this.buyEl), closeBuy);
     bindCloseTap($('#b-close-top', this.buyEl), closeBuy);

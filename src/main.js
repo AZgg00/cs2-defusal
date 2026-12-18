@@ -1480,11 +1480,11 @@ function openPause(force = false) {
   const mpLobbyBtn = netMgr.connected ? `<button class="btn" id="p-lobby">🌐 返回联机大厅</button>` : '';
   const m = showMenu(`
     <div class="panel" style="width:360px">
-      <h2>已暂停 ${netMgr.connected ? `<small style="font-size:13px;color:#8ee07a">(${netMgr.pingMs}ms)</small>` : ''}</h2>
+      <h2>${touchCtl.active ? '设置' : '已暂停'} ${netMgr.connected ? `<small style="font-size:13px;color:#8ee07a">(${netMgr.pingMs}ms)</small>` : ''}</h2>
       <div class="btns" style="width:100%">
         <button class="btn primary" id="p-resume">继续游戏</button>
         <button class="btn" id="p-knives">🔥 更换武器红皮与刀具</button>
-        <button class="btn" id="p-settings">设置（含陀螺仪/雷达）</button>
+        <button class="btn" id="p-settings">${touchCtl.active ? '参数设置（灵敏度/陀螺仪/键位）' : '设置（含陀螺仪/雷达）'}</button>
         <button class="btn" id="p-keys">操作说明</button>
         ${mpLobbyBtn}
         ${fsBtn}

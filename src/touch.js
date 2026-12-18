@@ -44,7 +44,9 @@ const NADE_GROUPS = [
 
 export const TOUCH_LAYOUT_ITEMS = [
   { key: 'joy', sel: '#t-joy-base', label: '左移动摇杆' },
-  { key: 'top', sel: '#t-topbar', label: '顶部快捷栏' },
+  { key: 'buy', sel: '#tb-buy', label: '商店（购买/红皮）' },
+  { key: 'tab', sel: '#tb-tab', label: '战绩' },
+  { key: 'set', sel: '#tb-pause', label: '设置' },
   { key: 'fl', sel: '#tb-fire-l', label: '左上开火键' },
   { key: 'wk', sel: '#tb-walk', label: '静步开关' },
   { key: 'fr', sel: '#tb-fire-r', label: '主开火键(拖动压枪)' },
@@ -164,8 +166,8 @@ export const BUILTIN_TOUCH_PRESETS = [
     v: 1,
     split: true,
     items: {
-      fl: { x: 0.08, y: 0.38, s: 1.05, a: 0.9 },
-      wk: { x: 0.16, y: 0.42, s: 0.95, a: 0.85 },
+      fl: { x: 0.08, y: 0.49, s: 1.05, a: 0.9 },
+      wk: { x: 0.16, y: 0.50, s: 0.95, a: 0.85 },
       fr: { x: 0.81, y: 0.72, s: 1.15, a: 0.95 },
       sc: { x: 0.93, y: 0.62, s: 1.15, a: 0.95 },
       jp: { x: 0.93, y: 0.76, s: 1, a: 0.95 },
@@ -187,8 +189,8 @@ export const BUILTIN_TOUCH_PRESETS = [
     v: 1,
     split: true,
     items: {
-      fl: { x: 0.08, y: 0.41, s: 1.2, a: 0.95 },
-      wk: { x: 0.16, y: 0.46, s: 0.95, a: 0.85 },
+      fl: { x: 0.08, y: 0.49, s: 1.2, a: 0.95 },
+      wk: { x: 0.16, y: 0.50, s: 0.95, a: 0.85 },
       fr: { x: 0.80, y: 0.75, s: 1.1, a: 0.95 },
       sc: { x: 0.92, y: 0.34, s: 1.15, a: 0.95 },
       jp: { x: 0.92, y: 0.56, s: 1.05, a: 0.95 },
@@ -328,15 +330,11 @@ export class TouchGyroController {
       </div>
       <div class="t-look-zone" id="t-look-zone"></div>
 
-      <!-- 顶部快捷功能条（购买 / 红皮刀库 / 陀螺仪 / 地图 / 计分板 / 暂停） -->
-      <div class="t-topbar" id="t-topbar">
-        <button type="button" class="t-pill buy" id="tb-buy">🛒 购买</button>
-        <button type="button" class="t-pill cov" id="tb-armory">🔥 红皮/刀</button>
-        <button type="button" class="t-pill gyro" id="tb-gyro">🎯 陀螺仪</button>
-        <button type="button" class="t-pill" id="tb-map">🗺 地图</button>
-        <button type="button" class="t-pill" id="tb-tab">📊 战绩</button>
-        <button type="button" class="t-pill" id="tb-pause">⏸ 暂停</button>
-      </div>
+      <!-- 地图固定左上角；战绩/商店/设置各自独立并支持编辑器任意拖动（右上角留给击杀信息，红皮/刀入口在商店内） -->
+      <button type="button" class="t-pill t-map" id="tb-map">🗺 大地图</button>
+      <button type="button" class="t-pill t-tab t-movable" id="tb-tab">📊 战绩</button>
+      <button type="button" class="t-pill buy t-buy t-movable" id="tb-buy">🛒 商店</button>
+      <button type="button" class="t-pill t-set t-movable" id="tb-pause">⚙ 设置</button>
 
       <!-- 左上三指/四指开火键 + 静步开关 -->
       <button type="button" class="t-btn t-fire-left" id="tb-fire-l">🔥<span>开火</span></button>
@@ -375,8 +373,8 @@ export class TouchGyroController {
     this.lookZone = root.querySelector('#t-look-zone');
     this.el = {
       buy: root.querySelector('#tb-buy'),
-      armory: root.querySelector('#tb-armory'),
-      gyro: root.querySelector('#tb-gyro'),
+      armory: null,
+      gyro: null,
       map: root.querySelector('#tb-map'),
       tab: root.querySelector('#tb-tab'),
       pause: root.querySelector('#tb-pause'),
@@ -620,21 +618,11 @@ export class TouchGyroController {
     bindTap(E.drop, () => this.onAction('drop'));
     bindTap(E.insp, () => this.onAction('inspect'));
 
-    // 顶部栏
+    // 快捷功能键（商店 / 大地图 / 战绩 / 设置）
     bindTap(E.buy, () => this.onAction('buy'));
-    bindTap(E.armory, () => this.onAction('armory'));
     bindTap(E.map, () => this.onAction('map'));
     bindHold(E.tab, on => this.onAction('scoreboard', on));
     bindTap(E.pause, () => this.onAction('pause'));
-
-    // 陀螺仪按钮必须在真实用户点击/触摸事件回调栈中直接触发 requestPermission！
-    const onGyroClick = async (e) => {
-      if (this.editing) return;
-      stop(e);
-      await this.handleGyroButtonTap();
-    };
-    E.gyro.addEventListener('touchend', onGyroClick, { passive: false });
-    E.gyro.addEventListener('click', onGyroClick);
   }
 
   // ---------------- 自定义键位布局应用与可视化拖拽编辑器 ----------------
@@ -744,7 +732,7 @@ export class TouchGyroController {
       const props = $('#te-props');
       if (!meta || (meta.split && !this._draft.split) || (key === 'wb' && this._draft.split)) {
         props.classList.add('hidden');
-        $('#te-sel').textContent = '点按并拖动任意按键（含顶部栏与底部武器/投掷物）';
+        $('#te-sel').textContent = '商店 / 战绩 / 设置 / 底部栏均可单独拖动，地图固定在左上角';
         return;
       }
       props.classList.remove('hidden');
