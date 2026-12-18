@@ -1,0 +1,1793 @@
+// ======================================================================
+//  爆破行动 DEFUSAL — 入口：渲染（性能优化版）、输入、相机、菜单、主循环
+// ======================================================================
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { GameMap, C, W, H } from './map.js';
+import { World } from './physics.js';
+import { Effects, setSmokeCamera } from './effects.js';
+import { audio } from './audio.js';
+import { Game } from './game.js';
+import { HUD } from './hud.js';
+import { ViewModel, warmupWorldGuns } from './viewmodel.js';
+import { skyTexture, warmupSkins } from './textures.js';
+import { switchSlot, switchGrenade, inaccuracy } from './weapons.js';
+import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
+import { rayPlayer } from './characters.js';
+import { TouchGyroController } from './touch.js';
+import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
+
+const DEG = Math.PI / 180;
+
+// ---------------- 设置 ----------------
+const DEFAULTS = {
+  sens: 1.25, volume: 0.6, voice: true, rawInput: true, wheelJump: false, difficulty: 'normal',
+  radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
+  resScale: 1.0, autoDrs: false,
+  touchMode: 'auto', gyroMode: 'always', gyroSens: 1.35, gyroInvertX: false, gyroInvertY: false,
+  targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
+  weaponSkins: { ...DEFAULT_WEAPON_SKINS },
+  crosshair: { color: '#4dff50', size: 3, gap: 0, thickness: 2, outline: true, dot: false, dynamic: false, tStyle: false },
+};
+let settings;
+try {
+  const saved = JSON.parse(localStorage.getItem('defusal-settings') || '{}');
+  // 自动迁移至 120 FPS 高刷锁定与 CS2 原生 Retina 超清物理分辨率（消除低像素比造成的远景模糊）
+  if (!saved.perfV3) { saved.quality = 'medium'; saved.targetFps = 120; saved.perfV2 = true; saved.perfV3 = true; }
+  if (!saved.clarityV1) { saved.resScale = 1.0; saved.autoDrs = false; saved.clarityV1 = true; }
+  if (!saved.radarV2) { saved.radarZoom = 0.9; saved.radarV2 = true; }
+  settings = { ...DEFAULTS, ...saved };
+  settings.weaponSkins = { ...DEFAULT_WEAPON_SKINS, ...(saved.weaponSkins || {}) };
+  settings.crosshair = { ...DEFAULTS.crosshair, ...(saved.crosshair || {}) };
+} catch { settings = structuredClone(DEFAULTS); }
+const saveSettings = () => localStorage.setItem('defusal-settings', JSON.stringify(settings));
+
+// ---------------- 渲染器 ----------------
+const canvas = document.getElementById('game');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+const glCtx = renderer.getContext();
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+renderer.shadowMap.enabled = settings.shadows;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
+renderer.autoClear = false;
+
+const scene = new THREE.Scene();
+// CS2 Source 2 级通透视距：整个可交战视距（0~4600 单位，含 A 大道大坑到包点、中门对狙）零雾化不发灰，仅远景天际线柔和衔接
+scene.fog = new THREE.Fog(0xe4ecf4, 8500, 16000);
+const BASE_VFOV = 73.74;
+const camera = new THREE.PerspectiveCamera(BASE_VFOV, innerWidth / innerHeight, 2, 16500);
+camera.rotation.order = 'YXZ';
+
+// 天空与环境光（IBL 仅在高画质对主场景开启；均衡/竞技档用半球光替代全屏逐像素 PMREM 采样，降低 ~45% 片段着色开销）
+const skyTex = skyTexture();
+const sky = new THREE.Mesh(new THREE.SphereGeometry(12000, 32, 16), new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false }));
+scene.add(sky);
+let sceneEnvTex = null;
+{
+  const pm = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 24, 12), new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide })));
+  sceneEnvTex = pm.fromScene(envScene, 0.03).texture;
+  scene.environmentIntensity = 0.45;
+  pm.dispose();
+}
+// 光照：CS2 沙漠正午高通透漫反射反弹光（提亮背阴面以增强远距离人物轮廓清晰度，同时保持阳光立体明暗）
+const hemiLight = new THREE.HemisphereLight(0xd8ebff, 0xc4a87e, 1.08);
+scene.add(hemiLight);
+const sun = new THREE.DirectionalLight(0xfff4df, 3.45);
+const CENTER = new THREE.Vector3(W * C / 2, 0, H * C / 2);
+sun.position.copy(CENTER).add(new THREE.Vector3(-1500, 3800, 1700));
+sun.target.position.copy(CENTER);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+const sc = sun.shadow.camera; sc.left = -2380; sc.right = 2380; sc.top = 2380; sc.bottom = -2380; sc.near = 200; sc.far = 8200;
+sun.shadow.bias = -0.00035; sun.shadow.normalBias = 1.6;
+scene.add(sun); scene.add(sun.target);
+
+// ---------------- 世界 ----------------
+const map = new GameMap();
+const world = new World();
+map.build(scene, world);
+const effects = new Effects(scene);
+const vm = new ViewModel();
+vm.initEnv(renderer, skyTex);
+const game = new Game({ scene, world, map, effects, audio, hud: null });
+const hud = new HUD(game, settings);
+hud.audio = audio;
+hud.onSaveSettings = saveSettings;
+game.hud = hud;
+game.vm = vm;
+
+const _muzOut = new THREE.Vector3(), _muzLocal = new THREE.Vector3();
+game.getLocalMuzzle = () => {
+  const fp = game.fpPlayer() || game.local;
+  if (!vm.gun || camera.fov < 50) {
+    fp.eyePos(_muzOut);
+    _muzOut.y -= 6;
+    return _muzOut;
+  }
+  _muzLocal.copy(vm.gun.muzzle);
+  vm.gun.group.localToWorld(_muzLocal);
+  _muzLocal.applyQuaternion(camera.quaternion);
+  return _muzOut.copy(camera.position).add(_muzLocal);
+};
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  vm.camera.aspect = camera.aspect; vm.camera.updateProjectionMatrix();
+  if (composer) {
+    const pr = renderer.getPixelRatio();
+    composer.setSize(innerWidth, innerHeight);
+    gtao?.setSize(Math.max(1, Math.floor(innerWidth * pr * 0.5)), Math.max(1, Math.floor(innerHeight * pr * 0.5)));
+  }
+}
+
+// ---------------- 后期处理与高刷分辨率策略 ----------------
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, contrast: { value: 1.07 }, saturation: { value: 0.93 }, vignette: { value: 0.28 }, warm: { value: 0.02 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float contrast, saturation, vignette, warm; varying vec2 vUv;
+    void main(){ vec4 c = texture2D(tDiffuse, vUv);
+      float l = dot(c.rgb, vec3(0.299,0.587,0.114));
+      c.rgb = mix(vec3(l), c.rgb, saturation);
+      c.rgb = (c.rgb - 0.5) * contrast + 0.5;
+      c.rgb += vec3(warm, warm*0.4, -warm);
+      vec2 d = vUv - 0.5; c.rgb *= 1.0 - dot(d,d) * vignette * 1.6;
+      gl_FragColor = vec4(clamp(c.rgb,0.0,1.0), 1.0); }`,
+};
+let composer = null, gtao = null, shadowInterval = 3, baseDpr = 1, drsScale = 1;
+function nativeDeviceDpr() {
+  return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+}
+function computeTargetDpr() {
+  const scale = Math.max(0.5, Math.min(1.25, +(settings.resScale ?? 1.0)));
+  return +(nativeDeviceDpr() * scale).toFixed(3);
+}
+function renderedResolutionText() {
+  const pr = renderer.getPixelRatio();
+  const pct = Math.round((settings.resScale ?? 1.0) * 100);
+  return `${Math.round(innerWidth * pr)} × ${Math.round(innerHeight * pr)} (${pct}%)`;
+}
+function applyDpr() {
+  baseDpr = computeTargetDpr();
+  renderer.setPixelRatio(Math.max(0.5, +(baseDpr * drsScale).toFixed(3)));
+  resize();
+}
+function setupQuality() {
+  const q = settings.quality;
+  drsScale = 1;
+  baseDpr = computeTargetDpr();
+  renderer.setPixelRatio(baseDpr);
+  const wantEnv = q === 'high' ? sceneEnvTex : null;
+  if (scene.environment !== wantEnv) {
+    scene.environment = wantEnv;
+    hemiLight.intensity = q === 'high' ? 0.88 : 1.08;
+  }
+  renderer.shadowMap.type = q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+  // 高/均衡画质每帧同步更新阴影贴图：彻底消除人物 120Hz 移动但影子 40Hz 跳帧的割裂感，并抹平每 3 帧一次的锯齿耗时尖峰
+  shadowInterval = q === 'low' ? 2 : 1;
+  const smSize = q === 'low' ? 1024 : q === 'medium' ? 2048 : 3072;
+  if (sun.shadow.mapSize.x !== smSize) {
+    sun.shadow.mapSize.set(smSize, smSize);
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  }
+  renderer.shadowMap.needsUpdate = true;
+  // 全画质档位统一采用原生硬件 MSAA 前向直出渲染，彻底摒弃半分辨率 GTAO 噪点颗粒与离屏 FBO 模糊
+  if (composer) { composer.dispose?.(); composer = null; gtao = null; }
+  resize();
+}
+addEventListener('resize', resize); setupQuality();
+
+// 启动期在最终画质配置下一次性预热全部红皮贴图、第三人称枪模与 WebGL 着色器
+warmupSkins();
+warmupWorldGuns();
+vm.setTeam('CT'); vm.setWeapon('ak47', false, 'bloodsport');
+renderer.compile(scene, camera);
+renderer.compile(vm.scene, vm.camera);
+document.getElementById('loading').remove();
+
+// ---------------- 输入 ----------------
+const keys = new Set();
+const mouse = { left: false, right: false, dx: 0, dy: 0 };
+let view = { yaw: 0, pitch: 0, spectating: null, specIdx: 0 };
+let state = 'menu'; // menu | playing | paused
+let locked = false;
+const cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
+let wheelJumpT = 0;
+
+const uiModalOpen = () => hud.buyOpen || hud.knifeOpen;
+const isNativeApp = () => !!window.__nativeHost?.isNative;
+let nativePaused = false;
+const isDocHidden = () => isNativeApp() ? nativePaused : document.hidden;
+
+function requestLock() {
+  if (touchCtl?.active) { locked = true; updateClickHint(); return; }
+  if (locked) return;
+  if (isNativeApp()) {
+    window.__nativeHost.setLock(true);
+    return;
+  }
+  try {
+    const p = canvas.requestPointerLock(settings.rawInput ? { unadjustedMovement: true } : undefined);
+    if (p && p.catch) p.catch(() => canvas.requestPointerLock());
+  } catch { canvas.requestPointerLock(); }
+}
+function exitLock() {
+  if (touchCtl?.active) { locked = false; return; }
+  if (isNativeApp()) {
+    window.__nativeHost.setLock(false);
+    return;
+  }
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+hud.onCloseKnives = () => { hud.toggleKnives(false); requestLock(); };
+
+// ---------------- iPad 触屏 + 陀螺仪 & 低延迟联机 & 自动热更新初始化 ----------------
+let renderLobbyIfOpen = null;
+
+const touchCtl = new TouchGyroController({
+  settings,
+  saveSettings,
+  onAction: (type, payload) => {
+    const me = game.local;
+    switch (type) {
+      case 'audioInit': audio.init(); break;
+      case 'tapLook':
+        if (me && !me.alive) cycleSpectate(1);
+        break;
+      case 'slot':
+        if (me?.alive && (game.requestSlot ? game.requestSlot(me, payload) : switchSlot(game, me, payload))) hud.showSlots();
+        break;
+      case 'nade':
+        if (me?.alive && (game.requestGrenade ? game.requestGrenade(me, payload) : switchGrenade(game, me, payload))) hud.showSlots();
+        break;
+      case 'drop':
+        if (me?.alive) { if (game.requestDrop) game.requestDrop(me); else game.dropActive(me); hud.showSlots(); }
+        break;
+      case 'inspect':
+        if (me?.alive) { vm.inspect(); game.playKnifeInspect(me); }
+        else if (view.spectating) { vm.inspect(); game.playKnifeInspect(view.spectating); }
+        break;
+      case 'use':
+        if (me?.alive) { if (game.requestUse) game.requestUse(me); else game.useKey(me); }
+        break;
+      case 'buy':
+        if (hud.buyOpen) hud.toggleBuy(false);
+        else { hud.toggleKnives(false); hud.toggleBuy(true); }
+        break;
+      case 'armory':
+        if (hud.knifeOpen) hud.toggleKnives(false);
+        else { hud.toggleBuy(false); hud.toggleKnives(true); }
+        break;
+      case 'map':
+        hud.toggleMap();
+        break;
+      case 'scoreboard':
+        hud.toggleBoard(!!payload);
+        break;
+      case 'pause':
+        if (state === 'playing') openPause();
+        else if (state === 'paused') resume();
+        break;
+      case 'toast':
+        hud.message(String(payload || ''), 1.5);
+        break;
+      case 'needHttpsForGyro': {
+        const hostIp = location.hostname || '127.0.0.1';
+        const httpsTarget = `https://${hostIp}:5443`;
+        if (confirm(`iPadOS 要求 HTTPS 安全连接才能启用物理陀螺仪。\n是否立即跳转到加密通道 ${httpsTarget} ？\n（首次进入点“显示详细信息 → 访问此网站”即可）`)) {
+          location.href = httpsTarget;
+        }
+        break;
+      }
+    }
+  },
+});
+
+const updater = new AutoUpdater({ getState: () => state });
+
+const netMgr = new MultiplayerManager({
+  game,
+  settings,
+  isTablet: touchCtl.isTabletDevice,
+  onRoomUpdate: () => { renderLobbyIfOpen?.(); },
+  onMatchStart: () => { enterPlayingUI(); },
+  onMatchStop: (reason) => {
+    if (state !== 'menu') {
+      mainMenu();
+      if (reason) setTimeout(() => alert(reason), 50);
+    } else {
+      renderLobbyIfOpen?.();
+    }
+  },
+  onVersion: (v) => updater.observeVersion(v),
+});
+
+window.__onNativeLockChange = (on) => {
+  const wasLocked = locked;
+  locked = !!on;
+  if (!locked) { mouse.left = false; mouse.right = false; keys.clear(); }
+  if (wasLocked && !locked && state === 'playing' && !uiModalOpen() && game.phase !== 'gameover') openPause();
+  updateClickHint();
+};
+window.__onNativeMouse = (dx, dy) => {
+  if (!locked || state !== 'playing') return;
+  mouse.dx += dx; mouse.dy += dy;
+};
+window.__onNativeMouseBtn = (btn, down) => {
+  audio.init();
+  if (down) {
+    if (state === 'playing' && !locked && !uiModalOpen()) { requestLock(); return; }
+    if (!locked) return;
+    if (btn === 0) mouse.left = true;
+    if (btn === 2) mouse.right = true;
+    if (!game.local?.alive && (btn === 0 || btn === 2)) cycleSpectate(btn === 0 ? 1 : -1);
+  } else {
+    if (btn === 0) mouse.left = false;
+    if (btn === 2) mouse.right = false;
+  }
+};
+window.__onNativePauseRender = (paused) => {
+  nativePaused = !!paused;
+  if (!nativePaused) restartLoop();
+};
+
+document.addEventListener('pointerlockchange', () => {
+  if (isNativeApp() || touchCtl.active) return;
+  locked = document.pointerLockElement === canvas;
+  if (!locked && state === 'playing' && !uiModalOpen() && game.phase !== 'gameover') openPause();
+  updateClickHint();
+});
+canvas.addEventListener('mousedown', e => {
+  audio.init();
+  if (state === 'playing' && !locked && !uiModalOpen()) { requestLock(); return; }
+  if (!locked) return;
+  if (e.button === 0) mouse.left = true;
+  if (e.button === 2) mouse.right = true;
+  if (!game.local.alive && (e.button === 0 || e.button === 2)) cycleSpectate(e.button === 0 ? 1 : -1);
+});
+addEventListener('mouseup', e => { if (e.button === 0) mouse.left = false; if (e.button === 2) mouse.right = false; });
+addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('mousemove', e => {
+  if (isNativeApp() || !locked || state !== 'playing') return;
+  mouse.dx += e.movementX; mouse.dy += e.movementY;
+});
+addEventListener('wheel', e => {
+  if (!locked || state !== 'playing') return;
+  if (settings.wheelJump) { wheelJumpT = 0.05; return; }
+  cycleWeapon(e.deltaY > 0 ? 1 : -1);
+}, { passive: true });
+
+// ---------------- 自定义按键（含投掷物独立绑键 + 左上角雷达倍率快捷键）----------------
+const KEY_ACTIONS = [
+  ['forward', '前进', ['KeyW']], ['back', '后退', ['KeyS']], ['left', '向左', ['KeyA']], ['right', '向右', ['KeyD']],
+  ['jump', '跳跃', ['Space']], ['duck', '下蹲', ['ControlLeft', 'KeyC']], ['walk', '静步', ['ShiftLeft']],
+  ['reload', '换弹', ['KeyR']], ['use', '使用 / 拾取 / 拆弹', ['KeyE']], ['drop', '丢弃武器', ['KeyG']], ['inspect', '检视武器', ['KeyF']],
+  ['lastWeapon', '上一把武器', ['KeyQ']],
+  ['slot1', '主武器', ['Digit1']], ['slot2', '副武器', ['Digit2']], ['slot3', '刀', ['Digit3']],
+  ['slot4', '投掷物（循环）', ['Digit4']], ['slot5', 'C4 炸弹', ['Digit5']],
+  ['nadeHe', '高爆手雷（直切）', ['Digit6']],
+  ['nadeFlash', '闪光弹（直切）', ['Digit7', 'KeyV']],
+  ['nadeSmoke', '烟雾弹（直切）', ['Digit8', 'KeyX']],
+  ['nadeFire', '燃烧瓶 / 燃烧弹（直切）', ['Digit9', 'KeyZ']],
+  ['radarOut', '左上角雷达缩小', ['BracketLeft', 'Minus']],
+  ['radarIn', '左上角雷达放大', ['BracketRight', 'Equal']],
+  ['buy', '购买菜单', ['KeyB']], ['armory', '红皮 / 刀具库', ['KeyK']], ['scoreboard', '计分板 + 全图雷达（按住）', ['Tab']], ['map', '大地图（开/关）', ['KeyM']],
+];
+const DEFAULT_KEYS = Object.fromEntries(KEY_ACTIONS.map(([a, , k]) => [a, [...k]]));
+function loadKeys() {
+  const k = {};
+  for (const [a] of KEY_ACTIONS) {
+    const v = settings.keys?.[a];
+    k[a] = Array.isArray(v) ? v.slice(0, 2) : [...DEFAULT_KEYS[a]];
+  }
+  settings.keys = k;
+}
+loadKeys();
+const SLOT_OF = { slot1: 'primary', slot2: 'secondary', slot3: 'knife', slot4: 'grenade', slot5: 'c4' };
+const NADE_OF = { nadeHe: 'he', nadeFlash: 'flash', nadeSmoke: 'smoke', nadeFire: 'fire' };
+const actionOf = (code) => { for (const [a] of KEY_ACTIONS) if (settings.keys[a]?.includes(code)) return a; return null; };
+const held = (a) => { const b = settings.keys[a]; return !!b && b.some(c => keys.has(c)); };
+function keyLabel(code) {
+  if (!code) return '—';
+  const map = { Space: '空格', ControlLeft: '左 Ctrl', ControlRight: '右 Ctrl', ShiftLeft: '左 Shift', ShiftRight: '右 Shift', AltLeft: '左 Alt', AltRight: '右 Alt', MetaLeft: '左 ⌘', MetaRight: '右 ⌘', Tab: 'Tab', CapsLock: 'Caps', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: '回车' };
+  if (map[code]) return map[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return '小键盘 ' + code.slice(6);
+  return code;
+}
+let keyCapture = null; // 设置页正在等待录入的按键
+
+addEventListener('keydown', e => {
+  if (keyCapture) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    keyCapture(e.code);
+    return;
+  }
+  if (e.code === 'Tab' || (e.code === 'Escape' && document.activeElement?.tagName !== 'INPUT')) e.preventDefault();
+  // 游戏内按键一律标记为已处理（不在输入框、非 ⌘ 快捷键），避免桌面版 WebView 把按键交还系统触发“咚”提示音
+  if (!e.metaKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) e.preventDefault();
+  if (state !== 'playing') { if (e.code === 'Escape' && state === 'paused') resume(); return; }
+  const act = actionOf(e.code);
+  const isMove = act === 'forward' || act === 'back' || act === 'left' || act === 'right';
+  if (e.repeat && !isMove) { keys.add(e.code); return; }
+  keys.add(e.code);
+  const me = game.local;
+  if (hud.knifeOpen) {
+    if (act === 'armory' || e.code === 'Escape') { hud.toggleKnives(false); requestLock(); return; }
+    if (act === 'buy') { hud.toggleKnives(false); if (!hud.toggleBuy(true)) requestLock(); return; }
+    if (act === 'inspect') { vm.drawT = 1; vm.inspect(); game.playKnifeInspect(me); return; }
+    const m = e.code.match(/^Digit(\d)$/); if (m) { hud.knifeKey(+m[1]); return; }
+    return;
+  }
+  if (hud.buyOpen) {
+    if (act === 'buy' || e.code === 'Escape') { hud.toggleBuy(false); requestLock(); return; }
+    if (act === 'armory') { hud.toggleBuy(false); hud.toggleKnives(true); return; }
+    const m = e.code.match(/^Digit(\d)$/); if (m) { hud.buyKey(+m[1]); return; }
+    return;
+  }
+  if (e.code === 'F11' && isNativeApp()) { e.preventDefault(); window.__nativeHost.toggleFullscreen?.(); return; }
+  if (e.code === 'Escape') { if (hud.mapOpen) { hud.toggleMap(false); return; } exitLock(); openPause(); return; }
+  if (act === 'buy') { if (hud.toggleBuy(true)) exitLock(); return; }
+  if (act === 'armory') { hud.toggleKnives(true); exitLock(); return; }
+  if (act === 'scoreboard') { hud.toggleBoard(true); return; }
+  if (act === 'map') { hud.toggleMap(); return; }
+  if (act === 'radarOut') { hud.adjustRadarZoom(-0.15); return; }
+  if (act === 'radarIn') { hud.adjustRadarZoom(0.15); return; }
+  if (!me.alive) {
+    if (act === 'jump' || act === 'right' || e.code === 'ArrowRight') cycleSpectate(1);
+    else if (act === 'left' || e.code === 'ArrowLeft') cycleSpectate(-1);
+    else if (act === 'inspect') { vm.inspect(); if (view.spectating) game.playKnifeInspect(view.spectating); }
+    return;
+  }
+  if (SLOT_OF[act]) { if (game.requestSlot ? game.requestSlot(me, SLOT_OF[act]) : switchSlot(game, me, SLOT_OF[act])) hud.showSlots(); }
+  if (NADE_OF[act]) { if (game.requestGrenade ? game.requestGrenade(me, NADE_OF[act]) : switchGrenade(game, me, NADE_OF[act])) hud.showSlots(); }
+  if (act === 'lastWeapon') { if (me.lastSlot && me.has(me.lastSlot) && (game.requestSlot ? game.requestSlot(me, me.lastSlot) : switchSlot(game, me, me.lastSlot))) hud.showSlots(); }
+  if (act === 'drop') { if (game.requestDrop) game.requestDrop(me); else game.dropActive(me); hud.showSlots(); }
+  if (act === 'inspect') { vm.inspect(); game.playKnifeInspect(me); }
+  if (act === 'use') { if (game.requestUse) game.requestUse(me); else game.useKey(me); }
+});
+addEventListener('keyup', e => {
+  if (!e.metaKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) e.preventDefault();
+  keys.delete(e.code);
+  if (settings.keys.scoreboard?.includes(e.code) && game.phase !== 'gameover') hud.toggleBoard(false);
+});
+addEventListener('blur', () => { keys.clear(); mouse.left = mouse.right = false; });
+
+function cycleWeapon(dir) {
+  const me = game.local; if (!me.alive) return;
+  const order = ['primary', 'secondary', 'knife', 'grenade', 'c4'].filter(s => me.has(s));
+  let i = order.indexOf(me.slot);
+  i = (i + dir + order.length) % order.length;
+  if (game.requestSlot ? game.requestSlot(me, order[i]) : switchSlot(game, me, order[i])) hud.showSlots();
+}
+
+function cycleSpectate(dir) {
+  const me = game.local;
+  let list = game.players.filter(p => p.alive && p.team === me.team);
+  if (!list.length) list = game.players.filter(p => p.alive);
+  if (!list.length) { view.spectating = null; game.spectating = null; return; }
+  view.specIdx = (view.specIdx + dir + list.length) % list.length;
+  view.spectating = list[view.specIdx];
+  game.spectating = view.spectating;
+  hud.showSlots();
+}
+
+function buildCmd(dt) {
+  const zoomK = zoomSensMul();
+  const k = settings.sens * 0.022 * DEG * zoomK;
+  const [tdx, tdy] = touchCtl.consumeTouchLook();
+  const isScoped = !!(game.local?.alive && game.local.zoom > 0);
+  const [gdxDeg, gdyDeg] = touchCtl.consumeGyroDeg(isScoped);
+  const lookDX = mouse.dx + tdx;
+  const lookDY = mouse.dy + tdy;
+
+  view.yaw -= lookDX * k + gdxDeg * DEG * zoomK;
+  view.pitch -= lookDY * k + gdyDeg * DEG * zoomK;
+  view.pitch = Math.max(-89 * DEG, Math.min(89 * DEG, view.pitch));
+  vm._mdx = lookDX + gdxDeg * 16;
+  vm._mdy = lookDY + gdyDeg * 16;
+  mouse.dx = 0; mouse.dy = 0;
+
+  const isTouch = touchCtl.active;
+  if (isTouch && state === 'playing' && !uiModalOpen()) locked = true;
+  const blocked = uiModalOpen() || (!locked && !isTouch);
+
+  const kbF = (held('forward') ? 1 : 0) - (held('back') ? 1 : 0);
+  const kbS = (held('right') ? 1 : 0) - (held('left') ? 1 : 0);
+  cmd.forward = blocked ? 0 : Math.max(-1, Math.min(1, kbF + touchCtl.moveY));
+  cmd.side = blocked ? 0 : Math.max(-1, Math.min(1, kbS + touchCtl.moveX));
+  wheelJumpT -= dt;
+  cmd.jump = !blocked && (held('jump') || wheelJumpT > 0 || touchCtl.jumpPulse > 0);
+  cmd.duck = !blocked && (held('duck') || touchCtl.duckLatch);
+  cmd.walk = !blocked && (held('walk') || touchCtl.walkLatch || touchCtl.joyWalk);
+  cmd.attack = !blocked && (mouse.left || touchCtl.fireRight || touchCtl.fireLeft || touchCtl.plantHeld);
+  cmd.attack2 = !blocked && (mouse.right || touchCtl.altHeld);
+  cmd.reload = !blocked && (held('reload') || touchCtl.reloadPulse > 0);
+  cmd.use = !blocked && (held('use') || touchCtl.useHeld);
+  cmd.yaw = view.yaw; cmd.pitch = view.pitch;
+  return cmd;
+}
+
+function zoomSensMul() {
+  const me = game.local; if (!me || !me.alive || !me.zoom) return 1;
+  const w = me.activeWeapon(); if (!w || !w.zoom) return 1;
+  return w.zoom[me.zoom - 1] / 90;
+}
+function hfovToV(h) { return 2 * Math.atan(Math.tan(h * DEG / 2) * 0.75) / DEG; }
+
+// ---------------- 菜单 ----------------
+const menus = document.getElementById('menus');
+function showMenu(html, cls = '') { menus.innerHTML = `<div class="menu ${cls}">${html}</div>`; return menus.firstChild; }
+function closeMenus() { menus.innerHTML = ''; }
+
+function curKnifeText() {
+  const w = WEAPONS[settings.knifeId] || WEAPONS.karambit;
+  const f = KNIFE_FINISHES.find(x => x.id === settings.knifeFinish);
+  return f && f.id !== 'vanilla' ? `${w.name} | ${f.name}` : w.name;
+}
+
+function mainMenu() {
+  renderLobbyIfOpen = null;
+  state = 'menu';
+  if (netMgr.connected) netMgr.disconnect(true);
+  touchCtl.resetTransient();
+  touchCtl.syncVisibility(false);
+  exitLock();
+  document.getElementById('hud').classList.add('hidden');
+  hud.toggleBuy(false); hud.toggleKnives(false); hud.toggleMap(false);
+  const nativeBtns = isNativeApp() ? `
+        <button class="btn" id="b-fs">切换全屏模式 <small style="color:#999;font-size:11px;margin-left:6px">⌃⌘F / F11</small></button>
+        <button class="btn" id="b-quit-app">退出桌面游戏 <small style="color:#999;font-size:11px;margin-left:6px">⌘Q</small></button>` : '';
+  const m = showMenu(`
+    <div class="panel">
+      <div class="logo">爆破<span>行动</span><small>DEFUSAL · MAC & IPAD 120HZ</small></div>
+      <div class="btns" style="width:348px">
+        <button class="btn primary" id="b-play">开始单机 / 自定义人机赛</button>
+        <button class="btn" id="b-mp" style="border-color:rgba(142,224,122,0.55)">⚡ 跨网原生 UDP 低延迟联机 (Mac + iPad) <small style="display:block;font-size:11px;color:#8ee07a;font-weight:600;margin-top:2px">WebRTC P2P 原生 UDP 免服异地直连 · 120Tick &lt;50ms · 1v1 / 1v多 / 自定义人机</small></button>
+        <button class="btn" id="b-knives">🔥 武器红皮与刀具库 <small style="display:block;font-size:11px;color:#ff7b7b;font-weight:500;margin-top:2px">隐秘红皮已装备 · ${curKnifeText()}</small></button>
+        <button class="btn" id="b-settings">设置${touchCtl.active ? '（含陀螺仪）' : ''}</button>
+        <button class="btn" id="b-keys">操作说明</button>${nativeBtns}
+      </div>
+    </div>
+    <div class="foot">120Hz 原生高刷 · WebRTC 原生 UDP 跨网直连 · iPad 陀螺仪瞄准 · 深度还原「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)</div>`, 'main');
+  m.querySelector('#b-play').onclick = teamMenu;
+  m.querySelector('#b-mp').onclick = () => {
+    if (touchCtl.active && touchCtl.gyroNeedsPerm && !touchCtl.gyroGranted && window.isSecureContext && (settings.gyroMode || 'always') !== 'off') {
+      touchCtl.requestGyroPermission();
+    }
+    multiplayerMenu();
+  };
+  m.querySelector('#b-knives').onclick = () => knivesMenu(mainMenu);
+  m.querySelector('#b-settings').onclick = () => settingsMenu(mainMenu);
+  m.querySelector('#b-keys').onclick = () => keysMenu(mainMenu);
+  const fsB = m.querySelector('#b-fs'); if (fsB) fsB.onclick = () => window.__nativeHost.toggleFullscreen?.();
+  const qB = m.querySelector('#b-quit-app'); if (qB) qB.onclick = () => window.__nativeHost.quit?.();
+  menuCamera = true;
+}
+
+function knivesMenu(back) {
+  audio.init();
+  let tab = 'skins', selGun = 'ak47';
+  const render = () => {
+    if (!settings.weaponSkins) settings.weaponSkins = { ...DEFAULT_WEAPON_SKINS };
+    const curK = settings.knifeId || 'karambit', curF = settings.knifeFinish || 'fade';
+    const curSkin = settings.weaponSkins[selGun] || DEFAULT_WEAPON_SKINS[selGun] || 'vanilla';
+    const tabs = `
+      <div class="ktabs" style="margin-top:12px">
+        <button class="ktab ${tab === 'skins' ? 'on covert' : ''}" data-t="skins">🔥 武器红皮（隐秘级）</button>
+        <button class="ktab ${tab === 'knives' ? 'on' : ''}" data-t="knives">★ CS2 刀具与涂装</button>
+      </div>`;
+    let body = '';
+    if (tab === 'skins') {
+      const pills = SKIN_WEAPONS.map(id => `<button class="gpill ${selGun === id ? 'on' : ''}" data-gid="${id}">${WEAPONS[id].name}</button>`).join('');
+      const cards = GUN_SKINS.map(s => `
+        <button class="scard ${curSkin === s.id ? 'on' : ''} ${s.covert ? 'cov' : ''}" data-sid="${s.id}">
+          <i class="sw" style="background:${s.swatch}"></i>
+          <div class="stxt"><span class="sn">${s.name} <em>${s.tier}</em></span><small>${s.desc}</small></div>
+        </button>`).join('');
+      body = `
+        <div class="sub">当前选中：<b style="color:#ff7b7b">${weaponSkinLabel(selGun, curSkin)}</b>（比赛内随时按 <b>K</b> 键实时换肤试穿，按 <b>F</b> 检视）</div>
+        <div class="ksec-lbl" style="margin-top:12px">选择武器</div>
+        <div class="gpills">${pills}</div>
+        <div class="ksec-lbl" style="margin-top:12px">选择隐秘级（红皮）涂装</div>
+        <div class="sgrid">${cards}</div>
+        <div style="display:flex;gap:10px;margin-top:16px">
+          <button class="bknife-btn covert" id="km-all">全枪套用当前红皮</button>
+          <button class="bknife-btn" id="km-preset">恢复经典红皮搭配</button>
+        </div>`;
+    } else {
+      const kCards = KNIFE_LIST.map(id => {
+        const w = WEAPONS[id];
+        return `<button class="kcard ${curK === id ? 'on' : ''}" data-kid="${id}"><span class="kn">${w.name}</span><small>${w.desc || ''}</small></button>`;
+      }).join('');
+      const fCards = KNIFE_FINISHES.map(f =>
+        `<button class="fchip ${curF === f.id ? 'on' : ''}" data-fid="${f.id}"><i style="background:${f.swatch}"></i><span>${f.name}</span></button>`
+      ).join('');
+      body = `
+        <div class="sub">当前装备：<b style="color:#f0b84a">${curKnifeText()}</b>（比赛内按 <b>3</b> 切刀，按 <b>F</b> 检视转刀）</div>
+        <div class="ksec-lbl" style="margin-top:12px">选择刀型</div>
+        <div class="kgrid">${kCards}</div>
+        <div class="ksec-lbl" style="margin-top:12px">选择刀面涂装</div>
+        <div class="fgrid">${fCards}</div>`;
+    }
+    const m = showMenu(`
+      <div class="panel">
+        <h2>🔥 CS2 隐秘红皮 & ★ 名刀军械库</h2>
+        ${tabs}
+        ${body}
+        <div class="btns" style="width:220px;margin-top:18px"><button class="btn primary" id="km-back">保存并返回</button></div>
+      </div>`);
+    m.querySelectorAll('.ktab').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+    m.querySelectorAll('.gpill').forEach(b => b.onclick = () => { selGun = b.dataset.gid; render(); });
+    m.querySelectorAll('.scard').forEach(b => b.onclick = () => {
+      settings.weaponSkins[selGun] = b.dataset.sid; saveSettings();
+      if (game.local) game.equipWeaponSkin(game.local, selGun, b.dataset.sid, false);
+      render();
+    });
+    const allB = m.querySelector('#km-all');
+    if (allB) allB.onclick = () => {
+      for (const w of SKIN_WEAPONS) settings.weaponSkins[w] = curSkin;
+      saveSettings();
+      if (game.local) game.equipWeaponSkin(game.local, selGun, curSkin, true);
+      render();
+    };
+    const preB = m.querySelector('#km-preset');
+    if (preB) preB.onclick = () => {
+      settings.weaponSkins = { ...DEFAULT_WEAPON_SKINS }; saveSettings();
+      if (game.local) Object.assign(game.local.weaponSkins, DEFAULT_WEAPON_SKINS);
+      render();
+    };
+    m.querySelectorAll('.kcard').forEach(b => b.onclick = () => {
+      settings.knifeId = b.dataset.kid; saveSettings();
+      if (game.local) game.equipKnife(game.local, settings.knifeId, settings.knifeFinish);
+      render();
+    });
+    m.querySelectorAll('.fchip').forEach(b => b.onclick = () => {
+      settings.knifeFinish = b.dataset.fid; saveSettings();
+      if (game.local) game.equipKnife(game.local, settings.knifeId, settings.knifeFinish);
+      render();
+    });
+    m.querySelector('#km-back').onclick = back;
+  };
+  render();
+}
+
+function teamMenu() {
+  audio.init();
+  let diff = settings.difficulty;
+  let preset = '5v5';
+  let myBots = 4, enemyBots = 5, startMoney = 800, winRounds = 13;
+
+  const render = () => {
+    const m = showMenu(`
+      <div class="panel" style="width:min(820px,94vw)">
+        <h2>单机 / 自定义人机比赛</h2>
+        <div class="sub">地图：沙城（A门 · A大坑 · A包斜坡 · A小高架桥 + 警家在桥下）· 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
+        <div class="mp-modes" style="margin-top:14px">
+          ${[
+            ['5v5', '5v5 标准竞技', '4名队友 + 5名对手'],
+            ['1v1', '1v1 皇城单挑', '0名队友 vs 1名对手'],
+            ['1vN', '1v多 残局挑战', '孤身 1 人单挑 5 名人机'],
+            ['custom', '自定义人数/跑图', '自由设置敌我人机数(可0人跑图)'],
+          ].map(([k, t, d]) => `<button type="button" class="mp-mode ${preset === k ? 'on' : ''}" data-pm="${k}"><b>${t}</b><small>${d}</small></button>`).join('')}
+        </div>
+        <div class="row"><label>己方 / 敌方人机</label>
+          <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
+            <span>己方队友: <button type="button" class="kb-btn" id="mb-dec" style="width:28px">−</button> <b style="margin:0 6px">${myBots}</b> <button type="button" class="kb-btn" id="mb-inc" style="width:28px">+</button></span>
+            <span>敌方对手: <button type="button" class="kb-btn" id="eb-dec" style="width:28px">−</button> <b style="margin:0 6px">${enemyBots}</b> <button type="button" class="kb-btn" id="eb-inc" style="width:28px">+</button></span>
+          </div>
+        </div>
+        <div class="row"><label>人机难度</label><div class="seg" id="diff">
+          ${['easy', 'normal', 'hard', 'expert'].map(d => `<button data-d="${d}" class="${d === diff ? 'on' : ''}">${{ easy: '简单', normal: '普通', hard: '困难', expert: '专家' }[d]}</button>`).join('')}
+        </div></div>
+        <div class="row"><label>起始金钱 / 赛制</label>
+          <div class="seg" id="smoney">${[[800, '$800 竞技'], [16000, '$16000 满钱练枪']].map(([v, l]) => `<button data-m="${v}" class="${startMoney === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <div class="seg" id="srounds" style="margin-left:10px">${[[6, '短局(先赢6)'], [9, '中局(先赢9)'], [13, '标准MR12(先赢13)']].map(([v, l]) => `<button data-r="${v}" class="${winRounds === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+        </div>
+        <div class="row"><label>玩家名称</label><input type="text" id="pname" value="${settings.name}" maxlength="12" style="width:180px"></div>
+        <div class="teams" style="margin-top:16px">
+          <div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
+          <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
+        </div>
+        <div class="btns" style="width:200px;margin-top:16px"><button class="btn" id="b-back">返回主菜单</button></div>
+      </div>`);
+
+    m.querySelectorAll('.mp-mode').forEach(b => b.onclick = () => {
+      preset = b.dataset.pm;
+      if (preset === '5v5') { myBots = 4; enemyBots = 5; }
+      else if (preset === '1v1') { myBots = 0; enemyBots = 1; }
+      else if (preset === '1vN') { myBots = 0; enemyBots = 5; }
+      render();
+    });
+    const syncName = () => { const v = m.querySelector('#pname')?.value.trim(); if (v) settings.name = v; };
+    m.querySelector('#mb-dec').onclick = () => { syncName(); preset = 'custom'; myBots = Math.max(0, myBots - 1); render(); };
+    m.querySelector('#mb-inc').onclick = () => { syncName(); preset = 'custom'; myBots = Math.min(5, myBots + 1); render(); };
+    m.querySelector('#eb-dec').onclick = () => { syncName(); preset = 'custom'; enemyBots = Math.max(0, enemyBots - 1); render(); };
+    m.querySelector('#eb-inc').onclick = () => { syncName(); preset = 'custom'; enemyBots = Math.min(6, enemyBots + 1); render(); };
+    m.querySelectorAll('#diff button').forEach(b => b.onclick = () => { syncName(); diff = b.dataset.d; render(); });
+    m.querySelectorAll('#smoney button').forEach(b => b.onclick = () => { syncName(); startMoney = +b.dataset.m; render(); });
+    m.querySelectorAll('#srounds button').forEach(b => b.onclick = () => { syncName(); winRounds = +b.dataset.r; render(); });
+    m.querySelectorAll('.team-card').forEach(c => c.onclick = () => {
+      if (touchCtl.active && touchCtl.gyroNeedsPerm && !touchCtl.gyroGranted && window.isSecureContext && (settings.gyroMode || 'always') !== 'off') {
+        touchCtl.requestGyroPermission();
+      }
+      const team = c.dataset.t;
+      settings.difficulty = diff;
+      settings.name = m.querySelector('#pname').value.trim() || '你';
+      saveSettings();
+      const customOpts = {
+        botsCT: team === 'CT' ? myBots : enemyBots,
+        botsT: team === 'T' ? myBots : enemyBots,
+        startMoney,
+        winRounds,
+      };
+      startGame(team, diff, customOpts);
+    });
+    m.querySelector('#b-back').onclick = mainMenu;
+  };
+  render();
+}
+
+// ---------------- 跨网超低延迟联机大厅（WebRTC P2P 原生 UDP 跨网直连 + 局域网/云服双模）----------------
+async function multiplayerMenu(initRoom = '', initRole = 'auto', reuseExisting = false) {
+  audio.init();
+  const genRoomCode = () => String(Math.floor(1000 + Math.random() * 9000));
+  let roomCode = (initRoom || netMgr.room?.code || settings.lastRoom || '8866').toUpperCase();
+  let connecting = !(reuseExisting && netMgr.connected);
+  let connErr = '', manualOpen = false, manualCodeOut = '', manualStatus = '';
+  let uiActionGen = 0;
+
+  const drawUI = () => {
+    if (state !== 'menu') return;
+    const prevFocusId = document.activeElement?.id || '';
+    const prevFocusVal = prevFocusId && document.activeElement?.tagName === 'INPUT' ? document.activeElement.value : null;
+    const prevSelStart = prevFocusVal !== null ? document.activeElement.selectionStart : null;
+    const prevSelEnd = prevFocusVal !== null ? document.activeElement.selectionEnd : null;
+    const rm = netMgr.room;
+    const isHost = netMgr.isHost();
+    const isP2P = netMgr.transport !== 'ws';
+    const cfg = rm?.config || { mode: 'custom', botsCT: 0, botsT: 0, difficulty: 'normal', startMoney: 800, winRounds: 13 };
+    const peers = rm?.peers || [];
+    const ctPeers = peers.filter(p => p.team === 'CT');
+    const tPeers = peers.filter(p => p.team === 'T');
+    const shareUrl = netMgr.shareableRoomUrl(rm?.code || roomCode);
+    const pingGood = netMgr.pingMs < 50;
+    const brokersTxt = netMgr.activeBrokers?.length ? netMgr.activeBrokers.join(' + ') : '握手中…';
+
+    let pingBadge = '⚠ 未连接';
+    if (connecting) {
+      pingBadge = isP2P ? '⚡ 正在建立跨网 P2P 原生 UDP 通道…' : '正在连接 WebSocket 服务…';
+    } else if (netMgr.connected) {
+      if (isP2P && isHost && peers.length <= 1) {
+        pingBadge = `⚡ P2P 原生 UDP 房主就绪 · 等待朋友输号 [${rm?.code || roomCode}] 加入`;
+      } else {
+        const jit = netMgr.jitterMs > 0 ? ` (±${netMgr.jitterMs}ms)` : '';
+        pingBadge = `⚡ ${isP2P ? '原生 UDP' : 'WS'} ${netMgr.pingMs} ms${jit} · 120Tick ${pingGood ? '极速' : ''}`;
+      }
+    }
+
+    const renderTeamBox = (team, label, hList, botN) => {
+      const total = hList.length + botN;
+      const pRows = hList.map(p => `
+        <div class="mp-pitem ${p.id === netMgr.myId ? 'me' : ''}">
+          <span>${p.device === 'ipad' ? '📱' : '💻'} <b>${p.name}</b> ${p.isHost ? '<small style="color:#f0b84a">[房主]</small>' : ''}</span>
+          <small style="color:#8ee07a">${p.id === netMgr.myId ? netMgr.pingMs : (p.pingMs || 1)}ms</small>
+        </div>`).join('');
+      const bRows = Array.from({ length: botN }, (_, i) => `
+        <div class="mp-pitem bot"><span>🤖 战术人机 #${i + 1}</span><small>AI</small></div>`).join('');
+      const bKey = team === 'CT' ? 'botsCT' : 'botsT';
+      return `
+        <div class="mp-tbox ${team.toLowerCase()}">
+          <div class="mp-thead">
+            <span>${label} (${total}人)</span>
+            <button type="button" class="mp-tjoin" data-jt="${team}">切换到 ${team}</button>
+          </div>
+          <div class="mp-plist">${pRows}${bRows}${!total ? '<div style="color:#666;font-size:12px;padding:12px 0;text-align:center">空缺席位</div>' : ''}</div>
+          <div class="mp-bstep">
+            <span>${team} 人机数量</span>
+            <div>
+              <button type="button" data-bk="${bKey}" data-bd="-1" ${!isHost || botN <= 0 ? 'disabled' : ''}>−</button>
+              <b>${botN}</b>
+              <button type="button" data-bk="${bKey}" data-bd="1" ${!isHost || botN >= 5 ? 'disabled' : ''}>+</button>
+            </div>
+          </div>
+        </div>`;
+    };
+
+    const m = showMenu(`
+      <div class="panel mp-panel">
+        <div class="mp-top">
+          <div>
+            <h2 style="margin:0">⚡ 跨网原生 UDP 低延迟联机大厅 <small style="font-size:14px;color:#ffd24a;font-weight:700">房间号: ${rm?.code || roomCode}</small></h2>
+            <div class="sub">WebRTC 双通道原生 UDP (无队头阻塞 · 120Hz 单MTU快照) + CS2 服务端延迟补偿 + 0ms 开火预测</div>
+          </div>
+          <div class="mp-ping ${pingGood ? '' : 'warn'}">${pingBadge}</div>
+        </div>
+
+        ${connErr ? `<div style="margin-top:10px;padding:8px 12px;background:rgba(220,55,45,0.2);border:1px solid #e55;font-size:13px;border-radius:4px">${connErr}</div>` : ''}
+
+        <div class="mp-grid">
+          <!-- 左栏：房间模式（1v1 / 1v多 / 5v5 / 自定义加人机）与阵营编队 -->
+          <div class="mp-card">
+            <h3><span>1. 对战模式与人机编队</span><small style="color:#aaa;font-weight:500">${isHost ? '你是房主，可自由配置' : '等待房主配置或直接选边'}</small></h3>
+            <div class="mp-modes">
+              ${[
+                ['1v1', '1对1 单挑', '纯真人 PK (0人机)'],
+                ['1vN', '1对多 挑战', '1 人挑战多人/人机'],
+                ['5v5', '5v5 标准竞技', '自动补齐人机至 5v5'],
+                ['custom', '自定义 + 人机', '自由增减两边人机'],
+              ].map(([k, t, d]) => `<button type="button" class="mp-mode ${cfg.mode === k ? 'on' : ''}" data-mm="${k}" ${isHost ? '' : 'disabled'}><b>${t}</b><small>${d}</small></button>`).join('')}
+            </div>
+
+            <div class="mp-teams">
+              ${renderTeamBox('CT', '反恐精英 CT', ctPeers, cfg.botsCT || 0)}
+              ${renderTeamBox('T', '恐怖分子 T', tPeers, cfg.botsT || 0)}
+            </div>
+
+            <div class="row" style="margin-top:12px"><label style="width:92px">人机难度</label>
+              <div class="seg" id="mp-diff">
+                ${['easy', 'normal', 'hard', 'expert'].map(d => `<button type="button" data-d="${d}" class="${cfg.difficulty === d ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${{ easy: '简单', normal: '普通', hard: '困难', expert: '专家' }[d]}</button>`).join('')}
+              </div>
+            </div>
+            <div class="row"><label style="width:92px">金钱 / 赛制</label>
+              <div class="seg" id="mp-money">
+                ${[[800, '$800'], [16000, '$16000满钱']].map(([v, l]) => `<button type="button" data-m="${v}" class="${cfg.startMoney === v ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${l}</button>`).join('')}
+              </div>
+              <div class="seg" id="mp-rnd" style="margin-left:6px">
+                ${[[6, '先赢6局'], [9, '先赢9局'], [13, 'MR12(13胜)']].map(([v, l]) => `<button type="button" data-r="${v}" class="${cfg.winRounds === v ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${l}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+
+          <!-- 右栏：WebRTC P2P 原生 UDP 跨网直连 + 扫码/分享链接 -->
+          <div class="mp-card">
+            <h3><span>2. 跨网直连通道 & iPad 陀螺仪扫码</span><small style="color:#8ee07a">${isP2P ? '免服务器跨网 UDP' : 'WebSocket 模式'}</small></h3>
+
+            <div class="seg" id="mp-proto" style="width:100%;display:flex;margin-bottom:8px">
+              <button type="button" data-pt="p2p" class="${isP2P ? 'on' : ''}" style="flex:1.4">⚡ 跨网 P2P 原生 UDP（异地最低延迟）</button>
+              <button type="button" data-pt="ws" class="${!isP2P ? 'on' : ''}" style="flex:1">🏠 局域网 / 云服 WS</button>
+            </div>
+
+            <div class="mp-netbar">
+              <span>链路：<b>${netMgr.routeLabel}</b></span>
+              ${isP2P ? `<span style="color:#9ad7ff">信令：${brokersTxt}</span>` : ''}
+            </div>
+
+            <div class="row" style="margin-top:6px"><label style="width:72px">房间号</label>
+              <input type="text" id="mp-room" value="${rm?.code || roomCode}" maxlength="10" style="width:92px;text-transform:uppercase;font-weight:800;letter-spacing:1px;text-align:center">
+              ${isP2P ? `
+                <button type="button" class="kb-btn" id="mp-rand" style="padding:6px 8px" title="随机生成4位房间号">🎲 换号</button>
+                <button type="button" class="mp-btn-act" id="mp-host">🏠 创建房间(房主)</button>
+                <button type="button" class="mp-btn-act join" id="mp-join">🚀 输号跨网加入</button>
+              ` : `
+                <input type="text" id="mp-srv" value="${settings.serverAddr || ''}" placeholder="服务器地址(默认本机)" style="flex:1">
+                <button type="button" class="mp-btn-act join" id="mp-reconn">连接</button>
+              `}
+            </div>
+
+            <div class="row" style="margin-top:8px"><label style="width:72px">我的昵称</label>
+              <input type="text" id="mp-name" value="${settings.name}" maxlength="12" style="flex:1">
+              <button type="button" class="kb-btn" id="mp-savename" style="padding:6px 10px">更新昵称</button>
+            </div>
+
+            <div class="qr-wrap">
+              <canvas class="qr-cv" id="mp-qr"></canvas>
+              <div style="font-size:12px;line-height:1.5;color:#cfd5df;flex:1">
+                <div><b>异地跨网 / 不同 Wi-Fi / 5G 联机：</b>朋友打开你的 GitHub Pages 网址输入上方房间号 <b>${rm?.code || roomCode}</b> 点「输号跨网加入」（或扫此带房号二维码）：</div>
+                <div class="mp-url">${shareUrl}</div>
+                <div style="display:flex;gap:6px;align-items:center;margin-top:3px;flex-wrap:wrap">
+                  <button type="button" class="kb-btn" id="mp-copyurl" style="padding:4px 9px;font-size:11px">📋 复制跨网房间链接</button>
+                  ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:4px 9px;font-size:11px">🛡 免信令离线直连码</button>` : ''}
+                </div>
+              </div>
+            </div>
+
+            ${isP2P && manualOpen ? `
+            <div class="mp-manual">
+              <div><b>🛡 免信令直连码</b>（仅当双方校园网防火墙屏蔽外部信令端口时使用）：① 房主点「生成邀请码」发微信给朋友 → ② 朋友粘贴点「生成应答码」发回房主 → ③ 房主粘贴点「完成直连」</div>
+              <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+                <button type="button" class="kb-btn" id="mp-mk-inv" style="padding:4px 8px">① 房主生成邀请码</button>
+                <button type="button" class="kb-btn" id="mp-acc-inv" style="padding:4px 8px">② 客机粘贴生成应答码</button>
+                <button type="button" class="kb-btn" id="mp-fin-ans" style="padding:4px 8px">③ 房主粘贴应答完成</button>
+              </div>
+              <input type="text" id="mp-man-in" value="${manualCodeOut}" placeholder="在此粘贴对方发来的直连码，或复制上方生成的代码…">
+              ${manualStatus ? `<div style="color:#8ee07a;margin-top:4px">${manualStatus}</div>` : ''}
+            </div>` : ''}
+
+            ${touchCtl.isTabletDevice ? `
+            <div class="row" style="margin-top:10px;background:rgba(34,112,185,0.18);padding:8px 10px;border-radius:5px">
+              <span style="flex:1;font-size:12px;color:#bfe3ff">🎯 iPad 物理陀螺仪状态：<b>${touchCtl.gyroGranted ? '已就绪' : '待点击授权'}</b></span>
+              <button type="button" class="bknife-btn primary" id="mp-gyro-perm">一键授权陀螺仪</button>
+            </div>` : ''}
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:12px;flex-wrap:wrap">
+          <button type="button" class="btn" id="mp-back" style="width:180px">退出大厅</button>
+          ${isHost
+            ? `<button type="button" class="btn primary" id="mp-start" style="width:280px;text-align:center">${rm?.inMatch ? '重新开始联机比赛' : '🚀 开始联机比赛'}</button>`
+            : `<div style="color:#ffd24a;font-size:14px;font-weight:700">${rm?.inMatch ? '正在同步进入战局…' : netMgr.connected ? '⚡ P2P 原生 UDP 已直连！等待房主开始比赛…' : '请输入朋友的房间号并点「输号跨网加入」'}</div>`}
+        </div>
+      </div>`);
+
+    const qrCv = m.querySelector('#mp-qr');
+    if (qrCv) drawQrCode(qrCv, shareUrl);
+
+    m.querySelectorAll('#mp-proto button').forEach(b => b.onclick = async () => {
+      const nextMode = b.dataset.pt;
+      if (nextMode === netMgr.transport) return;
+      const g = ++uiActionGen;
+      netMgr.setTransportMode(nextMode);
+      saveSettings();
+      connecting = true; connErr = ''; drawUI();
+      if (nextMode === 'ws') await netMgr.fetchLanInfo();
+      const ok = await netMgr.connect(roomCode, 'auto');
+      if (g !== uiActionGen) return;
+      connecting = false;
+      connErr = ok ? '' : (nextMode === 'p2p' ? '跨网信令暂未响应，可点击「免信令离线直连码」直接连接。' : '未检测到本地/指定 WebSocket 服务器。');
+      drawUI();
+    });
+
+    m.querySelectorAll('.mp-mode').forEach(b => b.onclick = () => netMgr.setConfig({ mode: b.dataset.mm }));
+    m.querySelectorAll('.mp-tjoin').forEach(b => b.onclick = () => netMgr.setTeam(b.dataset.jt));
+    m.querySelectorAll('[data-bk]').forEach(b => b.onclick = () => {
+      const k = b.dataset.bk, d = +b.dataset.bd;
+      netMgr.setConfig({ [k]: Math.max(0, Math.min(5, (cfg[k] || 0) + d)) });
+    });
+    m.querySelectorAll('#mp-diff button').forEach(b => b.onclick = () => netMgr.setConfig({ difficulty: b.dataset.d }));
+    m.querySelectorAll('#mp-money button').forEach(b => b.onclick = () => netMgr.setConfig({ startMoney: +b.dataset.m }));
+    m.querySelectorAll('#mp-rnd button').forEach(b => b.onclick = () => netMgr.setConfig({ winRounds: +b.dataset.r }));
+
+    m.querySelector('#mp-savename').onclick = () => {
+      settings.name = m.querySelector('#mp-name').value.trim() || settings.name;
+      saveSettings();
+      netMgr.syncLoadout();
+    };
+
+    const readRoomInput = () => {
+      roomCode = (m.querySelector('#mp-room')?.value.trim() || '8866').toUpperCase();
+      settings.lastRoom = roomCode;
+      saveSettings();
+      return roomCode;
+    };
+
+    const randBtn = m.querySelector('#mp-rand');
+    if (randBtn) randBtn.onclick = async () => {
+      const g = ++uiActionGen;
+      roomCode = genRoomCode();
+      settings.lastRoom = roomCode;
+      saveSettings();
+      connErr = '';
+      await netMgr.connectP2P(roomCode, 'host');
+      if (g !== uiActionGen) return;
+      connecting = false;
+      drawUI();
+    };
+
+    const hostBtn = m.querySelector('#mp-host');
+    if (hostBtn) hostBtn.onclick = async () => {
+      const g = ++uiActionGen;
+      readRoomInput();
+      connErr = '';
+      await netMgr.connectP2P(roomCode, 'host');
+      if (g !== uiActionGen) return;
+      connecting = false;
+      drawUI();
+    };
+
+    const joinBtn = m.querySelector('#mp-join');
+    if (joinBtn) joinBtn.onclick = async () => {
+      const g = ++uiActionGen;
+      readRoomInput();
+      connecting = true; connErr = ''; drawUI();
+      const ok = await netMgr.connectP2P(roomCode, 'client');
+      if (g !== uiActionGen) return;
+      connecting = false;
+      connErr = ok ? '' : `未找到房间 [${roomCode}] 的在线房主，请确认房主已点「创建房间」且房间号一致（若校园网屏蔽端口可用下方免信令直连码）。`;
+      drawUI();
+    };
+
+    const reconnBtn = m.querySelector('#mp-reconn');
+    if (reconnBtn) reconnBtn.onclick = async () => {
+      const g = ++uiActionGen;
+      readRoomInput();
+      settings.serverAddr = m.querySelector('#mp-srv')?.value.trim() || '';
+      netMgr.customUrl = settings.serverAddr;
+      saveSettings();
+      connecting = true; connErr = ''; drawUI();
+      await netMgr.fetchLanInfo();
+      const ok = await netMgr.connectWS(roomCode);
+      if (g !== uiActionGen) return;
+      connecting = false;
+      connErr = ok ? '' : '连接 WebSocket 服务器失败：请确认地址正确或切回「跨网 P2P 原生 UDP」免服直连。';
+      drawUI();
+    };
+
+    const copyBtn = m.querySelector('#mp-copyurl');
+    if (copyBtn) copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        copyBtn.textContent = '✅ 已复制链接！';
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '📋 复制跨网房间链接'; }, 1800);
+      } catch { }
+    };
+
+    const togMan = m.querySelector('#mp-toggle-manual');
+    if (togMan) togMan.onclick = () => { manualOpen = !manualOpen; drawUI(); };
+
+    const mkInv = m.querySelector('#mp-mk-inv');
+    if (mkInv) mkInv.onclick = async () => {
+      readRoomInput();
+      manualStatus = '正在收集本地与 STUN UDP 打洞端口 (约0.8秒)…'; drawUI();
+      manualCodeOut = await netMgr.createManualHostInvite(roomCode);
+      try { await navigator.clipboard.writeText(manualCodeOut); } catch { }
+      manualStatus = '✅ 已生成并复制房主邀请码！发给朋友粘贴后点 ②，再把朋友的应答码粘回来点 ③';
+      drawUI();
+    };
+    const accInv = m.querySelector('#mp-acc-inv');
+    if (accInv) accInv.onclick = async () => {
+      const val = m.querySelector('#mp-man-in')?.value.trim() || '';
+      if (!val) { manualStatus = '⚠ 请先在输入框粘贴房主发来的邀请码'; drawUI(); return; }
+      try {
+        manualStatus = '正在打洞并生成客机应答码…'; drawUI();
+        manualCodeOut = await netMgr.acceptManualHostInvite(val);
+        try { await navigator.clipboard.writeText(manualCodeOut); } catch { }
+        manualStatus = '✅ 已生成并复制应答码！发回给房主粘贴点 ③ 即可立即打通 UDP！';
+      } catch {
+        manualStatus = '⚠ 邀请码格式无效，请完整复制';
+      }
+      drawUI();
+    };
+    const finAns = m.querySelector('#mp-fin-ans');
+    if (finAns) finAns.onclick = async () => {
+      const val = m.querySelector('#mp-man-in')?.value.trim() || '';
+      if (!val) { manualStatus = '⚠ 请先粘贴客机发回的应答码'; drawUI(); return; }
+      try {
+        await netMgr.finalizeManualGuestAnswer(val);
+        manualCodeOut = '';
+        manualStatus = '🎉 正在完成最终 UDP 握手…';
+      } catch {
+        manualStatus = '⚠ 应答码格式无效';
+      }
+      drawUI();
+    };
+
+    const gpBtn = m.querySelector('#mp-gyro-perm');
+    if (gpBtn) gpBtn.onclick = async () => { await touchCtl.handleGyroButtonTap(); drawUI(); };
+
+    const stBtn = m.querySelector('#mp-start');
+    if (stBtn) stBtn.onclick = () => netMgr.hostStartMatch();
+    m.querySelector('#mp-back').onclick = () => { uiActionGen++; renderLobbyIfOpen = null; netMgr.disconnect(true); mainMenu(); };
+
+    if (prevFocusId && prevFocusVal !== null) {
+      const inp = m.querySelector('#' + prevFocusId);
+      if (inp && inp.tagName === 'INPUT') {
+        inp.value = prevFocusVal;
+        inp.focus();
+        try { if (prevSelStart !== null) inp.setSelectionRange(prevSelStart, prevSelEnd); } catch { }
+      }
+    }
+  };
+
+  renderLobbyIfOpen = drawUI;
+  drawUI();
+  if (reuseExisting && netMgr.connected) return;
+  const initGen = ++uiActionGen;
+  await netMgr.fetchLanInfo();
+  if (initGen !== uiActionGen) return;
+  const ok = await netMgr.connect(roomCode, initRole);
+  if (initGen !== uiActionGen) return;
+  connecting = false;
+  if (!ok) {
+    connErr = netMgr.transport === 'p2p'
+      ? `房间 [${roomCode}] 暂未探测到在线房主，你可以点「🏠 创建房间(房主)」建房，或确认朋友的房间号后点「🚀 输号跨网加入」。`
+      : '未能连接到指定 WebSocket 服务器，建议切换到「⚡ 跨网 P2P 原生 UDP」免服务器直连。';
+  }
+  drawUI();
+}
+
+function enterPlayingUI() {
+  renderLobbyIfOpen = null;
+  closeMenus();
+  hud.toggleMap(false);
+  view.yaw = game.local.yaw; view.pitch = 0; view.spectating = null;
+  vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
+  document.getElementById('hud').classList.remove('hidden');
+  hud.board.classList.remove('final');
+  hud.toggleBoard(false);
+  state = 'playing';
+  menuCamera = false;
+  touchCtl.syncVisibility(true);
+  renderer.shadowMap.needsUpdate = true;
+  restartLoop();
+  requestLock();
+  updateClickHint();
+}
+
+function startGame(team, diff, customOpts = null) {
+  if (netMgr.connected) netMgr.disconnect(true);
+  game.startMatch(team, diff, settings.name, settings.knifeId, settings.knifeFinish, settings.weaponSkins, settings.characterStyle, customOpts);
+  game.phase = 'freeze';
+  enterPlayingUI();
+}
+hud.onQuit = () => { hud.toggleBoard(false); hud.board.classList.remove('final'); exitLock(); mainMenu(); };
+
+function openPause() {
+  if (state === 'paused') return;
+  state = 'paused';
+  touchCtl.resetTransient();
+  touchCtl.syncVisibility(false);
+  exitLock();
+  const fsBtn = isNativeApp() ? `<button class="btn" id="p-fs">切换全屏</button>` : '';
+  const mpLobbyBtn = netMgr.connected ? `<button class="btn" id="p-lobby">🌐 返回联机大厅</button>` : '';
+  const m = showMenu(`
+    <div class="panel" style="width:360px">
+      <h2>已暂停 ${netMgr.connected ? `<small style="font-size:13px;color:#8ee07a">(${netMgr.pingMs}ms)</small>` : ''}</h2>
+      <div class="btns" style="width:100%">
+        <button class="btn primary" id="p-resume">继续游戏</button>
+        <button class="btn" id="p-knives">🔥 更换武器红皮与刀具</button>
+        <button class="btn" id="p-settings">设置（含陀螺仪/雷达）</button>
+        <button class="btn" id="p-keys">操作说明</button>
+        ${mpLobbyBtn}
+        ${fsBtn}
+        <button class="btn" id="p-quit">退出到主菜单</button>
+      </div>
+    </div>`, 'pause');
+  m.querySelector('#p-resume').onclick = resume;
+  m.querySelector('#p-knives').onclick = () => { closeMenus(); state = 'playing'; touchCtl.syncVisibility(true); hud.toggleKnives(true); };
+  m.querySelector('#p-settings').onclick = () => settingsMenu(openPause);
+  m.querySelector('#p-keys').onclick = () => keysMenu(openPause);
+  const plb = m.querySelector('#p-lobby');
+  if (plb) plb.onclick = () => {
+    if (netMgr.isHost()) netMgr.hostStopMatch();
+    game.netRole = 'offline';
+    closeMenus();
+    state = 'menu';
+    document.getElementById('hud').classList.add('hidden');
+    menuCamera = true;
+    multiplayerMenu('', 'auto', true);
+  };
+  const pfs = m.querySelector('#p-fs'); if (pfs) pfs.onclick = () => window.__nativeHost.toggleFullscreen?.();
+  m.querySelector('#p-quit').onclick = () => { closeMenus(); mainMenu(); };
+}
+function resume() { closeMenus(); state = 'playing'; touchCtl.syncVisibility(true); requestLock(); }
+
+function keysMenu(back) {
+  const kb = a => (settings.keys[a] || []).map(keyLabel).join(' / ') || '未绑定';
+  const k = [
+    ['移动', [kb('forward'), kb('left'), kb('back'), kb('right')].join(' ')], ['跳跃', kb('jump')], ['蹲下', kb('duck')], ['静步', kb('walk')],
+    ['开火', '左键'], ['开镜 / 重击 / 近投', '右键'], ['换弹', kb('reload')], ['使用 / 拆弹 / 拾取', kb('use')],
+    ['主武器 / 副武器 / 刀', `${kb('slot1')} / ${kb('slot2')} / ${kb('slot3')}`], ['投掷物循环 / C4', `${kb('slot4')} / ${kb('slot5')}`],
+    ['高爆手雷 / 闪光弹', `${kb('nadeHe')} / ${kb('nadeFlash')}`], ['烟雾弹 / 燃烧瓶·弹', `${kb('nadeSmoke')} / ${kb('nadeFire')}`],
+    ['上一把武器 / 丢弃', `${kb('lastWeapon')} / ${kb('drop')}`], ['雷达缩小 / 放大', `${kb('radarOut')} / ${kb('radarIn')}`],
+    ['检视武器 / 转刀', kb('inspect')], ['CS2 刀具库', kb('armory')], ['购买菜单', kb('buy')], ['计分板 + 全图雷达', kb('scoreboard')],
+    ['大地图', kb('map')], ['暂停', 'Esc'],
+  ];
+  const m = showMenu(`<div class="panel"><h2>操作说明</h2>
+    <div class="sub">完全按 CS2 默认键位。按 <b>K</b> 可随时切换爪子刀、蝴蝶刀、M9 刺刀、刺刀、骷髅匕首、廓尔喀刀及 8 款经典涂装，按 <b>3</b> 切刀，按 <b>F</b> 触发专属转刀/甩刀检视动作。</div>
+    <div class="keys">${k.map(([a, b]) => `<div><span>${a}</span><kbd>${b}</kbd></div>`).join('')}</div>
+    <div class="sub" style="margin-top:14px">投掷物：左键 = 远投，右键 = 近抛，左右键同时 = 中距离。安放 C4：切换到 C4 后在包点内按住左键 3.2 秒。拆弹：对准炸弹按住 E（10 秒，拆弹器 5 秒）。</div>
+    <div class="btns" style="width:200px"><button class="btn" id="k-back">返回</button></div></div>`);
+  m.querySelector('#k-back').onclick = back;
+}
+
+function settingsMenu(back) {
+  const s = settings, x = s.crosshair;
+  const m = showMenu(`<div class="panel"><h2>设置</h2>
+    <div class="row"><label>鼠标灵敏度</label><input type="range" id="s-sens" min="0.1" max="6" step="0.01" value="${s.sens}"><input type="number" id="s-sensn" step="0.01" value="${s.sens}"></div>
+    <div class="row"><label>原始输入</label><input type="checkbox" id="s-raw" ${s.rawInput ? 'checked' : ''}> <span class="sub">与 CS2 灵敏度换算一致（0.022°/计数）</span></div>
+    <div class="row"><label>滚轮跳跃</label><input type="checkbox" id="s-wheel" ${s.wheelJump ? 'checked' : ''}> <span class="sub">开启后滚轮=跳跃（连跳用）</span></div>
+    <div class="row"><label>主音量</label><input type="range" id="s-vol" min="0" max="1" step="0.01" value="${s.volume}"></div>
+    <div class="row"><label>语音播报</label><input type="checkbox" id="s-voice" ${s.voice ? 'checked' : ''}></div>
+    <div class="row"><label>渲染分辨率</label>
+      <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div class="seg" id="s-respre">${[[0.5, '50% 性能'], [0.75, '75% 高清'], [0.85, '85% 超清'], [1.0, '100% 原生极清'], [1.25, '125% 超采样']].map(([v, lbl]) => `<button data-rs="${v}" class="${Math.abs((s.resScale ?? 1) - v) < 0.02 ? 'on' : ''}">${lbl}</button>`).join('')}</div>
+          <b id="s-reslbl" style="color:#8ee07a;font-size:12px;font-variant-numeric:tabular-nums;margin-left:auto">${renderedResolutionText()}</b>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <input type="range" id="s-res" min="0.5" max="1.25" step="0.05" value="${s.resScale ?? 1.0}">
+          <label style="width:auto;font-size:12px;color:#aaa"><input type="checkbox" id="s-drs" ${s.autoDrs ? 'checked' : ''} style="vertical-align:-2px;margin-right:4px">低帧自动降分辨率</label>
+        </div>
+      </div>
+    </div>
+    <div class="row"><label>目标帧率</label><div class="seg" id="s-fpscap">${[[120, '120 FPS（高刷推荐）'], [144, '144 FPS'], [240, '240 FPS'], [60, '60 FPS'], [0, '浏览器默认']].map(([v, lbl]) => `<button data-fps="${v}" class="${(s.targetFps ?? 120) === v ? 'on' : ''}">${lbl}</button>`).join('')}</div></div>
+    <div class="row"><label>画质</label><div class="seg" id="s-q">${['high', 'medium', 'low'].map(q => `<button data-q="${q}" class="${s.quality === q ? 'on' : ''}">${{ high: '高（软阴影 + 环境反射）', medium: '均衡（推荐高帧）', low: '竞技（极速）' }[q]}</button>`).join('')}</div></div>
+    <div class="row"><label>人物建模</label><div class="seg" id="s-char">${['realistic', 'classic'].map(c => `<button data-cs="${c}" class="${(s.characterStyle || 'realistic') === c ? 'on' : ''}">${{ realistic: '写实人体（新）', classic: '经典原版（保留）' }[c]}</button>`).join('')}</div></div>
+    <div class="row"><label>阴影</label><input type="checkbox" id="s-shadow" ${s.shadows ? 'checked' : ''}><label style="width:auto;margin-left:30px">雷达旋转</label><input type="checkbox" id="s-rrot" ${s.radarRotate ? 'checked' : ''}><label style="width:auto;margin-left:30px">显示 FPS</label><input type="checkbox" id="s-fps" ${s.showFps ? 'checked' : ''}></div>
+    <div class="row"><label>左上角雷达倍率</label>
+      <div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div class="seg" id="s-rzpre">${[[0.55, '0.55× 全图'], [0.75, '0.75× 广角'], [0.9, '0.9× 标准'], [1.25, '1.25× 近景'], [1.65, '1.65× 特写']].map(([v, lbl]) => `<button data-rzp="${v}" class="${Math.abs((s.radarZoom ?? 0.9) - v) < 0.04 ? 'on' : ''}">${lbl}</button>`).join('')}</div>
+        <input type="range" id="s-rz" min="0.45" max="2.2" step="0.05" value="${s.radarZoom}" style="min-width:120px">
+        <b id="s-rzlbl" style="color:#ffd24a;font-size:12px;min-width:42px">${(+s.radarZoom || 0.9).toFixed(2).replace(/\.?0+$/, '')}×</b>
+      </div>
+    </div>
+    <h2 style="font-size:18px;margin-top:16px">📱 iPad 触屏与陀螺仪</h2>
+    <div class="row"><label>触屏操控界面</label><div class="seg" id="s-touch">${[['auto', '自动识别 iPad'], ['on', '强制开启'], ['off', '关闭']].map(([k, l]) => `<button data-tm="${k}" class="${(s.touchMode || 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="row"><label>陀螺仪模式</label>
+      <div class="seg" id="s-gyro">${[['always', '全程开启'], ['scope', '仅开镜开启'], ['off', '关闭']].map(([k, l]) => `<button data-gm="${k}" class="${(s.gyroMode || 'always') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <button type="button" class="bknife-btn" id="s-gyro-perm" style="margin-left:8px">授权 iPad 陀螺仪</button>
+    </div>
+    <div class="row"><label>陀螺仪灵敏度</label>
+      <input type="range" id="s-gsens" min="0.2" max="4" step="0.05" value="${s.gyroSens ?? 1.35}">
+      <b id="s-gsenslbl" style="color:#7cc4ff;font-size:12px;min-width:42px">${(+(s.gyroSens ?? 1.35)).toFixed(2)}×</b>
+      <label style="width:auto;margin-left:14px"><input type="checkbox" id="s-ginvx" ${s.gyroInvertX ? 'checked' : ''}> 水平反转</label>
+      <label style="width:auto;margin-left:10px"><input type="checkbox" id="s-ginvy" ${s.gyroInvertY ? 'checked' : ''}> 垂直反转</label>
+    </div>
+    <h2 style="font-size:18px;margin-top:18px">准星</h2>
+    <div style="display:flex;gap:24px"><div style="flex:1">
+      <div class="row"><label>颜色</label><input type="color" id="x-color" value="${x.color}"></div>
+      <div class="row"><label>长度</label><input type="range" id="x-size" min="0" max="10" step="0.5" value="${x.size}"></div>
+      <div class="row"><label>间隙</label><input type="range" id="x-gap" min="-4" max="10" step="1" value="${x.gap}"></div>
+      <div class="row"><label>粗细</label><input type="range" id="x-th" min="1" max="5" step="1" value="${x.thickness}"></div>
+      <div class="row"><label>描边 / 中心点 / T 型 / 动态</label><input type="checkbox" id="x-out" ${x.outline ? 'checked' : ''}><input type="checkbox" id="x-dot" ${x.dot ? 'checked' : ''}><input type="checkbox" id="x-t" ${x.tStyle ? 'checked' : ''}><input type="checkbox" id="x-dyn" ${x.dynamic ? 'checked' : ''}></div>
+    </div><canvas class="xhair-prev" id="x-prev" width="80" height="80"></canvas></div>
+    <div class="btns" style="width:420px;flex-direction:row"><button class="btn primary" id="s-back">保存并返回</button><button class="btn" id="s-keys">⌨ 自定义按键</button></div></div>`);
+  const $ = id => m.querySelector(id);
+  const prev = () => {
+    const c = $('#x-prev'), ctx = c.getContext('2d'); ctx.clearRect(0, 0, 80, 80);
+    const fake = { alive: true, zoom: 0, activeWeapon: () => null };
+    const old = hud.cross; hud.cross = c; hud._crossKey = ''; hud.drawCrosshair(fake, {}); hud.cross = old; hud._crossKey = '';
+  };
+  const syncResUi = () => {
+    const lbl = $('#s-reslbl'); if (lbl) lbl.textContent = renderedResolutionText();
+    m.querySelectorAll('#s-respre button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.rs - s.resScale) < 0.02));
+  };
+  const upd = () => {
+    s.sens = +$('#s-sensn').value || s.sens; s.rawInput = $('#s-raw').checked; s.wheelJump = $('#s-wheel').checked;
+    s.volume = +$('#s-vol').value; audio.setVolume(s.volume); s.voice = $('#s-voice').checked; audio.voice = s.voice;
+    s.radarRotate = $('#s-rrot').checked; s.radarZoom = +$('#s-rz').value; s.showFps = $('#s-fps').checked;
+    const rzl = $('#s-rzlbl'); if (rzl) rzl.textContent = `${s.radarZoom.toFixed(2).replace(/\.?0+$/, '')}×`;
+    m.querySelectorAll('#s-rzpre button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.rzp - s.radarZoom) < 0.04));
+    s.gyroSens = +$('#s-gsens').value;
+    s.gyroInvertX = $('#s-ginvx').checked;
+    s.gyroInvertY = $('#s-ginvy').checked;
+    const gsl = $('#s-gsenslbl'); if (gsl) gsl.textContent = `${s.gyroSens.toFixed(2)}×`;
+    s.autoDrs = $('#s-drs').checked;
+    const newRs = +$('#s-res').value;
+    if (Math.abs(newRs - (s.resScale ?? 1)) > 0.001) { s.resScale = newRs; drsScale = 1; applyDpr(); syncResUi(); }
+    if (!s.autoDrs && drsScale !== 1) { drsScale = 1; applyDpr(); syncResUi(); }
+    if (s.shadows !== $('#s-shadow').checked) { s.shadows = $('#s-shadow').checked; renderer.shadowMap.enabled = s.shadows; renderer.shadowMap.needsUpdate = true; scene.traverse(o => { if (o.material) o.material.needsUpdate = true; }); }
+    x.color = $('#x-color').value; x.size = +$('#x-size').value; x.gap = +$('#x-gap').value; x.thickness = +$('#x-th').value;
+    x.outline = $('#x-out').checked; x.dot = $('#x-dot').checked; x.tStyle = $('#x-t').checked; x.dynamic = $('#x-dyn').checked;
+    prev();
+  };
+  $('#s-sens').oninput = () => { $('#s-sensn').value = $('#s-sens').value; upd(); };
+  $('#s-sensn').oninput = () => { $('#s-sens').value = $('#s-sensn').value; upd(); };
+  m.querySelectorAll('#s-respre button').forEach(b => b.onclick = () => {
+    s.resScale = +b.dataset.rs; $('#s-res').value = s.resScale; drsScale = 1; applyDpr(); syncResUi(); saveSettings();
+  });
+  m.querySelectorAll('#s-rzpre button').forEach(b => b.onclick = () => {
+    s.radarZoom = +b.dataset.rzp; $('#s-rz').value = s.radarZoom; upd(); saveSettings();
+  });
+  m.querySelectorAll('input').forEach(i => { if (!i.oninput) i.oninput = upd; i.onchange = upd; });
+  m.querySelectorAll('#s-fpscap button').forEach(b => b.onclick = () => { s.targetFps = +b.dataset.fps; m.querySelectorAll('#s-fpscap button').forEach(x => x.classList.toggle('on', x === b)); saveSettings(); restartLoop(); });
+  m.querySelectorAll('#s-q button').forEach(b => b.onclick = () => { s.quality = b.dataset.q; m.querySelectorAll('#s-q button').forEach(x => x.classList.toggle('on', x === b)); setupQuality(); });
+  m.querySelectorAll('#s-char button').forEach(b => b.onclick = () => { s.characterStyle = b.dataset.cs; m.querySelectorAll('#s-char button').forEach(x => x.classList.toggle('on', x === b)); game.setCharacterStyle(s.characterStyle); saveSettings(); });
+  m.querySelectorAll('#s-touch button').forEach(b => b.onclick = () => {
+    s.touchMode = b.dataset.tm;
+    m.querySelectorAll('#s-touch button').forEach(x => x.classList.toggle('on', x === b));
+    touchCtl.syncVisibility(state === 'playing');
+    saveSettings();
+  });
+  m.querySelectorAll('#s-gyro button').forEach(b => b.onclick = () => {
+    s.gyroMode = b.dataset.gm;
+    m.querySelectorAll('#s-gyro button').forEach(x => x.classList.toggle('on', x === b));
+    touchCtl.updateGyroPill();
+    saveSettings();
+  });
+  const gpB = $('#s-gyro-perm');
+  if (gpB) gpB.onclick = async () => { await touchCtl.handleGyroButtonTap(); };
+  prev();
+  $('#s-back').onclick = () => { upd(); saveSettings(); back(); };
+  $('#s-keys').onclick = () => { upd(); saveSettings(); keybindMenu(() => settingsMenu(back)); };
+}
+
+// 自定义按键：每个动作可绑定主/副两个按键；点击后按下新键，Esc 取消，Backspace/Delete 清空；重复绑定会自动从旧动作移除
+function keybindMenu(back) {
+  const render = (msg = '') => {
+    const rows = KEY_ACTIONS.map(([a, label]) => {
+      const b = settings.keys[a] || [];
+      return `<div class="kb-row"><span>${label}</span>${[0, 1].map(i => `<button class="kb-btn${b[i] ? '' : ' empty'}" data-a="${a}" data-i="${i}">${keyLabel(b[i])}</button>`).join('')}</div>`;
+    }).join('');
+    const m = showMenu(`<div class="panel" style="width:min(820px,94vw)"><h2>自定义按键</h2>
+      <div class="sub">点击按钮后按下新按键 · <b>Esc</b> 取消 · <b>Backspace / Delete</b> 清空 · 开火/开镜固定为鼠标左/右键，Esc 固定为暂停</div>
+      <div class="kb-msg">${msg}</div>
+      <div class="kb-grid">${'<div class="kb-row kb-head"><span>动作</span><span>主按键</span><span>副按键</span></div>'.repeat(2)}${rows}</div>
+      <div class="btns" style="width:420px;flex-direction:row;margin-top:18px"><button class="btn primary" id="kb-back">保存并返回</button><button class="btn" id="kb-reset">恢复默认</button></div></div>`);
+    m.querySelectorAll('.kb-btn').forEach(btn => btn.onclick = () => {
+      const a = btn.dataset.a, i = +btn.dataset.i;
+      btn.textContent = '按下新按键…'; btn.classList.add('wait');
+      keyCapture = (code) => {
+        keyCapture = null;
+        if (code === 'Escape') { render(); return; }
+        const list = settings.keys[a] || (settings.keys[a] = []);
+        if (code === 'Backspace' || code === 'Delete') { list[i] = null; settings.keys[a] = list.filter(Boolean); saveSettings(); render('已清空'); return; }
+        let moved = '';
+        for (const [o, lbl] of KEY_ACTIONS) {
+          if (o === a) continue;
+          const ol = settings.keys[o] || [];
+          if (ol.includes(code)) { settings.keys[o] = ol.filter(c => c !== code); moved = `（已从「${lbl}」移除）`; }
+        }
+        const cur = [list[0] || null, list[1] || null].map(c => (c === code ? null : c));
+        cur[i] = code;
+        settings.keys[a] = cur.filter(Boolean);
+        saveSettings();
+        render(`「${KEY_ACTIONS.find(x => x[0] === a)[1]}」→ ${keyLabel(code)} ${moved}`);
+      };
+    });
+    m.querySelector('#kb-back').onclick = () => { keyCapture = null; saveSettings(); back(); };
+    m.querySelector('#kb-reset').onclick = () => { settings.keys = JSON.parse(JSON.stringify(DEFAULT_KEYS)); saveSettings(); render('已恢复默认按键'); };
+  };
+  render();
+}
+
+const clickHint = document.createElement('div'); clickHint.className = 'click-hint hidden'; clickHint.textContent = '点击画面以继续'; document.body.appendChild(clickHint);
+let _hintVis = false;
+function updateClickHint() {
+  const show = state === 'playing' && !locked && !touchCtl.active && !uiModalOpen() && game.phase !== 'gameover';
+  if (show !== _hintVis) { _hintVis = show; clickHint.classList.toggle('hidden', !show); }
+}
+
+// 队友头顶标识（CS2 风格：队伍色倒三角 + 名字，穿墙可见；被墙挡住或较远时只显示图标）
+const allyLayer = document.createElement('div');
+allyLayer.className = 'ally-layer';
+document.body.appendChild(allyLayer);
+const allyEls = new Map();
+const _amk = new THREE.Vector3(), _amEye = new THREE.Vector3();
+let allyLosT = 0;
+function updateAllyMarkers(dt) {
+  const me = game.local;
+  const show = state !== 'menu' && me && !menuCamera;
+  allyLayer.style.display = show ? '' : 'none';
+  if (!show) return;
+  const fp = game.fpPlayer();
+  const W2 = innerWidth / 2, H2 = innerHeight / 2;
+  allyLosT -= dt;
+  const doLos = allyLosT <= 0;
+  if (doLos) allyLosT = 0.12;
+  camera.getWorldPosition(_amEye);
+  for (const p of game.players) {
+    let el = allyEls.get(p.id);
+    const want = p.team === me.team && p.alive && p !== fp;
+    if (!want) { if (el && el._vis) { el.style.display = 'none'; el._vis = false; } continue; }
+    if (!el) {
+      el = document.createElement('div');
+      el.innerHTML = '<span class="am-name"></span><i class="am-tri"></i>';
+      allyLayer.appendChild(el);
+      el._name = el.firstChild; el._vis = false; el._los = true; el._cls = '';
+      allyEls.set(p.id, el);
+    }
+    _amk.set(p.pos.x, p.pos.y + p.height + 10, p.pos.z);
+    const dist = _amk.distanceTo(_amEye);
+    _amk.project(camera);
+    if (_amk.z > 1 || _amk.z < -1 || Math.abs(_amk.x) > 1.05 || Math.abs(_amk.y) > 1.05) {
+      if (el._vis) { el.style.display = 'none'; el._vis = false; }
+      continue;
+    }
+    if (doLos) {
+      const dx = p.pos.x - _amEye.x, dy = p.pos.y + p.eye - _amEye.y, dz = p.pos.z - _amEye.z;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      el._los = !world.raycast(_amEye.x, _amEye.y, _amEye.z, dx / dl, dy / dl, dz / dl, dl) && !game.smokeBlocks(_amEye, _sTp.set(p.pos.x, p.pos.y + p.eye, p.pos.z));
+    }
+    const cls = `ally-mk ${p.team.toLowerCase()}${el._los && dist < 2200 ? ' named' : ''}${p.inv.c4 ? ' c4' : ''}`;
+    if (cls !== el._cls) { el._cls = cls; el.className = cls; }
+    const label = p.name + (p.inv.c4 ? ' · C4' : '');
+    if (el._name.textContent !== label) el._name.textContent = label;
+    const sc = Math.max(0.62, Math.min(1, 900 / Math.max(1, dist)));
+    el.style.transform = `translate(${(_amk.x * W2 + W2).toFixed(1)}px,${(-_amk.y * H2 + H2).toFixed(1)}px) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
+    if (!el._vis) { el.style.display = ''; el._vis = true; }
+  }
+}
+
+const fpsEl = document.createElement('div');
+const smokeVeil = document.createElement('div');
+smokeVeil.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:4;opacity:0;background:radial-gradient(ellipse at center, rgba(168,164,156,0.9) 0%, rgba(150,146,138,0.97) 60%, rgba(128,124,118,1) 100%)';
+document.body.appendChild(smokeVeil);
+let _veilOp = '0';
+fpsEl.style.cssText = 'position:fixed;right:8px;bottom:110px;font:600 11px monospace;color:#9f9;z-index:11;pointer-events:none;text-shadow:0 1px 1px #000';
+document.body.appendChild(fpsEl);
+
+// ---------------- 相机（CS2 原生第一视角 + 第一视角观战，零对象分配）----------------
+let menuCamera = true, menuT = 0;
+const scopeEl = document.getElementById('scope'), flashEl = document.getElementById('flash');
+let _scopeVis = false, _flashOp = '0';
+let _lastSpec = null, _specYaw = 0, _specPitch = 0, _specMdx = 0, _specMdy = 0;
+
+function shortAngDiff(a, b) {
+  const d = (a - b) % (Math.PI * 2);
+  if (!Number.isFinite(d)) return 0;
+  return d > Math.PI ? d - Math.PI * 2 : d < -Math.PI ? d + Math.PI * 2 : d;
+}
+
+function updateCamera(dt) {
+  const me = game.local;
+  if (menuCamera || !me) {
+    menuT += dt * 0.05;
+    const c = CENTER;
+    camera.position.set(c.x + Math.cos(menuT) * 1500, 900, c.z + Math.sin(menuT) * 1500);
+    camera.lookAt(c.x, 0, c.z);
+    if (Math.abs(camera.fov - BASE_VFOV) > 0.01) { camera.fov = BASE_VFOV; camera.updateProjectionMatrix(); }
+    return;
+  }
+  let fov = BASE_VFOV;
+  if (me.alive) {
+    if (_lastSpec) {
+      if (_lastSpec.model && _lastSpec.alive) _lastSpec.model.root.visible = true;
+      _lastSpec = null;
+      vm.setTeam(me.team); vm.id = null; vm.setWeapon(me.activeId(), false, me.activeFinish());
+    }
+    view.spectating = null;
+    game.spectating = null;
+    if (me.model) me.model.root.visible = false;
+    const eye = me.pos.y + me.eye + (me.stepSmooth || 0);
+    camera.position.set(me.pos.x, eye, me.pos.z);
+    const sh = game.shakeAmt;
+    const shake = sh > 0 ? (Math.random() - 0.5) * sh * 1.5 * DEG : 0;
+    camera.rotation.set(view.pitch + me.punch.p * 0.45 * DEG + me.viewPunch * 0.25 * DEG + shake, view.yaw - me.punch.y * 0.45 * DEG + shake, 0);
+    const w = me.activeWeapon();
+    const scoped = !!(w && w.scoped && me.zoom > 0);
+    if (scoped && w.zoom) fov = hfovToV(w.zoom[me.zoom - 1]);
+    if (scoped !== _scopeVis) { _scopeVis = scoped; scopeEl.classList.toggle('hidden', !scoped); }
+    vm.visible = !scoped;
+    const r = me.flashUntil - game.time;
+    const op = r > 0 ? String(+Math.min(1, r / Math.max(0.6, me.flashDur * 0.55)).toFixed(3)) : '0';
+    if (op !== _flashOp) { _flashOp = op; flashEl.style.opacity = op; }
+  } else {
+    // CS2 第一视角死亡观战：绑定被观战队友双眼、手部红皮枪模、开镜、后坐力与闪光白屏
+    let t = view.spectating;
+    if (!t || !t.alive) { view.spectating = null; cycleSpectate(1); t = view.spectating; }
+    game.spectating = t;
+    if (t) {
+      if (t !== _lastSpec) {
+        if (_lastSpec && _lastSpec.model && _lastSpec.alive) _lastSpec.model.root.visible = true;
+        _lastSpec = t;
+        _specYaw = t.yaw;
+        _specPitch = t.pitch;
+        _specMdx = 0; _specMdy = 0;
+        vm._previewing = false;
+        vm.setTeam(t.team);
+        vm.id = null;
+        vm.setWeapon(t.activeId(), false, t.activeFinish());
+        if (t.reloadUntil > game.time && t.activeWeapon()?.reload) {
+          const w0 = t.activeWeapon();
+          vm.reload(w0.reload);
+          vm.reloadT = Math.max(0, w0.reload - (t.reloadUntil - game.time));
+        }
+      } else {
+        // 同步被观战者中途切枪/拾取武器，并以高帧率平滑插值 AI 转向角
+        const tid = t.activeId(), tfin = t.activeFinish();
+        if (vm.id !== tid || (tid && vm._activeFin !== tfin)) {
+          vm.setTeam(t.team);
+          vm.setWeapon(tid, true, tfin);
+        }
+        const kAng = Math.min(1, 1 - Math.exp(-dt * 42));
+        const dy = shortAngDiff(t.yaw, _specYaw) * kAng;
+        const dp = (t.pitch - _specPitch) * kAng;
+        _specYaw += dy;
+        _specPitch += dp;
+        _specMdx = -dy * 220;
+        _specMdy = -dp * 220;
+      }
+      // 立即隐藏被观战者自身第三人称头部/身体，防止遮挡第一人称镜头，同时显示本地玩家阵亡遗体
+      if (t.model) t.model.root.visible = false;
+      if (me.model) me.model.root.visible = true;
+
+      const eye = t.pos.y + t.eye + (t.stepSmooth || 0);
+      camera.position.set(t.pos.x, eye, t.pos.z);
+      const sh = game.shakeAmt;
+      const shake = sh > 0 ? (Math.random() - 0.5) * sh * 1.5 * DEG : 0;
+      camera.rotation.set(_specPitch + t.punch.p * 0.45 * DEG + t.viewPunch * 0.25 * DEG + shake, _specYaw - t.punch.y * 0.45 * DEG + shake, 0);
+
+      const w = t.activeWeapon();
+      const scoped = !!(w && w.scoped && t.zoom > 0);
+      if (scoped && w.zoom) fov = hfovToV(w.zoom[t.zoom - 1]);
+      if (scoped !== _scopeVis) { _scopeVis = scoped; scopeEl.classList.toggle('hidden', !scoped); }
+      vm.visible = !scoped;
+
+      const r = t.flashUntil - game.time;
+      const op = r > 0 ? String(+Math.min(1, r / Math.max(0.6, t.flashDur * 0.55)).toFixed(3)) : '0';
+      if (op !== _flashOp) { _flashOp = op; flashEl.style.opacity = op; }
+    } else {
+      if (_scopeVis) { _scopeVis = false; scopeEl.classList.add('hidden'); }
+      vm.visible = false;
+      if (_flashOp !== '0') { _flashOp = '0'; flashEl.style.opacity = '0'; }
+    }
+  }
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+}
+
+// 视野中的敌人（雷达显示）与准星身份识别（支持自身与第一视角观战目标，零对象分配）
+let spotT = 0, tidT = 0, targetId = null;
+const _sEye = new THREE.Vector3(), _sFwd = new THREE.Vector3(), _sTp = new THREE.Vector3(), _sDir = new THREE.Vector3();
+function updateTargetId(dt) {
+  tidT -= dt; if (tidT > 0) return; tidT = 0.05;
+  const fp = game.fpPlayer(); targetId = null;
+  if (!fp || !fp.alive) return;
+  fp.eyePos(_sEye); fp.forward(_sFwd);
+  const wh = world.raycast(_sEye.x, _sEye.y, _sEye.z, _sFwd.x, _sFwd.y, _sFwd.z, 4000);
+  const lim = wh ? wh.t : 4000;
+  let best = null, bd = lim;
+  for (const p of game.players) {
+    if (p === fp || !p.alive) continue;
+    const r = rayPlayer(p, _sEye.x, _sEye.y, _sEye.z, _sFwd.x, _sFwd.y, _sFwd.z, bd);
+    if (r && r.t < bd && !game.smokeBlocks(_sEye, p.eyePos(_sTp))) { bd = r.t; best = p; }
+  }
+  targetId = best;
+}
+function updateSpotting(dt) {
+  spotT -= dt; if (spotT > 0) return; spotT = 0.15;
+  const me = game.local; if (!me || !me.alive) return;
+  me.eyePos(_sEye); me.forward(_sFwd);
+  for (const p of game.players) {
+    if (p.team === me.team || !p.alive) continue;
+    _sTp.set(p.pos.x, p.pos.y + p.height * 0.7, p.pos.z);
+    _sDir.subVectors(_sTp, _sEye); const dist = _sDir.length();
+    if (dist < 1e-3) continue;
+    _sDir.divideScalar(dist);
+    if (_sDir.dot(_sFwd) < 0.5) continue;
+    if (world.raycast(_sEye.x, _sEye.y, _sEye.z, _sDir.x, _sDir.y, _sDir.z, dist)) continue;
+    if (game.smokeBlocks(_sEye, _sTp)) continue;
+    (p.spottedBy || (p.spottedBy = {}))[me.team] = game.time + 1.2;
+  }
+}
+
+// ---------------- 120Hz 高精度渲染主循环（突破低电量浏览器节能模式 rAF 30 帧硬限制）----------------
+let last = performance.now(), fpsAcc = 0, fpsN = 0, lastRoundSeen = -1, frameCount = 0;
+let avgWorkMs = 1.5;
+
+function renderStep(now) {
+  const tWork0 = performance.now();
+  let dt = Math.min(0.05, Math.max(0.0005, (now - last) / 1000)); last = now;
+  frameCount++;
+  fpsAcc += dt; fpsN++;
+  if (fpsAcc > 0.45) {
+    const curFps = Math.round(fpsN / fpsAcc);
+    const ms = (fpsAcc * 1000 / Math.max(1, fpsN)).toFixed(1);
+    fpsEl.textContent = settings.showFps ? `${curFps} FPS · ${ms}ms` : '';
+    fpsAcc = 0; fpsN = 0;
+  }
+
+  if (state === 'playing' && game.local) {
+    if (game.round !== lastRoundSeen) {
+      lastRoundSeen = game.round;
+      _lastSpec = null;
+      view.yaw = game.local.yaw; view.pitch = 0; view.spectating = null; game.spectating = null;
+      vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
+    }
+    if (game.phase === 'gameover' && locked) exitLock();
+    const c = buildCmd(dt);
+    // 60Hz/120Hz 全程恒定单步积分（避免 15.6ms 边界处在 1 步与 2 步间往复抖动），仅在 <45FPS 大帧间隔下启用安全子步进
+    const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 45))));
+    const h = dt / n;
+    for (let i = 0; i < n; i++) game.update(h, c, i < n - 1, dt);
+    if (!game.local.alive) { view.yaw = game.local.yaw; }
+    updateSpotting(dt);
+    updateTargetId(dt);
+  }
+  updateCamera(dt);
+  sky.position.copy(camera.position);
+  setSmokeCamera(camera.position);
+  {
+    let veil = 0;
+    for (const s of game.grenades.smokes) if (s.camInside > veil) veil = s.camInside;
+    const vs = veil > 0.01 ? String(+(veil * 0.9).toFixed(2)) : '0';
+    if (vs !== _veilOp) { _veilOp = vs; smokeVeil.style.opacity = vs; }
+  }
+  audio.updateListener(camera);
+
+  const me = game.local;
+  const fp = game.fpPlayer();
+  if (me && state !== 'menu') {
+    if (fp && fp.alive) {
+      const mdx = me.alive ? (vm._mdx || 0) : _specMdx;
+      const mdy = me.alive ? (vm._mdy || 0) : _specMdy;
+      vm.update(dt, { speed: fp.speed2D(), onGround: fp.onGround, vy: fp.vel.y, mouseDX: mdx, mouseDY: mdy, duck: fp.duck, pinPulled: fp.pinPulled });
+    }
+    vm._mdx = 0; vm._mdy = 0; _specMdx = 0; _specMdy = 0;
+    hud.update(dt, { spectating: view.spectating, spread: fp && fp.alive ? inaccuracy(fp, fp.activeWeapon()) : 0, targetId });
+    touchCtl.updateHUDState(game, dt);
+  }
+  if (settings.shadows && (frameCount % shadowInterval === 0)) renderer.shadowMap.needsUpdate = true;
+  renderer.clear();
+  if (composer) composer.render(dt); else renderer.render(scene, camera);
+  if (fp && fp.alive && state !== 'menu' && vm.visible) {
+    renderer.clearDepth();
+    renderer.render(vm.scene, vm.camera);
+  }
+  // 主动 flush WebGL 命令队列到 macOS Metal IOSurface，使 ProMotion 120Hz 合成器即时呈现新帧
+  glCtx?.flush?.();
+  updateAllyMarkers(dt);
+  updateClickHint();
+
+  // 仅当用户手动开启「低帧自动降分辨率」时才启用动态缩放，保证默认原生超清画面绝不发虚
+  const workMs = performance.now() - tWork0;
+  avgWorkMs = avgWorkMs * 0.92 + workMs * 0.08;
+  if (settings.autoDrs && state === 'playing' && (settings.targetFps ?? 120) >= 120 && (frameCount % 60 === 0)) {
+    if (avgWorkMs > 7.2 && drsScale > 0.72) { drsScale = Math.max(0.72, +(drsScale - 0.1).toFixed(2)); applyDpr(); }
+    else if (avgWorkMs < 3.5 && drsScale < 1.0) { drsScale = Math.min(1.0, +(drsScale + 0.05).toFixed(2)); applyDpr(); }
+  }
+}
+
+// 硬件 VSync 优先的 120Hz ProMotion 高刷调度器：
+// 1) macOS 原生桌面应用已解锁 WebKit 120Hz PageRenderingUpdate，全程 1:1 绑定硬件 VSync rAF，零异步定时器撕裂与丢帧
+// 2) 网页端默认锁定原生 VSync rAF（消除双 rAF 探针开销与单帧波动误切换）；仅当浏览器连续 10 帧被低电量节能锁死在 <=60Hz 且目标 >=90FPS 时接管
+// 3) renderStep 全程异常隔离保护，任何单帧异常绝不中断主循环
+const pacerCh = new MessageChannel();
+let pacerTimer = 0, pacerRaf = 0, nextFrameAt = 0, loopGen = 0, pacerSpins = 0;
+let rafProbeId = 0, rafProbeLast = 0, rafNativeHz = 120, throttledStreak = 0, pacerMode = 'raf';
+
+function stopRafProbe() {
+  if (rafProbeId) { cancelAnimationFrame(rafProbeId); rafProbeId = 0; }
+  rafProbeLast = 0;
+}
+
+function startRafProbe() {
+  if (rafProbeId || isNativeApp()) return;
+  const probe = (t) => {
+    if (isDocHidden() || pacerMode === 'raf') { rafProbeId = 0; rafProbeLast = 0; return; }
+    if (rafProbeLast > 0) {
+      const dtMs = t - rafProbeLast;
+      if (dtMs > 2 && dtMs < 120) {
+        const hz = 1000 / dtMs;
+        rafNativeHz = rafNativeHz > 0 ? (rafNativeHz * 0.82 + hz * 0.18) : hz;
+      }
+    }
+    rafProbeLast = t;
+    rafProbeId = requestAnimationFrame(probe);
+  };
+  rafProbeId = requestAnimationFrame(probe);
+}
+
+function safeRenderStep(now) {
+  try {
+    renderStep(now);
+  } catch (err) {
+    console.error('[DEFUSAL] renderStep error:', err);
+  }
+}
+
+function startPacerLoop(gen, forceSoftwarePacer = false) {
+  if (isDocHidden()) return;
+  const target = settings.targetFps ?? 120;
+
+  // 原生 macOS 桌面应用：全程使用已解锁 120Hz 的 WebKit 原生 VSync requestAnimationFrame
+  if (isNativeApp()) {
+    pacerMode = 'native-vsync';
+    stopRafProbe();
+    window.__nativeHost.setTargetFps?.(target);
+    let lastPres = 0;
+    const onNativeRaf = (now) => {
+      if (gen !== loopGen || isDocHidden()) return;
+      const cap = settings.targetFps ?? 120;
+      // 若用户主动选 60 FPS，则在 120Hz 硬件 VSync 上精确 2:1 整数分频对齐，绝不产生非整数撕裂抖动
+      if (cap > 0 && cap <= 65 && lastPres > 0 && (now - lastPres) < (1000 / cap) * 0.78) {
+        pacerRaf = requestAnimationFrame(onNativeRaf);
+        return;
+      }
+      lastPres = now;
+      safeRenderStep(now);
+      pacerRaf = requestAnimationFrame(onNativeRaf);
+    };
+    pacerRaf = requestAnimationFrame(onNativeRaf);
+    return;
+  }
+
+  // 网页端：默认优先走原生硬件 VSync rAF
+  if (!forceSoftwarePacer) {
+    pacerMode = 'raf';
+    stopRafProbe();
+    throttledStreak = 0;
+    let prevRaf = 0, lastPres = 0;
+    const onRaf = (now) => {
+      if (gen !== loopGen || isDocHidden()) return;
+      if (prevRaf > 0) {
+        const dtMs = now - prevRaf;
+        if (dtMs > 2 && dtMs < 120) {
+          const hz = 1000 / dtMs;
+          rafNativeHz = rafNativeHz * 0.85 + hz * 0.15;
+          const wantHigh = state === 'playing' && (settings.targetFps ?? 120) >= 90;
+          if (wantHigh && dtMs > 13.8) throttledStreak++;
+          else throttledStreak = 0;
+          // 连续 10 帧确认浏览器处于 30Hz/60Hz 低电量锁帧时，才平滑切换至高精度补偿起搏器
+          if (throttledStreak >= 10) {
+            fpsAcc = 0; fpsN = 0;
+            startPacerLoop(gen, true);
+            return;
+          }
+        }
+      }
+      prevRaf = now;
+      const cap = settings.targetFps ?? 120;
+      if (cap > 0 && cap <= 65 && lastPres > 0 && (now - lastPres) < (1000 / cap) * 0.78) {
+        pacerRaf = requestAnimationFrame(onRaf);
+        return;
+      }
+      lastPres = now;
+      safeRenderStep(now);
+      pacerRaf = requestAnimationFrame(onRaf);
+    };
+    pacerRaf = requestAnimationFrame(onRaf);
+    return;
+  }
+
+  // 网页端低电量锁帧补偿模式（仅在浏览器将 rAF 限制在 30/60Hz 时激活；一旦恢复高刷立即切回硬件 VSync）
+  pacerMode = 'software-pacer';
+  startRafProbe();
+  const interval = 1000 / Math.max(60, target);
+  nextFrameAt = performance.now() + interval;
+  pacerSpins = 0;
+  const pump = () => {
+    if (gen !== loopGen || isDocHidden()) return;
+    const curTarget = settings.targetFps ?? 120;
+    if (state !== 'playing' || curTarget <= 65 || rafNativeHz >= 88) {
+      startPacerLoop(gen, false);
+      return;
+    }
+    const now = performance.now();
+    const rem = nextFrameAt - now;
+    if (rem > 1.15) {
+      pacerSpins = 0;
+      pacerTimer = setTimeout(pump, Math.max(1, Math.floor(rem - 0.35)));
+      return;
+    }
+    if (rem > 0.25) {
+      if (pacerSpins < 5) { pacerSpins++; pacerCh.port2.postMessage(gen); }
+      else { pacerSpins = 0; pacerTimer = setTimeout(pump, 0); }
+      return;
+    }
+    pacerSpins = 0;
+    nextFrameAt = (now - nextFrameAt > interval) ? (now + interval) : (nextFrameAt + interval);
+    safeRenderStep(now);
+    const rem2 = nextFrameAt - performance.now();
+    if (rem2 > 1.15) pacerTimer = setTimeout(pump, Math.max(1, Math.floor(rem2 - 0.35)));
+    else pacerCh.port2.postMessage(gen);
+  };
+  pacerCh.port1.onmessage = (e) => { if (e.data === loopGen) pump(); };
+  pacerTimer = setTimeout(pump, 1);
+}
+
+function restartLoop() {
+  loopGen++;
+  clearTimeout(pacerTimer);
+  cancelAnimationFrame(pacerRaf);
+  stopRafProbe();
+  last = performance.now();
+  startPacerLoop(loopGen, false);
+}
+document.addEventListener('visibilitychange', () => {
+  restartLoop();
+});
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
+canvas.addEventListener('webglcontextrestored', () => { renderer.shadowMap.needsUpdate = true; restartLoop(); }, false);
+
+audio.voice = settings.voice;
+audio.setVolume(settings.volume);
+mainMenu();
+// 若通过带 ?room=XXXX 的跨网链接或扫码进入，自动跳进对应 P2P 房间
+{
+  const urlRoom = new URLSearchParams(location.search || '').get('room');
+  if (urlRoom && urlRoom.trim()) {
+    multiplayerMenu(urlRoom.trim().toUpperCase(), 'auto');
+  }
+}
+restartLoop();
+window.__game = game;
+window.__net = netMgr;
+window.__view = view;
+window.__perf = () => ({
+  avgWorkMs: +avgWorkMs.toFixed(2), drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
+  resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,
+  pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
+  geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
+});

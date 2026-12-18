@@ -1,0 +1,15 @@
+{
+  "name": "cs2-web",
+  "version": "1.0.0",
+  "description": "爆破行动 DEFUSAL — 浏览器版 CS2 风格 5v5 战术射击",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "build": "node scripts/build.mjs",
+    "app": "node scripts/build-app.mjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.24.0",
+    "three": "^0.170.0"
+  }
+}

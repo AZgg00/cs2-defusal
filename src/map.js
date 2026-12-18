@@ -1,0 +1,1065 @@
+// ======================================================================
+//  地图「沙城 Sandline」v3 —— 深度还原 CS2 Dust2 / CF 沙漠灰经典三路立体结构
+//  核心地标：
+//    · A 门大房（室内顶棚）+ A 门双扇木门 + 门外蓝箱 + 90° 拐角进 A 大道
+//    · A 大道南端完整下沉式「A 大坑」(y=-52) + 宽斜坡 + 大坑侧平台（对狙 A 平台）
+//    · A 大道烧车位 + 十字路口 + 沿东墙抬升的「A 包斜坡」直通 A 包点高台 (y=+64)
+//    · 中路「Xbox 木箱」（可跳上 A 小）+ A 小栈道 + A 小楼梯 + 3D「A 小高架桥」
+//    · 「警家 (CT 出生点)」(y=-48) 位于 A 小高架桥正下方及 A 小/A 包悬崖正下方，经警家斜坡上 A 大
+//    · 中门双扇门缝（T 家高台直瞄）+ B 门 + B 狗洞窗口 + 收窄的 B 上/下通道（下通道直通中路）
+// ======================================================================
+import * as THREE from 'three';
+import { getMaterials, siteDecal, grimeDecal, posterDecal } from './textures.js';
+
+export const C = 64;
+export const W = 72, H = 72;
+const SOLID = 0, FLOOR = 1;
+
+function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+function hash(x, z, k = 0) { let h = (x * 374761393 + z * 668265263 + k * 1442695041) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+const smoothstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// ----------------------------------------------------------------------
+//  几何批处理：按材质合并，带世界坐标 UV + 顶点色（烘焙 AO）
+// ----------------------------------------------------------------------
+class Batch {
+  constructor() { this.g = new Map(); }
+  arr(k) { let a = this.g.get(k); if (!a) { a = { P: [], N: [], U: [], Cc: [] }; this.g.set(k, a); } return a; }
+  quad(k, a, b, c, d, n, uv, col) {
+    const A = this.arr(k);
+    const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    let idx = [0, 1, 2, 0, 2, 3];
+    if (cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] < 0) idx = [0, 2, 1, 0, 3, 2];
+    const v = [a, b, c, d];
+    for (const i of idx) {
+      A.P.push(v[i][0], v[i][1], v[i][2]); A.N.push(n[0], n[1], n[2]);
+      A.U.push(uv[i][0], uv[i][1]);
+      const cc = col[i]; if (Array.isArray(cc)) A.Cc.push(cc[0], cc[1], cc[2]); else A.Cc.push(cc, cc, cc);
+    }
+  }
+  static uvOf(p, n, s) {
+    if (Math.abs(n[0]) > 0.5) return [(n[0] > 0 ? -p[2] : p[2]) / s, p[1] / s];
+    if (Math.abs(n[2]) > 0.5) return [(n[2] > 0 ? p[0] : -p[0]) / s, p[1] / s];
+    return [p[0] / s, -p[2] / s];
+  }
+  wquad(k, a, b, c, d, n, s, col) { this.quad(k, a, b, c, d, n, [a, b, c, d].map(p => Batch.uvOf(p, n, s)), col); }
+  box(k, mn, mx, o = {}) {
+    const s = o.uv || 256, base = o.ao ?? null;
+    const col = p => {
+      let c = o.color ?? 1;
+      if (base !== null) c *= 0.5 + 0.5 * smoothstep(0, 40, p[1] - base);
+      return c;
+    };
+    const [x0, y0, z0] = mn, [x1, y1, z1] = mx;
+    const F = (a, b, c, d, n, fu) => {
+      const pts = [a, b, c, d];
+      const uv = o.fit ? fu : pts.map(p => Batch.uvOf(p, n, s));
+      this.quad(k, a, b, c, d, n, uv, pts.map(col));
+    };
+    const f4 = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    F([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], f4);
+    F([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], f4);
+    F([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], f4);
+    F([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], f4);
+    if (!o.noTop) F([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], f4);
+    if (o.bottom) F([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], f4);
+  }
+  // 任意角度旋转的长方体（用于斜开木门、斜置蓝箱细节等）
+  rotBox(k, cx, y0, cz, w, h, d, yaw, o = {}) {
+    const g = new THREE.BoxGeometry(w, h, d);
+    const m = new THREE.Matrix4().makeRotationY(yaw);
+    m.setPosition(cx, y0 + h / 2, cz);
+    const base = o.ao ?? null;
+    const colFn = base !== null ? (y => (o.color ?? 1) * (0.52 + 0.48 * smoothstep(0, 42, y - base))) : (o.color ?? 1);
+    this.geo(k, g, m, colFn, o.uv || 128);
+    g.dispose();
+  }
+  geo(k, g, m, color = 1, uvScale = 0) {
+    const A = this.arr(k);
+    const gg = g.index ? g.toNonIndexed() : g.clone();
+    gg.applyMatrix4(m);
+    const p = gg.attributes.position, n = gg.attributes.normal, u = gg.attributes.uv;
+    for (let i = 0; i < p.count; i++) {
+      A.P.push(p.getX(i), p.getY(i), p.getZ(i)); A.N.push(n.getX(i), n.getY(i), n.getZ(i));
+      if (uvScale) { const pp = [p.getX(i), p.getY(i), p.getZ(i)], nn = [n.getX(i), n.getY(i), n.getZ(i)]; const uv = Batch.uvOf(pp, nn, uvScale); A.U.push(uv[0], uv[1]); }
+      else A.U.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0);
+      const c = typeof color === 'function' ? color(p.getY(i)) : color;
+      A.Cc.push(c, c, c);
+    }
+  }
+  build(scene, M) {
+    for (const [k, a] of this.g) {
+      if (!a.P.length) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(a.P, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(a.N, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(a.U, 2));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(a.Cc, 3));
+      geo.computeBoundingSphere();
+      const mat = M[k];
+      if (mat && !mat.vertexColors && !mat.isLineBasicMaterial) { mat.vertexColors = true; mat.needsUpdate = true; }
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = !['dark', 'lamp'].includes(k);
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      scene.add(mesh);
+    }
+  }
+}
+
+export class GameMap {
+  constructor() {
+    const N = W * H;
+    this.W = W; this.H = H;
+    this.type = new Uint8Array(N);
+    this.floorH = new Float32Array(N);
+    this.rampId = new Int16Array(N).fill(-1);
+    this.blocked = new Uint8Array(N);
+    this.ceil = new Float32Array(N);
+    this.bridge = new Uint8Array(N); // 1 = 上层为 A 小高架桥 (y=+64)，下层为警家桥洞 (y=-48)
+    this.bridgeH = 64;
+    this.zone = new Array(N).fill('');
+    this.ramps = []; this.areas = []; this.crates = []; this.props = [];
+    this.define();
+  }
+  idx(x, z) { return z * W + x; }
+  inside(x, z) { return x >= 0 && z >= 0 && x < W && z < H; }
+  isFloor(x, z) { return this.inside(x, z) && this.type[this.idx(x, z)] === FLOOR; }
+  isSolid(x, z) { return !this.isFloor(x, z); }
+
+  carve(x0, z0, x1, z1, h, zone = '') {
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const i = this.idx(x, z);
+      this.type[i] = FLOOR; this.floorH[i] = h; this.rampId[i] = -1;
+      if (zone) this.zone[i] = zone;
+    }
+  }
+  ramp(x0, z0, x1, z1, dir, h0, h1, zone = 'ramp') {
+    const id = this.ramps.length;
+    const rp = { x0, z0, x1, z1, dir, h0, h1, id, wx0: x0 * C, wx1: (x1 + 1) * C, wz0: z0 * C, wz1: (z1 + 1) * C };
+    this.ramps.push(rp);
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const i = this.idx(x, z); this.type[i] = FLOOR; this.rampId[i] = id; this.zone[i] = zone;
+      this.floorH[i] = this.rampH(rp, (x + 0.5) * C, (z + 0.5) * C);
+    }
+  }
+  rampH(rp, x, z) {
+    let t;
+    if (rp.dir === '+x') t = (x - rp.wx0) / (rp.wx1 - rp.wx0);
+    else if (rp.dir === '-x') t = (rp.wx1 - x) / (rp.wx1 - rp.wx0);
+    else if (rp.dir === '+z') t = (z - rp.wz0) / (rp.wz1 - rp.wz0);
+    else t = (rp.wz1 - z) / (rp.wz1 - rp.wz0);
+    t = Math.max(0, Math.min(1, t));
+    return rp.h0 + (rp.h1 - rp.h0) * t;
+  }
+  groundAt(x, z) {
+    const cx = Math.floor(x / C), cz = Math.floor(z / C);
+    if (!this.inside(cx, cz)) return 0;
+    const i = this.idx(cx, cz);
+    if (this.rampId[i] >= 0) return this.rampH(this.ramps[this.rampId[i]], x, z);
+    return this.floorH[i];
+  }
+  crate(x0, z0, x1, z1, h, mat = 'crate', blockNav = true) {
+    this.crates.push({ x0, z0, x1, z1, h, mat });
+    if (blockNav) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) this.blocked[this.idx(x, z)] = 1;
+  }
+  prop(type, x, z, o = {}) { this.props.push({ type, x, z, ...o }); if (o.block !== false) this.blocked[this.idx(x, z)] = 1; }
+  cover(x0, z0, x1, z1, y) { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) this.ceil[this.idx(x, z)] = y; }
+  area(name, x0, z0, x1, z1) { this.areas.push({ name, x0, z0, x1, z1 }); }
+
+  define() {
+    // ================ 1. T 出生点（后方狙击高台直架中门 + 前广场） ================
+    this.carve(27, 63, 47, 69, 28, 'tspawn');                // T 家高台（可直架中门缝）
+    this.ramp(27, 60, 47, 62, '+z', 0, 28, 'tspawn');        // T 家高台斜坡
+    this.carve(22, 56, 55, 59, 0, 'tspawn');                 // T 家前庭
+    this.carve(24, 44, 30, 55, 0, 'street');                 // T → B 一层坡道
+
+    // ================ 2. A 门大房 → A 门 → 蓝箱 → A 大坑 → A 大道 ================
+    this.carve(51, 52, 57, 55, 0, 'out');                    // T → A 门房前院
+    this.carve(53, 43, 60, 51, 0, 'adoors');                 // A 门大房（室内有顶建筑）
+    this.cover(53, 43, 60, 51, 158);
+    this.carve(55, 41, 59, 42, 0, 'adoors');                 // A 门双扇木门门洞
+    this.carve(54, 34, 61, 40, 0, 'long');                   // A 门外 & 蓝箱区
+    // A 大道南端：完整宽阔的「A 大坑」（下沉 y=-52，仅露头对狙整条 A 大与 A 平台）
+    this.ramp(63, 41, 69, 45, '-z', -52, 0, 'pit');          // A 大坑宽斜坡
+    this.carve(63, 46, 69, 53, -52, 'pit');                  // A 大坑底部
+    this.carve(61, 41, 62, 48, 0, 'pit');                    // 大坑侧平台
+    // A 大道主干 + 烧车位 + A 大十字路口
+    this.carve(62, 25, 69, 40, 0, 'long');                   // A 大道主干
+    this.carve(60, 18, 69, 24, 0, 'long');                   // A 大十字路口（过点封警家烟处）
+
+    // ================ 3. A 包斜坡 + A 包点高台 (y=+64) ================
+    this.ramp(63, 10, 69, 17, '-z', 0, 64, 'aramp');         // A 包斜坡（沿东侧墙爬上 A 包点）
+    this.carve(63, 4, 69, 9, 64, 'asite');                   // 斜坡顶 / 鹅位 (Goose)
+    this.carve(50, 4, 62, 17, 64, 'asite');                  // A 包点主高台
+    this.carve(50, 18, 59, 18, 64, 'asite');                 // A 包点南侧悬崖阳台（俯瞰下方警家）
+
+    // ================ 4. 中路 + Xbox + A 小栈道 + A 小高架桥 ================
+    this.carve(31, 27, 37, 55, 0, 'mid');                    // 中路主干
+    this.carve(38, 36, 42, 40, 0, 'short');                  // 中路进 A 小拐角
+    this.ramp(38, 30, 42, 35, '-z', 0, 36, 'short');         // A 小栈道（Catwalk）下段斜坡
+    this.carve(38, 28, 42, 29, 36, 'short');                 // A 小栈道平台（紧邻 Xbox，可由中路跳上）
+    this.ramp(38, 25, 42, 27, '-z', 36, 64, 'short');        // A 小楼梯（Short Stairs）
+    // (x=38..42, z=19..24) 为双层立体高架桥：下层警家桥洞 y=-48，上层 A 小桥面 y=+64
+    for (let z = 19; z <= 24; z++) for (let x = 38; x <= 42; x++) this.bridge[this.idx(x, z)] = 1;
+    this.carve(38, 12, 49, 18, 64, 'short');                 // A 小高台走廊（南侧直瞰下方警家，东接 A 包点）
+
+    // ================ 5. 中门 + CT 中路 + 警家（在 A 小正下方 y=-48）+ 警家斜坡 ================
+    this.ramp(31, 24, 35, 26, '+z', -24, 0, 'middoors');     // 中门通道
+    this.carve(25, 18, 35, 23, -24, 'ctmid');                // CT 中路
+    this.ramp(36, 19, 37, 24, '-x', -48, -24, 'ctspawn');    // CT 中路下警家缓坡
+    this.carve(38, 19, 54, 24, -48, 'ctspawn');              // 警家（38..42 在 A 小桥正下方，43..54 在 A 小/A 包悬崖正下方）
+    this.ramp(55, 19, 59, 24, '+x', -48, 0, 'ctspawn');      // 警家斜坡（CT 坡 → A 大十字路口）
+
+    // ================ 6. B 门 + B 狗洞窗口 + B 包点 + B 上/下通道 ================
+    this.ramp(22, 10, 24, 21, '-x', -24, 0, 'bdoors');       // CT 中路 → B 门外斜坡
+    this.carve(21, 10, 21, 21, 0, 'bdoors');                 // B 门 / 狗洞外平台
+    this.carve(20, 17, 20, 19, 0, 'bdoors');                 // B 门洞
+    this.carve(20, 10, 20, 12, 24, 'bwindow');               // B 狗洞 / 窗口（可蹲跳翻窗进 B 包点）
+    this.carve(4, 9, 19, 23, 0, 'bsite');                    // B 包点主区
+    this.carve(17, 4, 19, 8, 0, 'bsite');                    // B 包点东北角
+    this.ramp(15, 4, 16, 8, '-x', 0, 16, 'bsite');           // B 后点小斜坡
+    this.carve(4, 4, 14, 8, 16, 'bsite');                    // B 包点后平台
+    this.carve(8, 24, 11, 26, 0, 'btunnel');                 // B 通道出口
+    this.carve(7, 27, 11, 43, 0, 'tunnel');                  // B 通道（收窄带顶）
+    this.carve(12, 39, 23, 43, 0, 'tunnel');                 // B 一层（上通道大厅）
+    this.carve(17, 32, 20, 38, 0, 'tunnel');                 // B 下通道连接段
+    this.carve(21, 31, 30, 34, 0, 'tunnel');                 // B 下通道（直通中路 Xbox 旁）
+
+    this.cover(7, 27, 11, 43, 148);
+    this.cover(12, 39, 23, 43, 148);
+    this.cover(17, 32, 20, 38, 140);
+    this.cover(21, 31, 30, 34, 140);
+
+    // ================ 7. 经典战术掩体与箱位 ================
+    const cr = (a, b, c, d, h, m = 'crate', blk = true) => this.crate(a, b, c, d, h, m, blk);
+    // 蓝箱（出 A 门左前方标志性蓝色集装箱）
+    cr(55, 35, 57, 37, 76, 'blue');
+    // A 门房内掩体与大坑侧箱
+    cr(59, 48, 59, 48, 64); cr(61, 47, 61, 47, 56);
+    // A 大道掩体（保持大坑→A 平台对狙主视线畅通）
+    cr(69, 20, 69, 20, 64);
+    // A 包点经典双层包点箱 + 平台边缘半身掩体 + 鹅位箱
+    cr(54, 9, 55, 10, 116); cr(56, 9, 56, 9, 64); cr(53, 15, 54, 15, 54);
+    cr(60, 14, 61, 14, 52); cr(68, 4, 69, 4, 64);
+    // A 小掩体箱 + 警家垫脚箱（CT 可跳箱观察 A 小）
+    cr(45, 13, 45, 13, 64); cr(48, 17, 48, 17, 50);
+    cr(49, 19, 50, 19, 64); cr(45, 23, 45, 23, 56);
+    // 中路 Xbox（高度 28，可从中路直接跳上 Xbox 再上 A 小栈道！）+ 中路侧箱
+    cr(36, 27, 37, 28, 28, 'crate', true);
+    cr(31, 43, 31, 44, 64);
+    // B 包点掩体（双层中箱、狙击后台箱、门后箱、B 一层中柱）
+    cr(9, 11, 10, 12, 120); cr(11, 11, 11, 11, 64);
+    cr(6, 5, 6, 5, 64); cr(13, 16, 14, 16, 64);
+    cr(5, 18, 5, 19, 64); cr(17, 21, 17, 21, 64);
+    cr(16, 41, 16, 41, 148);
+
+    // ================ 8. 场景道具 ================
+    this.prop('car', 68, 22, { w: 2, d: 2 });                // A 大道经典烧车位
+    this.blocked[this.idx(69, 22)] = 1; this.blocked[this.idx(68, 23)] = 1; this.blocked[this.idx(69, 23)] = 1;
+    this.prop('car', 4, 21, { w: 2, d: 2 });                 // B 包点废车位
+    this.blocked[this.idx(5, 21)] = 1; this.blocked[this.idx(4, 22)] = 1; this.blocked[this.idx(5, 22)] = 1;
+    this.prop('palm', 26, 57); this.prop('palm', 50, 66); this.prop('palm', 54, 39); this.prop('palm', 26, 19);
+    this.prop('barrels', 62, 33); this.prop('barrels', 67, 5); this.prop('barrels', 19, 5);
+    this.prop('barrels', 37, 52); this.prop('barrels', 53, 50);
+    this.prop('sandbags', 65, 5); this.prop('sandbags', 9, 5);
+
+    // ================ 9. 战术报点区域名 ================
+    const A = (n, ...r) => this.area(n, ...r);
+    A('A 门房', 53, 43, 60, 51); A('A 门', 54, 38, 60, 42); A('蓝箱', 54, 34, 61, 37);
+    A('A 大坑', 61, 41, 69, 53); A('A 大道', 60, 18, 69, 40); A('A 包斜坡', 63, 10, 69, 17);
+    A('A 包点', 50, 4, 69, 18); A('A 小道', 38, 12, 49, 18); A('A 小栈道', 38, 25, 42, 40);
+    A('警家斜坡', 55, 19, 59, 24); A('警家 (CT)', 36, 19, 54, 24);
+    A('中门', 31, 24, 35, 26); A('CT 中路', 25, 18, 35, 23); A('中路', 31, 27, 37, 55);
+    A('B 门', 20, 15, 24, 21); A('B 狗洞', 20, 10, 24, 14); A('B 包点', 4, 4, 19, 23);
+    A('B 通道口', 8, 24, 11, 26); A('B 通道', 7, 27, 11, 43); A('B 一层', 12, 39, 23, 43);
+    A('下通道', 17, 31, 30, 38); A('T 坡道', 24, 44, 30, 55); A('匪家 (T)', 22, 56, 55, 69);
+
+    this.siteAreas = {
+      A: ['A 小道', 'A 小栈道', 'A 包点', 'A 包斜坡', 'A 大道', 'A 大坑', '蓝箱', 'A 门', 'A 门房', '警家斜坡'],
+      B: ['B 包点', 'B 门', 'B 狗洞', 'B 通道口', 'B 通道', 'B 一层'],
+    };
+
+    this.sites = {
+      A: { x0: 50 * C, z0: 5 * C, x1: 63 * C, z1: 17 * C, y: 64, cells: [51, 5, 62, 16] },
+      B: { x0: 5 * C, z0: 5 * C, x1: 18 * C, z1: 20 * C, y: 0, cells: [6, 9, 17, 19] },
+    };
+    this.buyZones = {
+      CT: { x0: 36 * C, z0: 18.5 * C, x1: 55.5 * C, z1: 24.8 * C },
+      T: { x0: 22 * C, z0: 55.5 * C, x1: 55.5 * C, z1: 70 * C },
+    };
+    this.spawns = {
+      CT: [[40, 21], [43, 20], [46, 22], [49, 21], [52, 22]].map(([x, z]) => this.cellCenter(x, z)),
+      T: [[32, 65], [35, 66], [38, 65], [42, 66], [45, 64]].map(([x, z]) => this.cellCenter(x, z)),
+    };
+  }
+
+  cellCenter(x, z, upper = false) {
+    const i = this.idx(x, z);
+    const y = (upper && this.bridge[i]) ? this.bridgeH : this.floorH[i];
+    return new THREE.Vector3((x + 0.5) * C, y, (z + 0.5) * C);
+  }
+  cellOf(px, pz) { return [Math.floor(px / C), Math.floor(pz / C)]; }
+  walkable(x, z) { if (!this.inside(x, z)) return false; const i = this.idx(x, z); return this.type[i] === FLOOR && !this.blocked[i]; }
+  areaName(px, pz, py = null) {
+    const [x, z] = this.cellOf(px, pz);
+    if (this.inside(x, z) && this.bridge[this.idx(x, z)]) {
+      return (py !== null && py > 20) ? 'A 小道' : '警家 (CT)';
+    }
+    for (const a of this.areas) if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) return a.name;
+    return '';
+  }
+  siteOfArea(name) { for (const k of ['A', 'B']) if (this.siteAreas[k].includes(name)) return k; return null; }
+  inSite(pos) {
+    for (const k of ['A', 'B']) {
+      const s = this.sites[k];
+      if (pos.x > s.x0 && pos.x < s.x1 && pos.z > s.z0 && pos.z < s.z1 && Math.abs(pos.y - s.y) < 42) return k;
+    }
+    return null;
+  }
+  inBuyZone(team, pos) {
+    const b = this.buyZones[team];
+    if (team === 'CT' && pos.y > 10) return false; // A 小桥面上不算警家购买区
+    return pos.x > b.x0 && pos.x < b.x1 && pos.z > b.z0 && pos.z < b.z1;
+  }
+
+  // ==================================================================
+  //  3D 场景与碰撞体构建
+  // ==================================================================
+  build(scene, world) {
+    const M = getMaterials();
+    M.lamp = new THREE.MeshStandardMaterial({ color: 0xffe0a0, emissive: 0xffc870, emissiveIntensity: 2.5 });
+    const B = new Batch();
+    const r = rng(20250218);
+
+    // ---------------- 墙体：贪心合并成碰撞盒 ----------------
+    const rects = greedy(W, H, (x, z) => this.isSolid(x, z));
+    const wallH = new Float32Array(W * H), wallMat = new Array(W * H);
+    const mats = ['sandstone', 'plaster', 'sandstone', 'plasterWarm', 'sandstoneDark', 'sandstoneLight'];
+    for (const rc of rects) {
+      const h = 304 + Math.floor(r() * 5) * 32;
+      const mk = mats[Math.floor(r() * mats.length)];
+      world.add([rc.x0 * C, -192, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], 'stone');
+      for (let z = rc.z0; z <= rc.z1; z++) for (let x = rc.x0; x <= rc.x1; x++) { wallH[this.idx(x, z)] = h; wallMat[this.idx(x, z)] = mk; }
+      B.wquad(mk === 'plaster' || mk === 'plasterWarm' ? 'trim' : mk, [rc.x0 * C, h, rc.z0 * C], [(rc.x1 + 1) * C, h, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], [rc.x0 * C, h, (rc.z1 + 1) * C], [0, 1, 0], 256, [0.82, 0.82, 0.82, 0.82]);
+    }
+    this.wallH = wallH;
+
+    // ---------------- 墙面：只生成暴露的边，并烘焙 AO ----------------
+    const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const LV = [0, 14, 44, 110];
+    const LC = [0.42, 0.64, 0.85, 1.0];
+    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+      if (!this.isSolid(x, z) || !this.inside(x, z)) continue;
+      const i = this.idx(x, z), top = wallH[i], mk = wallMat[i];
+      for (const [dx, dz] of DIRS) {
+        const nx = x + dx, nz = z + dz;
+        if (!this.inside(nx, nz)) continue;
+        const n = [dx, 0, dz];
+        let ax, az, bx, bz;
+        if (dx === 1) { ax = bx = (x + 1) * C; az = z * C; bz = (z + 1) * C; }
+        else if (dx === -1) { ax = bx = x * C; az = z * C; bz = (z + 1) * C; }
+        else if (dz === 1) { az = bz = (z + 1) * C; ax = x * C; bx = (x + 1) * C; }
+        else { az = bz = z * C; ax = x * C; bx = (x + 1) * C; }
+        if (this.isSolid(nx, nz)) {
+          const nh = wallH[this.idx(nx, nz)];
+          if (nh < top) B.wquad(mk, [ax, nh, az], [bx, nh, bz], [bx, top, bz], [ax, top, az], n, 288, [0.85, 0.85, 1, 1]);
+          continue;
+        }
+        const ni = this.idx(nx, nz);
+        const covered = this.ceil[ni] > 0;
+        const ex = (bx - ax) ? 1 : 0, ez = (bz - az) ? 1 : 0;
+        const gA = this.groundAt(ax + ex + dx, az + ez + dz), gB = this.groundAt(bx - ex + dx, bz - ez + dz);
+        const perp = dx ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+        const cA = this.isSolid(nx + perp[0][0], nz + perp[0][1]) ? 0.78 : 1;
+        const cB = this.isSolid(nx + perp[1][0], nz + perp[1][1]) ? 0.78 : 1;
+        const cov = y => covered && y < this.ceil[ni] + 2 ? 0.52 : 1;
+        for (let k = 0; k < LV.length; k++) {
+          const o0 = LV[k], o1 = k + 1 < LV.length ? LV[k + 1] : null;
+          const yA0 = gA + o0, yB0 = gB + o0;
+          const yA1 = o1 === null ? top : Math.min(top, gA + o1), yB1 = o1 === null ? top : Math.min(top, gB + o1);
+          if (yA0 >= top && yB0 >= top) break;
+          const c0 = LC[k], c1 = o1 === null ? 1 : LC[k + 1];
+          B.wquad(mk, [ax, yA0, az], [bx, yB0, bz], [bx, yB1, bz], [ax, yA1, az], n, 288,
+            [c0 * cA * cov(yA0), c0 * cB * cov(yB0), c1 * cB * cov(yB1), c1 * cA * cov(yA1)]);
+        }
+        const flat = Math.abs(gA - gB) < 1 && this.rampId[ni] < 0;
+        if (flat) {
+          const g = gA;
+          const mn = [Math.min(ax, bx) - (dx < 0 ? 3 : 0), g - 1, Math.min(az, bz) - (dz < 0 ? 3 : 0)];
+          const mx = [Math.max(ax, bx) + (dx > 0 ? 3 : 0), g + 10, Math.max(az, bz) + (dz > 0 ? 3 : 0)];
+          B.box('trim', mn, mx, { uv: 128, color: 0.72 * (covered ? 0.52 : 1) });
+        }
+        if (!covered) {
+          const mn = [Math.min(ax, bx) - (dx < 0 ? 7 : 0), top - 10, Math.min(az, bz) - (dz < 0 ? 7 : 0)];
+          const mx = [Math.max(ax, bx) + (dx > 0 ? 7 : 0), top + 4, Math.max(az, bz) + (dz > 0 ? 7 : 0)];
+          B.box('trim', mn, mx, { uv: 128, bottom: true, color: 0.9 });
+          this.decorEdge(B, x, z, dx, dz, ax, az, bx, bz, Math.max(gA, gB), top, flat);
+        }
+      }
+    }
+
+    // ---------------- 地面 ----------------
+    const floorMat = (i) => {
+      const zn = this.zone[i];
+      if (this.ceil[i] > 0 || zn === 'tunnel' || this.bridge[i]) return 'floorDark';
+      if (zn === 'asite' || zn === 'bsite' || zn === 'ctspawn' || zn === 'short' || zn === 'aramp' || zn === 'adoors' || zn === 'bwindow') return 'floor';
+      return 'sand';
+    };
+    const occl = (x, z, h) => {
+      if (!this.inside(x, z)) return 1;
+      const i = this.idx(x, z);
+      if (this.type[i] !== FLOOR) return 1;
+      if (this.blocked[i] && this.crates.some(c => x >= c.x0 && x <= c.x1 && z >= c.z0 && z <= c.z1)) return 0.7;
+      if (this.groundAt((x + 0.5) * C, (z + 0.5) * C) > h + 20) return 1;
+      return 0;
+    };
+    const AOT = [1, 0.82, 0.66, 0.58, 0.52];
+    const cornerAO = (cx, cz, h) => {
+      let n = occl(cx - 1, cz - 1, h) + occl(cx, cz - 1, h) + occl(cx - 1, cz, h) + occl(cx, cz, h);
+      return AOT[Math.min(4, Math.round(n))];
+    };
+    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+      const i = this.idx(x, z); if (this.type[i] !== FLOOR) continue;
+      const mk = floorMat(i), cov = (this.ceil[i] > 0 || this.bridge[i]) ? 0.55 : 1;
+      const x0 = x * C, x1 = (x + 1) * C, z0 = z * C, z1 = (z + 1) * C;
+      const h00 = this.groundAt(x0 + 0.01, z0 + 0.01), h10 = this.groundAt(x1 - 0.01, z0 + 0.01), h11 = this.groundAt(x1 - 0.01, z1 - 0.01), h01 = this.groundAt(x0 + 0.01, z1 - 0.01);
+      const hc = (h00 + h11) / 2;
+      let n = [0, 1, 0];
+      if (this.rampId[i] >= 0) {
+        const v1 = [x1 - x0, h10 - h00, 0], v2 = [0, h01 - h00, z1 - z0];
+        n = [v1[1] * v2[2] - v1[2] * v2[1], v1[2] * v2[0] - v1[0] * v2[2], v1[0] * v2[1] - v1[1] * v2[0]];
+        const l = Math.hypot(...n); n = n.map(v => v / l); if (n[1] < 0) n = n.map(v => -v);
+      }
+      B.wquad(mk, [x0, h00, z0], [x1, h10, z0], [x1, h11, z1], [x0, h01, z1], n, mk === 'sand' ? 320 : mk === 'floor' ? 384 : 256,
+        [cornerAO(x, z, hc) * cov, cornerAO(x + 1, z, hc) * cov, cornerAO(x + 1, z + 1, hc) * cov, cornerAO(x, z + 1, hc) * cov]);
+      // 相邻高低地面立面（A 大坑边缘、A 包平台悬崖、A 小栈道立面、警家深沟立面）
+      for (const [dx, dz] of DIRS) {
+        const nx = x + dx, nz = z + dz;
+        if (!this.isFloor(nx, nz)) continue;
+        let ax, az, bx, bz;
+        if (dx === 1) { ax = bx = x1; az = z0; bz = z1; } else if (dx === -1) { ax = bx = x0; az = z0; bz = z1; }
+        else if (dz === 1) { az = bz = z1; ax = x0; bx = x1; } else { az = bz = z0; ax = x0; bx = x1; }
+        const ex = (bx - ax) ? 0.5 : 0, ez = (bz - az) ? 0.5 : 0;
+        const tA = this.groundAt(ax + ex - dx * 0.5, az + ez - dz * 0.5), tB = this.groundAt(bx - ex - dx * 0.5, bz - ez - dz * 0.5);
+        const nA = this.groundAt(ax + ex + dx * 0.5, az + ez + dz * 0.5), nB = this.groundAt(bx - ex + dx * 0.5, bz - ez + dz * 0.5);
+        if (tA > nA + 0.5 || tB > nB + 0.5) {
+          const cliff = Math.max(tA - nA, tB - nB) > 45;
+          B.wquad(cliff ? 'sandstoneDark' : 'trim', [ax, Math.min(nA, tA), az], [bx, Math.min(nB, tB), bz], [bx, tB, bz], [ax, tA, az], [dx, 0, dz], cliff ? 256 : 128, [0.46, 0.46, 0.9, 0.9]);
+        }
+      }
+    }
+
+    // 地面碰撞（非坡道，按高度合并）
+    const heights = new Set();
+    for (let i = 0; i < W * H; i++) if (this.type[i] === FLOOR && this.rampId[i] < 0) heights.add(this.floorH[i]);
+    for (const h of heights) {
+      for (const rc of greedy(W, H, (x, z) => { const i = this.idx(x, z); return this.type[i] === FLOOR && this.rampId[i] < 0 && this.floorH[i] === h; })) {
+        const zn = this.zone[this.idx(rc.x0, rc.z0)];
+        const mat = (zn === 'tunnel' || zn === 'adoors' || zn === 'ctspawn' || zn === 'asite' || zn === 'short') ? 'stone' : 'sand';
+        world.add([rc.x0 * C, -192, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], mat);
+      }
+    }
+    // 坡道碰撞：每 2 单位微台阶（120Hz 行走顺滑无顿挫）
+    for (const rp of this.ramps) {
+      const dh = rp.h1 - rp.h0, N = Math.max(2, Math.ceil(Math.abs(dh) / 2));
+      const { wx0: x0, wx1: x1, wz0: z0, wz1: z1 } = rp;
+      for (let k = 0; k < N; k++) {
+        const a = k / N, b = (k + 1) / N, top = rp.h0 + dh * ((a + b) * 0.5);
+        let mn, mx;
+        if (rp.dir === '+x') { mn = [x0 + (x1 - x0) * a, -192, z0]; mx = [x0 + (x1 - x0) * b, top, z1]; }
+        else if (rp.dir === '-x') { mn = [x1 - (x1 - x0) * b, -192, z0]; mx = [x1 - (x1 - x0) * a, top, z1]; }
+        else if (rp.dir === '+z') { mn = [x0, -192, z0 + (z1 - z0) * a]; mx = [x1, top, z0 + (z1 - z0) * b]; }
+        else { mn = [x0, -192, z1 - (z1 - z0) * b]; mx = [x1, top, z1 - (z1 - z0) * a]; }
+        world.add(mn, mx, 'stone', { noDecal: true });
+      }
+    }
+
+    // ---------------- 3D 双层「A 小高架桥」与「警家桥洞」(x=38..42, z=19..24) ----------------
+    {
+      const bx0 = 38 * C, bx1 = 43 * C, bz0 = 19 * C, bz1 = 25 * C;
+      // 桥板实体（底 y=+44 作警家拱洞顶棚，顶 y=+64 作 A 小高架路面，净高 92 单位）
+      world.add([bx0, 44, bz0], [bx1, 64, bz1], 'stone');
+      B.box('floor', [bx0, 56, bz0], [bx1, 64, bz1], { uv: 256, bottom: false, color: 0.96 });
+      B.box('sandstoneDark', [bx0, 44, bz0], [bx1, 56, bz1], { uv: 192, bottom: true, noTop: true, color: 0.62 });
+      // 警家桥洞底部横梁 + 照明壁灯
+      for (const lx of [bx0 + 64, bx0 + 160, bx0 + 256]) {
+        B.box('beam', [lx - 7, 34, bz0], [lx + 7, 44, bz1], { uv: 64, bottom: true, color: 0.55 });
+      }
+      B.box('lamp', [bx0 + 156, 31, (bz0 + bz1) / 2 - 4], [bx0 + 164, 35, (bz0 + bz1) / 2 + 4], { bottom: true });
+      // 桥面西侧挡墙（还原 A 小遮挡 CT 中路的石墙）
+      world.add([bx0, 64, bz0], [bx0 + 10, 210, bz1], 'stone');
+      B.box('sandstone', [bx0, 64, bz0], [bx0 + 10, 210, bz1], { uv: 256, ao: 64 });
+      B.box('trim', [bx0 - 2, 206, bz0 - 2], [bx0 + 12, 214, bz1 + 2], { uv: 128, bottom: true });
+      // 桥面东侧半身女墙护栏（高 36 单位：在 A 小可架枪俯射警家，也可蹲跳翻下警家）
+      world.add([bx1 - 10, 64, bz0], [bx1, 100, bz1], 'stone');
+      B.box('trim', [bx1 - 10, 64, bz0], [bx1, 100, bz1], { uv: 128, ao: 64, color: 0.9 });
+      // A 小走廊南缘与 A 包点南缘局部战术女墙（保留大段开阔断崖可直看/跳下警家）
+      world.add([43 * C, 64, 19 * C - 8], [46 * C, 98, 19 * C], 'stone');
+      B.box('trim', [43 * C, 64, 19 * C - 8], [46 * C, 98, 19 * C], { uv: 128, ao: 64, color: 0.88 });
+      world.add([56 * C, 64, 19 * C - 8], [59 * C, 98, 19 * C], 'stone');
+      B.box('trim', [56 * C, 64, 19 * C - 8], [59 * C, 98, 19 * C], { uv: 128, ao: 64, color: 0.88 });
+    }
+
+    // ---------------- 通道 / A 门大房顶棚 + 木梁 + 吊灯 ----------------
+    const covered = (x, z) => this.isFloor(x, z) && this.ceil[this.idx(x, z)] > 0;
+    for (const rc of greedy(W, H, covered)) {
+      const y = this.ceil[this.idx(rc.x0, rc.z0)];
+      const mn = [rc.x0 * C, y, rc.z0 * C], mx = [(rc.x1 + 1) * C, 310, (rc.z1 + 1) * C];
+      world.add(mn, mx, 'stone');
+      B.box('wood', mn, mx, { uv: 128, bottom: true, color: 0.48 });
+      const alongX = (rc.x1 - rc.x0) >= (rc.z1 - rc.z0);
+      const len = alongX ? (rc.x1 - rc.x0 + 1) * C : (rc.z1 - rc.z0 + 1) * C;
+      for (let p = 48; p < len; p += 96) {
+        if (alongX) B.box('beam', [mn[0] + p - 7, y - 12, mn[2]], [mn[0] + p + 7, y, mx[2]], { uv: 64, bottom: true, color: 0.54 });
+        else B.box('beam', [mn[0], y - 12, mn[2] + p - 7], [mx[0], y, mn[2] + p + 7], { uv: 64, bottom: true, color: 0.54 });
+        if ((p / 96 | 0) % 2 === 1) {
+          const cx = alongX ? mn[0] + p : (mn[0] + mx[0]) / 2, cz = alongX ? (mn[2] + mx[2]) / 2 : mn[2] + p;
+          B.box('dark', [cx - 0.6, y - 24, cz - 0.6], [cx + 0.6, y - 12, cz + 0.6]);
+          B.box('lamp', [cx - 3.5, y - 30, cz - 3.5], [cx + 3.5, y - 24, cz + 3.5], { bottom: true });
+        }
+      }
+    }
+
+    // ---------------- 木箱 / 蓝箱 ----------------
+    for (const c of this.crates) {
+      const fy = this.floorH[this.idx(c.x0, c.z0)];
+      const ins = c.mat === 'blue' ? 3 : (c.h <= 32 ? 1 : 5);
+      const mn = [c.x0 * C + ins, fy, c.z0 * C + ins], mx = [(c.x1 + 1) * C - ins, fy + c.h, (c.z1 + 1) * C - ins];
+      world.add(mn, mx, c.mat === 'blue' ? 'metal' : 'wood', { pen: c.mat !== 'blue' });
+      if (c.mat === 'blue') {
+        B.box('blue', mn, mx, { uv: 96, ao: fy });
+        B.box('metal', [mn[0] - 1.5, mx[1] - 4, mn[2] - 1.5], [mx[0] + 1.5, mx[1] + 1, mx[2] + 1.5], { uv: 64, color: 0.62 });
+        B.box('metal', [mn[0] - 1.5, fy, mn[2] - 1.5], [mx[0] + 1.5, fy + 4, mx[2] + 1.5], { uv: 64, color: 0.42 });
+        // 集装箱竖向波纹棱柱
+        for (let rx = mn[0] + 18; rx < mx[0] - 12; rx += 22) {
+          B.box('blue', [rx - 2, fy + 4, mn[2] - 1.2], [rx + 2, mx[1] - 4, mx[2] + 1.2], { uv: 64, color: 0.85 });
+        }
+        continue;
+      }
+      if (c.h <= 32) {
+        // 中路 Xbox 矮木箱（带铁包角，方便辨认跳点）
+        B.box('crate', mn, mx, { fit: true, ao: fy, color: 0.95 });
+        B.box('metal', [mn[0] - 0.8, mx[1] - 3, mn[2] - 0.8], [mx[0] + 0.8, mx[1] + 0.4, mx[2] + 0.8], { uv: 64, color: 0.55 });
+        continue;
+      }
+      for (let z = c.z0; z <= c.z1; z++) for (let x = c.x0; x <= c.x1; x++) {
+        const layers = Math.max(1, Math.round(c.h / 64));
+        const lh = c.h / layers;
+        for (let k = 0; k < layers; k++) {
+          const sh = k > 0 ? 3 + hash(x, z, k) * 4 : 0;
+          const ox = k > 0 ? (hash(x, z, 9) - 0.5) * 6 : 0;
+          const a = [x * C + ins + sh + ox, fy + k * lh, z * C + ins + sh], b = [(x + 1) * C - ins - sh + ox, fy + (k + 1) * lh, (z + 1) * C - ins - sh];
+          B.box('crate', a, b, { fit: true, ao: k === 0 ? fy : null, color: 0.9 + hash(x, z, k) * 0.15 });
+        }
+      }
+    }
+
+    // ---------------- 经典双扇木门 / 门楣（A 门、中门、B 门、B 狗洞窗楣）----------------
+    const lintel = (x0, z0, x1, z1, y = 168) => {
+      const mn = [x0 * C, y, z0 * C], mx = [(x1 + 1) * C, 310, (z1 + 1) * C];
+      world.add(mn, mx, 'stone');
+      B.box('sandstoneDark', mn, mx, { bottom: true, uv: 288 });
+      B.box('beam', [mn[0] - 2, y - 10, mn[2] - 2], [mx[0] + 2, y, mx[2] + 2], { uv: 64, bottom: true, color: 0.8 });
+    };
+    const door = (mn, mx) => {
+      world.add(mn, mx, 'wood', { pen: true });
+      B.box('woodDoor', mn, mx, { fit: false, uv: 128, ao: mn[1] });
+      // 铁门框横档
+      B.box('metal', [mn[0] - 0.4, mn[1] + 26, mn[2] - 0.4], [mx[0] + 0.4, mn[1] + 31, mx[2] + 0.4], { uv: 64, color: 0.45 });
+      B.box('metal', [mn[0] - 0.4, mx[1] - 32, mn[2] - 0.4], [mx[0] + 0.4, mx[1] - 27, mx[2] + 0.4], { uv: 64, color: 0.45 });
+    };
+
+    // 1) A 门（双扇斜掩经典木门 + 南北双拱楣）
+    lintel(53, 51, 57, 51, 162);
+    lintel(55, 42, 59, 42, 168);
+    door([55 * C, 0, 42 * C - 4], [55 * C + 124, 160, 42 * C + 4]);
+    door([60 * C - 120, 0, 42 * C + 26], [60 * C, 160, 42 * C + 34]);
+
+    // 2) 中门（经典斜开对狙门缝：T 家高台 x≈33.5 直瞄 CT 中路过点）
+    lintel(31, 25, 35, 25, 152);
+    door([31 * C, -14, 25 * C - 4], [33 * C + 10, 146, 25 * C + 4]);
+    door([33 * C + 44, -18, 25 * C + 16], [36 * C, 146, 25 * C + 24]);
+
+    // 3) B 门 + B 狗洞窗框 + B 通道拱口
+    lintel(20, 17, 20, 19, 164);
+    door([20 * C - 4, 0, 17 * C], [20 * C + 4, 156, 17 * C + 76]);
+    lintel(20, 10, 20, 12, 118); // B 狗洞上楣（窗台高 24，顶高 118，可蹲跳翻越）
+    B.box('trim', [20 * C - 3, 22, 10 * C], [20 * C + 3, 26, 13 * C], { uv: 96, color: 0.88 });
+    lintel(8, 24, 11, 24, 152);
+
+    // ---------------- 道具 ----------------
+    for (const p of this.props) this.buildProp(B, world, p, r);
+
+    // ---------------- 电线 ----------------
+    this.addWires(scene, r);
+
+    B.build(scene, M);
+
+    // ---------------- 贴花（包点标识、战术路标箭头、墙面海报与地面风化）----------------
+    const decalBatches = new Map();
+    const tmpObj = new THREE.Object3D();
+    const addDecal = (tex, x, y, z, rx, ry, rz, w, h = w) => {
+      let list = decalBatches.get(tex);
+      if (!list) decalBatches.set(tex, list = { P: [], N: [], U: [] });
+      const g = new THREE.PlaneGeometry(w, h);
+      tmpObj.position.set(x, y, z); tmpObj.rotation.set(rx, ry, rz); tmpObj.updateMatrix();
+      g.applyMatrix4(tmpObj.matrix);
+      const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv;
+      const idx = g.index.array;
+      for (let i = 0; i < idx.length; i++) {
+        const vi = idx[i];
+        list.P.push(p.getX(vi), p.getY(vi), p.getZ(vi));
+        list.N.push(n.getX(vi), n.getY(vi), n.getZ(vi));
+        list.U.push(u.getX(vi), u.getY(vi));
+      }
+      g.dispose();
+    };
+    const decal = (tex, x, y, z, ry, w, h = w) => addDecal(tex, x, y, z, 0, ry, 0, w, h);
+    const tA = siteDecal('A'), tB = siteDecal('B');
+    // A 包点鹅位东墙 + A 平台北墙喷漆 + 地面红 A（严格贴合实体墙面与地面，绝无悬空路标文字）
+    decal(tA, 70 * C - 0.5, 64 + 115, 7 * C, -Math.PI / 2, 130);
+    decal(tA, 57 * C, 64 + 120, 4 * C + 0.6, 0, 135);
+    addDecal(tA, 58 * C, 64.35, 12 * C, -Math.PI / 2, 0, 0, 128, 128);
+    // B 包点西墙 + 北墙喷漆 + 地面红 B
+    decal(tB, 4 * C + 0.6, 120, 13.5 * C, Math.PI / 2, 135);
+    decal(tB, 11.5 * C, 16 + 115, 4 * C + 0.6, 0, 135);
+    addDecal(tB, 12.5 * C, 0.35, 14 * C, -Math.PI / 2, 0, 0, 128, 128);
+
+    const posters = [0, 1, 2, 3].map(k => posterDecal(k));
+    for (let k = 0; k < 14 && this.exposedEdges?.length; k++) {
+      const e = this.exposedEdges[Math.floor(r() * this.exposedEdges.length)];
+      if (!e || e.covered) continue;
+      const px = (e.ax + e.bx) / 2 + e.dx * 0.6, pz = (e.az + e.bz) / 2 + e.dz * 0.6;
+      decal(posters[k % 4], px, e.g + 70 + r() * 30, pz, Math.atan2(e.dx, e.dz), 30, 45);
+    }
+    const grime = [grimeDecal(1), grimeDecal(2, [70, 55, 40]), grimeDecal(3, [120, 100, 70])];
+    for (let k = 0; k < 70; k++) {
+      const x = Math.floor(r() * W), z = Math.floor(r() * H);
+      const i = this.idx(x, z);
+      if (!this.isFloor(x, z) || this.rampId[i] >= 0 || this.bridge[i]) continue;
+      const s = 120 + r() * 200;
+      addDecal(grime[k % 3], (x + 0.5) * C, this.floorH[i] + 0.3, (z + 0.5) * C, -Math.PI / 2, 0, r() * 6.28, s, s);
+    }
+    for (const [tex, d] of decalBatches) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(d.P, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(d.N, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(d.U, 2));
+      geo.computeBoundingSphere();
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 1 }));
+      m.receiveShadow = true;
+      m.matrixAutoUpdate = false;
+      scene.add(m);
+    }
+  }
+
+  decorEdge(B, x, z, dx, dz, ax, az, bx, bz, g, top, flat) {
+    (this.exposedEdges || (this.exposedEdges = [])).push({ ax, az, bx, bz, dx, dz, g, top });
+    const h1 = hash(x, z, dx * 3 + dz * 7 + 11);
+    const along = dx ? [0, 0, 1] : [1, 0, 0];
+    const cx = (ax + bx) / 2, cz = (az + bz) / 2;
+    const free = top - g;
+    const P = (u, y, d) => [cx + along[0] * u + dx * d, y, cz + along[2] * u + dz * d];
+    const bx3 = (k, u0, u1, y0, y1, d0, d1, o) => {
+      const a = P(u0, y0, d0), b = P(u1, y1, d1);
+      B.box(k, [Math.min(a[0], b[0]), y0, Math.min(a[2], b[2])], [Math.max(a[0], b[0]), y1, Math.max(a[2], b[2])], o);
+    };
+    if (h1 < 0.2 && free > 200) {
+      const wy = g + 150 + hash(x, z, 5) * 40, ww = 30, wh = 46;
+      bx3('dark', -ww / 2, ww / 2, wy - wh / 2, wy + wh / 2, 0, 0.6);
+      bx3('trim', -ww / 2 - 4, ww / 2 + 4, wy - wh / 2 - 6, wy - wh / 2, 0, 6, { uv: 64, bottom: true, color: 0.9 });
+      bx3('trim', -ww / 2 - 4, ww / 2 + 4, wy + wh / 2, wy + wh / 2 + 5, 0, 3, { uv: 64, bottom: true, color: 0.9 });
+      bx3('trim', -ww / 2 - 4, -ww / 2, wy - wh / 2, wy + wh / 2, 0, 2.5, { uv: 64 });
+      bx3('trim', ww / 2, ww / 2 + 4, wy - wh / 2, wy + wh / 2, 0, 2.5, { uv: 64 });
+      if (hash(x, z, 6) < 0.6) {
+        bx3('woodDoor', -ww / 2 - 18, -ww / 2 - 3, wy - wh / 2, wy + wh / 2, 1, 3, { uv: 64 });
+        bx3('woodDoor', ww / 2 + 3, ww / 2 + 18, wy - wh / 2, wy + wh / 2, 1, 3, { uv: 64 });
+      } else for (let k = 0; k < 3; k++) bx3('dark', -ww / 2 + 6 + k * 9, -ww / 2 + 8 + k * 9, wy - wh / 2, wy + wh / 2, 0.6, 2.5);
+      if (hash(x, z, 8) < 0.35) {
+        const m = new THREE.Matrix4();
+        const geo = new THREE.PlaneGeometry(ww + 20, 34);
+        m.makeRotationY(Math.atan2(dx, dz));
+        m.multiply(new THREE.Matrix4().makeRotationX(-0.9));
+        m.setPosition(cx + dx * 13, wy + wh / 2 + 18, cz + dz * 13);
+        B.geo(hash(x, z, 9) < 0.5 ? 'cloth' : 'cloth2', geo, m, 0.9);
+      }
+    } else if (h1 < 0.32 && free > 180) {
+      for (let u = -24; u <= 24; u += 24) bx3('beam', u - 4, u + 4, top - 38, top - 30, 0, 14, { uv: 32, bottom: true, color: 0.85 });
+    } else if (h1 < 0.40 && flat && free > 170) {
+      bx3('woodDoor', -20, 20, g, g + 104, 0, 1.5, { uv: 96, ao: g });
+      bx3('trim', -26, 26, g + 104, g + 114, 0, 4, { uv: 64, bottom: true });
+      bx3('trim', -26, -20, g, g + 104, 0, 3, { uv: 64 });
+      bx3('trim', 20, 26, g, g + 104, 0, 3, { uv: 64 });
+    } else if (h1 < 0.45 && free > 150) {
+      const m = new THREE.Matrix4().makeTranslation(cx + along[0] * 22 + dx * 4, (g + top) / 2, cz + along[2] * 22 + dz * 4);
+      B.geo('metal', new THREE.CylinderGeometry(2.2, 2.2, top - g - 4, 8), m, 0.7);
+    }
+  }
+
+  addWires(scene, r) {
+    const pts = [];
+    for (let k = 0; k < 400 && pts.length < 60; k++) {
+      const x = Math.floor(r() * W), z = Math.floor(r() * H);
+      if (!this.isFloor(x, z) || this.ceil[this.idx(x, z)] > 0) continue;
+      const horiz = r() < 0.5;
+      let a = 0, b = 0;
+      while (this.isFloor(x + (horiz ? -a - 1 : 0), z + (horiz ? 0 : -a - 1)) && a < 12) a++;
+      while (this.isFloor(x + (horiz ? b + 1 : 0), z + (horiz ? 0 : b + 1)) && b < 12) b++;
+      const span = a + b + 1; if (span < 2 || span > 10) continue;
+      const wa = horiz ? [x - a, z] : [x, z - a], wb = horiz ? [x + b, z] : [x, z + b];
+      const p0 = horiz ? [wa[0] * C, 0, (z + r()) * C] : [(x + r()) * C, 0, wa[1] * C];
+      const p1 = horiz ? [(wb[0] + 1) * C, 0, (z + r()) * C] : [(x + r()) * C, 0, (wb[1] + 1) * C];
+      const hA = this.wallH[this.idx(horiz ? x - a - 1 : x, horiz ? z : z - a - 1)] || 300, hB = this.wallH[this.idx(horiz ? x + b + 1 : x, horiz ? z : z + b + 1)] || 300;
+      const y = Math.min(hA, hB) - 40 - r() * 40;
+      const sag = 14 + span * 5;
+      for (let s = 0; s < 12; s++) {
+        const t0 = s / 12, t1 = (s + 1) / 12;
+        const f = t => [p0[0] + (p1[0] - p0[0]) * t, y - sag * 4 * t * (1 - t), p0[2] + (p1[2] - p0[2]) * t];
+        pts.push(...f(t0), ...f(t1));
+      }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x1c1812 })));
+  }
+
+  buildProp(B, world, p, r) {
+    const cx = (p.x + 0.5) * C, cz = (p.z + 0.5) * C, fy = this.floorH[this.idx(p.x, p.z)];
+    const M4 = () => new THREE.Matrix4();
+    if (p.type === 'barrels') {
+      const n = 2 + Math.floor(hash(p.x, p.z) * 2);
+      for (let k = 0; k < n; k++) {
+        const a = k * 2.2 + hash(p.x, p.z, 1) * 6, d = k ? 16 : 0;
+        const bx = cx + Math.cos(a) * d, bz = cz + Math.sin(a) * d;
+        const m = M4().makeTranslation(bx, fy + 22, bz);
+        B.geo(k % 2 ? 'barrel2' : 'barrel', new THREE.CylinderGeometry(11, 11, 44, 16), m, y => 0.55 + 0.45 * smoothstep(fy, fy + 30, y));
+        for (const yy of [8, 36]) B.geo('metal', new THREE.TorusGeometry(11.2, 1, 4, 16).rotateX(Math.PI / 2), M4().makeTranslation(bx, fy + yy, bz), 0.6);
+        world.add([bx - 11, fy, bz - 11], [bx + 11, fy + 44, bz + 11], 'metal');
+      }
+    } else if (p.type === 'palm') {
+      const lean = [(hash(p.x, p.z) - 0.5) * 30, (hash(p.x, p.z, 2) - 0.5) * 30];
+      const hgt = 300 + hash(p.x, p.z, 3) * 120;
+      let prev = [cx, fy, cz];
+      for (let s = 0; s < 8; s++) {
+        const t = (s + 1) / 8;
+        const nx = cx + lean[0] * t * t, nz = cz + lean[1] * t * t, ny = fy + hgt * t;
+        const len = Math.hypot(nx - prev[0], ny - prev[1], nz - prev[2]);
+        const geo = new THREE.CylinderGeometry(6.5 - t * 2.5, 7.5 - t * 2.5, len, 8);
+        const m = M4().lookAt(new THREE.Vector3(...prev), new THREE.Vector3(nx, ny, nz), new THREE.Vector3(0, 0, 1));
+        m.multiply(M4().makeRotationX(Math.PI / 2));
+        m.setPosition((prev[0] + nx) / 2, (prev[1] + ny) / 2, (prev[2] + nz) / 2);
+        B.geo('bark', geo, m, s === 0 ? 0.7 : 1);
+        prev = [nx, ny, nz];
+      }
+      const top = new THREE.Vector3(...prev);
+      for (let k = 0; k < 11; k++) {
+        const a = k / 11 * Math.PI * 2 + hash(p.x, p.z, k) * 0.4;
+        B.geo('foliage', frondGeometry(110 + hash(p.x, p.z, k + 20) * 40, 0.35 + hash(p.x, p.z, k + 40) * 0.4), M4().makeRotationY(a).setPosition(top), 1);
+      }
+      world.add([cx - 7, fy, cz - 7], [cx + 7, fy + 200, cz + 7], 'wood', { noRay: true });
+    } else if (p.type === 'sandbags') {
+      for (let row = 0; row < 3; row++) for (let k = 0; k < 4 - row; k++) {
+        const m = M4().makeScale(14, 6, 9).premultiply(M4().makeTranslation(cx - 22 + k * 15 + row * 7, fy + 6 + row * 11, cz));
+        B.geo('sandbag', new THREE.SphereGeometry(1, 10, 6), m, 0.85);
+      }
+      world.add([cx - 30, fy, cz - 10], [cx + 30, fy + 34, cz + 10], 'sand');
+    } else if (p.type === 'car') {
+      const x0 = p.x * C + 10, z0 = p.z * C + 14, x1 = (p.x + 2) * C - 10, z1 = (p.z + 2) * C - 14;
+      const yb = fy + 14;
+      B.box('barrel', [x0, yb, z0], [x1, yb + 28, z1], { uv: 96, color: 0.8 });
+      B.box('barrel', [x0 + 22, yb + 28, z0 + 6], [x1 - 30, yb + 54, z1 - 6], { uv: 96, color: 0.75 });
+      B.box('dark', [x0 + 24, yb + 32, z0 + 5], [x1 - 32, yb + 50, z1 - 5]);
+      for (const [wx, wz] of [[x0 + 18, z0], [x1 - 18, z0], [x0 + 18, z1], [x1 - 18, z1]]) {
+        B.geo('dark', new THREE.CylinderGeometry(13, 13, 8, 12).rotateX(Math.PI / 2), M4().makeTranslation(wx, fy + 12, wz), 0.6);
+      }
+      world.add([x0, fy, z0 - 4], [x1, yb + 54, z1 + 4], 'metal');
+    }
+  }
+
+  // ==================================================================
+  //  双层立体 A* 导航（支持 A 小高架桥上层 y=+64 与警家桥洞下层 y=-48 独立通行）
+  // ==================================================================
+  canStep(ax, az, bx, bz) {
+    if (!this.walkable(ax, az) || !this.walkable(bx, bz)) return false;
+    const ia = this.idx(ax, az), ib = this.idx(bx, bz);
+    const ra = this.rampId[ia], rb = this.rampId[ib];
+    if (ra >= 0 && ra === rb) return true;
+    const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
+    const ha = this.groundAt(ex - (bx - ax) * 0.5, ez - (bz - az) * 0.5);
+    const hb = this.groundAt(ex + (bx - ax) * 0.5, ez + (bz - az) * 0.5);
+    if (ra >= 0 || rb >= 0) return Math.abs(ha - hb) <= 18;
+    return Math.abs(this.floorH[ia] - this.floorH[ib]) <= 18;
+  }
+
+  nodeWalkable(x, z, layer) {
+    if (!this.walkable(x, z)) return false;
+    if (layer === 1) return this.bridge[this.idx(x, z)] === 1;
+    return true;
+  }
+
+  nodeEdgeH(x, z, layer, ex, ez) {
+    if (layer === 1) return this.bridgeH;
+    return this.groundAt(ex, ez);
+  }
+
+  canStepNode(ax, az, al, bx, bz, bl) {
+    if (!this.nodeWalkable(ax, az, al) || !this.nodeWalkable(bx, bz, bl)) return false;
+    // A 小高架桥东西两侧有挡墙/女墙，仅南北端与地面层衔接
+    if (al === 1 && bl === 0 && ax !== bx) return false;
+    if (al === 0 && bl === 1 && ax !== bx) return false;
+    if (al === 1 && bl === 1) return true;
+    if (al === 0 && bl === 0) return this.canStep(ax, az, bx, bz);
+    const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
+    const ha = this.nodeEdgeH(ax, az, al, ex - (bx - ax) * 0.5, ez - (bz - az) * 0.5);
+    const hb = this.nodeEdgeH(bx, bz, bl, ex + (bx - ax) * 0.5, ez + (bz - az) * 0.5);
+    return Math.abs(ha - hb) <= 18;
+  }
+
+  findPath(sx, sz, gx, gz, sy = null, gy = null) {
+    const N = W * H, N2 = N * 2;
+    let [ax, az] = this.cellOf(sx, sz);
+    let [bx, bz] = this.cellOf(gx, gz);
+    if (!this.walkable(bx, bz)) { const n = this.nearestWalkable(bx, bz); if (!n) return null; [bx, bz] = n; }
+    if (!this.walkable(ax, az)) { const n = this.nearestWalkable(ax, az); if (!n) return null; [ax, az] = n; }
+    const startLayer = (this.bridge[this.idx(ax, az)] && sy !== null && sy > 20) ? 1 : 0;
+    const goalLayer = (this.bridge[this.idx(bx, bz)] && gy !== null && gy > 20) ? 1 : 0;
+
+    const g = this._g && this._g.length === N2 ? this._g : (this._g = new Float32Array(N2));
+    const f = this._f && this._f.length === N2 ? this._f : (this._f = new Float32Array(N2));
+    const from = this._from && this._from.length === N2 ? this._from : (this._from = new Int32Array(N2));
+    const closed = this._closed && this._closed.length === N2 ? this._closed : (this._closed = new Uint8Array(N2));
+    g.fill(Infinity); f.fill(Infinity); from.fill(-1); closed.fill(0);
+
+    const si = startLayer * N + this.idx(ax, az), gi = goalLayer * N + this.idx(bx, bz);
+    g[si] = 0; f[si] = Math.hypot(bx - ax, bz - az);
+    const heap = new MinHeap(f); heap.push(si);
+    const nb = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
+
+    while (heap.size) {
+      const cur = heap.pop();
+      if (cur === gi) break;
+      if (closed[cur]) continue; closed[cur] = 1;
+      const cl = cur >= N ? 1 : 0, base = cur - cl * N;
+      const cx = base % W, cz = (base / W) | 0;
+      for (const [dx, dz, cost] of nb) {
+        const nx = cx + dx, nz = cz + dz;
+        if (!this.inside(nx, nz)) continue;
+        const ni0 = this.idx(nx, nz);
+        const candLayers = this.bridge[ni0] ? [0, 1] : [0];
+        for (const nl of candLayers) {
+          if (!this.canStepNode(cx, cz, cl, nx, nz, nl)) continue;
+          if (dx && dz) {
+            const ok1 = this.canStepNode(cx, cz, cl, cx + dx, cz, cl) || (this.bridge[this.idx(cx + dx, cz)] && this.canStepNode(cx, cz, cl, cx + dx, cz, nl));
+            const ok2 = this.canStepNode(cx, cz, cl, cx, cz + dz, cl) || (this.bridge[this.idx(cx, cz + dz)] && this.canStepNode(cx, cz, cl, cx, cz + dz, nl));
+            if (!ok1 || !ok2) continue;
+          }
+          const ni = nl * N + ni0;
+          if (closed[ni]) continue;
+          const pen = nl === 1 ? ((nx === 38 || nx === 42) ? 0.45 : 0) : this.wallPenalty(nx, nz);
+          const ng = g[cur] + cost + pen;
+          if (ng < g[ni]) { g[ni] = ng; f[ni] = ng + Math.hypot(bx - nx, bz - nz); from[ni] = cur; heap.push(ni); }
+        }
+      }
+    }
+    if (from[gi] < 0 && gi !== si) return null;
+    const nodes = []; let c = gi;
+    while (c >= 0) { nodes.push(c); if (c === si) break; c = from[c]; }
+    nodes.reverse();
+    const pts = nodes.map(n => {
+      const l = n >= N ? 1 : 0, b = n - l * N;
+      return this.cellCenter(b % W, (b / W) | 0, l === 1);
+    });
+    const layers = nodes.map(n => (n >= N ? 1 : 0));
+    const out = [pts[0]];
+    let anchor = 0;
+    for (let i = 2; i < pts.length; i++) {
+      // 跨桥层边界保留精确锚点，避免平滑拉直走出桥边
+      if (layers[i] !== layers[anchor] || layers[i - 1] !== layers[anchor] || !this.clearLine(pts[anchor], pts[i], layers[anchor])) {
+        out.push(pts[i - 1]); anchor = i - 1;
+      }
+    }
+    if (pts.length > 1) out.push(pts[pts.length - 1]);
+    if (this.walkable(...this.cellOf(gx, gz))) out[out.length - 1] = new THREE.Vector3(gx, out[out.length - 1].y, gz);
+    return out;
+  }
+
+  wallPenalty(x, z) {
+    let p = 0;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!this.walkable(x + dx, z + dz)) p += 0.6;
+    return p;
+  }
+
+  clearLine(a, b, layer = 0) {
+    if (layer === 1) {
+      // 桥面上只在同一桥区内直线简化
+      const d = Math.hypot(b.x - a.x, b.z - a.z), n = Math.ceil(d / 16);
+      for (let i = 0; i <= n; i++) {
+        const t = i / n, x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+        const [cx, cz] = this.cellOf(x, z);
+        if (!this.inside(cx, cz) || !this.bridge[this.idx(cx, cz)]) return false;
+      }
+      return true;
+    }
+    const d = Math.hypot(b.x - a.x, b.z - a.z); const n = Math.ceil(d / 12);
+    const px = -(b.z - a.z) / (d || 1), pz = (b.x - a.x) / (d || 1);
+    let prev = null;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+      for (const o of [0, 19, -19]) {
+        const [cx, cz] = this.cellOf(x + px * o, z + pz * o);
+        if (!this.walkable(cx, cz)) return false;
+        if (o === 0) {
+          if (prev && (prev[0] !== cx || prev[1] !== cz) && !this.canStep(prev[0], prev[1], cx, cz)) {
+            if (!(this.canStep(prev[0], prev[1], cx, prev[1]) && this.canStep(cx, prev[1], cx, cz))) return false;
+          }
+          prev = [cx, cz];
+        }
+      }
+    }
+    return true;
+  }
+
+  nearestWalkable(x, z) {
+    for (let rr = 1; rr < 8; rr++) for (let dz = -rr; dz <= rr; dz++) for (let dx = -rr; dx <= rr; dx++) if (this.walkable(x + dx, z + dz)) return [x + dx, z + dz];
+    return null;
+  }
+  randomCellIn(x0, z0, x1, z1, rnd = Math.random) {
+    for (let k = 0; k < 60; k++) {
+      const x = x0 + Math.floor(rnd() * (x1 - x0 + 1)), z = z0 + Math.floor(rnd() * (z1 - z0 + 1));
+      if (this.walkable(x, z) && this.walkable(x + 1, z) && this.walkable(x - 1, z) && this.walkable(x, z + 1) && this.walkable(x, z - 1)) return this.cellCenter(x, z);
+    }
+    for (let k = 0; k < 60; k++) {
+      const x = x0 + Math.floor(rnd() * (x1 - x0 + 1)), z = z0 + Math.floor(rnd() * (z1 - z0 + 1));
+      if (this.walkable(x, z)) return this.cellCenter(x, z);
+    }
+    return this.cellCenter(x0, z0);
+  }
+
+  // 高清雷达底图（默认 px=8 即 576×576，比原版清晰 4 倍；全图总览 px=12）
+  renderRadar(pxOverride) {
+    const px = pxOverride || 8;
+    const c = document.createElement('canvas'); c.width = W * px; c.height = H * px;
+    const ctx = c.getContext('2d');
+    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+      const i = this.idx(x, z);
+      if (this.type[i] !== FLOOR) continue;
+      const h = this.floorH[i];
+      const l = Math.max(76, Math.min(205, 136 + h * 0.72));
+      ctx.fillStyle = this.ceil[i] > 0 ? `rgb(${l * 0.58 | 0},${l * 0.55 | 0},${l * 0.50 | 0})` : `rgb(${l | 0},${l * 0.95 | 0},${l * 0.85 | 0})`;
+      ctx.fillRect(x * px, z * px, px + 0.5, px + 0.5);
+      if (this.blocked[i]) { ctx.fillStyle = 'rgba(55,44,32,0.85)'; ctx.fillRect(x * px + 0.5, z * px + 0.5, px - 1, px - 1); }
+    }
+    // 叠加上层 A 小高架桥半透明桥面与护栏线（清晰呈现「警家在 A 小下面」的双层关系）
+    ctx.fillStyle = 'rgba(218, 206, 182, 0.72)';
+    ctx.fillRect(38 * px, 19 * px, 5 * px, 6 * px);
+    ctx.strokeStyle = 'rgba(255, 232, 175, 0.92)';
+    ctx.lineWidth = Math.max(1.2, px / 4.5);
+    ctx.beginPath();
+    ctx.moveTo(38 * px, 19 * px); ctx.lineTo(38 * px, 25 * px);
+    ctx.moveTo(43 * px, 19 * px); ctx.lineTo(43 * px, 25 * px);
+    ctx.stroke();
+
+    // 悬崖/高台分界线（A 平台悬崖、A 大坑边、A 小栈道边）
+    ctx.strokeStyle = 'rgba(40,32,22,0.65)'; ctx.lineWidth = Math.max(1, px / 6);
+    ctx.beginPath();
+    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+      const i = this.idx(x, z);
+      if (this.type[i] !== FLOOR) continue;
+      if (this.isFloor(x + 1, z) && Math.abs(this.floorH[i] - this.floorH[this.idx(x + 1, z)]) > 22) {
+        ctx.moveTo((x + 1) * px, z * px); ctx.lineTo((x + 1) * px, (z + 1) * px);
+      }
+      if (this.isFloor(x, z + 1) && Math.abs(this.floorH[i] - this.floorH[this.idx(x, z + 1)]) > 22) {
+        ctx.moveTo(x * px, (z + 1) * px); ctx.lineTo((x + 1) * px, (z + 1) * px);
+      }
+    }
+    ctx.stroke();
+
+    // 外墙白线轮廓
+    ctx.strokeStyle = 'rgba(255,255,255,0.68)'; ctx.lineWidth = Math.max(1.1, px / 4.8);
+    ctx.beginPath();
+    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+      if (this.type[this.idx(x, z)] !== FLOOR) continue;
+      if (this.isSolid(x + 1, z)) { ctx.moveTo((x + 1) * px, z * px); ctx.lineTo((x + 1) * px, (z + 1) * px); }
+      if (this.isSolid(x - 1, z)) { ctx.moveTo(x * px, z * px); ctx.lineTo(x * px, (z + 1) * px); }
+      if (this.isSolid(x, z + 1)) { ctx.moveTo(x * px, (z + 1) * px); ctx.lineTo((x + 1) * px, (z + 1) * px); }
+      if (this.isSolid(x, z - 1)) { ctx.moveTo(x * px, z * px); ctx.lineTo((x + 1) * px, z * px); }
+    }
+    ctx.stroke();
+
+    // 包点红框与大字标 + 地标小字（大地图模式下显示关键地名）
+    ctx.strokeStyle = 'rgba(235,75,65,0.65)'; ctx.lineWidth = Math.max(1, px / 5);
+    ctx.strokeRect(50 * px, 5 * px, 13 * px, 12 * px);
+    ctx.strokeRect(5 * px, 5 * px, 13 * px, 15 * px);
+    ctx.font = `800 ${Math.round(px * 4.2)}px "Helvetica Neue", Arial`;
+    ctx.fillStyle = 'rgba(235,68,56,0.95)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('A', 57 * px, 11 * px);
+    ctx.fillText('B', 11.5 * px, 13.5 * px);
+    if (px >= 10) {
+      ctx.font = `700 ${Math.round(px * 1.15)}px "PingFang SC", "Helvetica Neue", Arial`;
+      ctx.fillStyle = 'rgba(255,248,225,0.88)';
+      const lbls = [
+        ['A大坑', 66, 49.5], ['A大道', 65.5, 31], ['A门', 57, 45.5], ['蓝箱', 56.5, 36.2],
+        ['A斜坡', 66.2, 13.5], ['A小道', 43.5, 15.2], ['警家(桥下)', 47.5, 22], ['中路', 34, 41],
+        ['中门', 33, 25.2], ['B门', 21.5, 18], ['狗洞', 21.5, 11.2], ['B通道', 9.2, 34],
+        ['下通道', 25.5, 32.6], ['匪家', 37, 65],
+      ];
+      for (const [t, lx, lz] of lbls) {
+        ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillText(t, lx * px + 1, lz * px + 1);
+        ctx.fillStyle = 'rgba(255,244,214,0.92)'; ctx.fillText(t, lx * px, lz * px);
+      }
+    }
+    return c;
+  }
+}
+
+class MinHeap {
+  constructor(key) { this.a = []; this.k = key; }
+  get size() { return this.a.length; }
+  push(v) { const a = this.a, k = this.k; a.push(v); let i = a.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (k[a[p]] <= k[a[i]]) break; [a[p], a[i]] = [a[i], a[p]]; i = p; } }
+  pop() {
+    const a = this.a, k = this.k, top = a[0], last = a.pop();
+    if (a.length) { a[0] = last; let i = 0; for (; ;) { const l = i * 2 + 1, r = l + 1; let m = i; if (l < a.length && k[a[l]] < k[a[m]]) m = l; if (r < a.length && k[a[r]] < k[a[m]]) m = r; if (m === i) break; [a[m], a[i]] = [a[i], a[m]]; i = m; } }
+    return top;
+  }
+}
+
+function greedy(w, h, pred) {
+  const used = new Uint8Array(w * h); const out = [];
+  for (let z = 0; z < h; z++) for (let x = 0; x < w; x++) {
+    if (used[z * w + x] || !pred(x, z)) continue;
+    let x1 = x; while (x1 + 1 < w && !used[z * w + x1 + 1] && pred(x1 + 1, z)) x1++;
+    let z1 = z;
+    outer: while (z1 + 1 < h) {
+      for (let k = x; k <= x1; k++) if (used[(z1 + 1) * w + k] || !pred(k, z1 + 1)) break outer;
+      z1++;
+    }
+    for (let zz = z; zz <= z1; zz++) for (let k = x; k <= x1; k++) used[zz * w + k] = 1;
+    out.push({ x0: x, z0: z, x1, z1 });
+  }
+  return out;
+}
+
+function frondGeometry(len, droop) {
+  const P = [], N = [];
+  const seg = 10;
+  const spine = t => [0, -droop * len * t * t + len * 0.25 * t, len * t];
+  for (let s = 0; s < seg; s++) {
+    const t0 = s / seg, t1 = (s + 1) / seg;
+    const a = spine(t0), b = spine(t1);
+    const w = Math.sin(Math.PI * Math.min(1, t0 * 1.2 + 0.1)) * len * 0.18;
+    for (const side of [-1, 1]) {
+      const tip = [side * w, a[1] - w * 0.6, (a[2] + b[2]) / 2 + w * 0.3];
+      P.push(...a, ...b, ...tip);
+      N.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(new Array(P.length / 3 * 2).fill(0), 2));
+  g.translate(0, 0, 0);
+  return g;
+}
+
+export const boxGeometry = null;

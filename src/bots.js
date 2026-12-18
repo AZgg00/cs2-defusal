@@ -1,0 +1,944 @@
+// ======================================================================
+//  战术机器人 AI v2：
+//  · T 阵营：识别真人队友路线自动抱团跟随 / 破点补枪；全机模式执行 4+1 爆弹、
+//    3+2 A大A小同步夹 A、五人抱团 Rush B、下通道中路夹 B，携包者走二线掩护下包
+//  · CT 阵营：2-1-2 掩体交叉火力、双角度轮巡与小身位晃身架枪、C4 识别/队友阵亡秒报点回防、
+//    残局协同回防 + 封烟掩护拆包、近战切手枪、预瞄压制与急停射击
+// ======================================================================
+import * as THREE from 'three';
+import { WEAPONS } from './config.js';
+import { switchSlot } from './weapons.js';
+import { headPos } from './characters.js';
+
+const DEG = Math.PI / 180;
+const _a = new THREE.Vector3(), _b = new THREE.Vector3();
+const _pEye = new THREE.Vector3(), _pFwd = new THREE.Vector3(), _pHead = new THREE.Vector3(), _pChest = new THREE.Vector3(), _pDir = new THREE.Vector3();
+
+// 新版沙城（Dust2 / 沙漠灰立体结构）关键战术点位
+const SPOTS = {
+  holdA: [
+    { c: [58, 12], look: [65, 28], alt: [44, 15] },   // A 平台箱后架 A 大道 + 轮巡 A 小
+    { c: [52, 8], look: [43, 15], alt: [66, 13] },    // A 包后点架 A 小走廊 + A 包斜坡
+    { c: [67, 6], look: [65, 34], alt: [48, 15] },    // 鹅位沙袋后远架 A 大与大坑
+    { c: [62, 21], look: [58, 37], alt: [66, 44] },   // A 大十字路口/车位前顶架 A 门蓝箱
+    { c: [51, 17], look: [43, 15], alt: [56, 21] },   // A 平台南侧架 A 小与下方警家
+  ],
+  holdB: [
+    { c: [7, 7], look: [9, 26], alt: [20, 18] },      // B 后平台沙袋架 B 通道口
+    { c: [16, 14], look: [9, 26], alt: [21, 18] },    // B 包点右侧交叉火力架 B 通道
+    { c: [6, 16], look: [9, 26], alt: [20, 11] },     // B 左死角反架 B 通道 + 狗洞
+    { c: [18, 9], look: [9, 25], alt: [21, 18] },     // B 狗洞内侧架 B 通与 B 门
+  ],
+  holdMid: [
+    { c: [30, 20], look: [34, 42], alt: [40, 29] },   // CT 中路中门后架中路与 A 小栈道
+    { c: [34, 22], look: [34, 46], alt: [29, 32] },   // 中门缝直架中路与下通道口
+  ],
+  // T 抱团进攻路线（含集结点、推进路点 [x,z,upperBridge]、预瞄角、封烟点、爆闪点）
+  routes: {
+    A_long: {
+      site: 'A',
+      rally: [56, 47],
+      next: [[58, 39], [64, 34], [65, 22], [66, 12], [58, 10]],
+      looks: [[58, 36], [65, 20], [55, 21], [56, 10], [45, 15]],
+      smoke: [57, 21], // 封警家斜坡过点烟
+      flash: [64, 25], // A 大高闪清车位/平台
+    },
+    A_short: {
+      site: 'A',
+      rally: [39, 37],
+      next: [[40, 28], [40, 21, true], [44, 15], [53, 12]],
+      looks: [[33, 25], [45, 15], [56, 10], [65, 8]],
+      smoke: [60, 14], // 封 A 平台边烟
+      flash: [53, 11], // A 小爆闪清包点
+    },
+    B_rush: {
+      site: 'B',
+      rally: [15, 41],
+      next: [[9, 34], [9, 24], [11, 14]],
+      looks: [[9, 25], [8, 8], [20, 17]],
+      smoke: [20, 18], // 封 B 门回防烟
+      flash: [11, 16], // B 通出洞闪
+    },
+    Mid_to_B: {
+      site: 'B',
+      rally: [26, 32],
+      next: [[33, 30], [32, 22], [22, 18], [14, 14]],
+      looks: [[33, 23], [24, 18], [12, 12], [8, 8]],
+      smoke: [39, 21], // 封警家桥洞中门过点烟
+      flash: [20, 18], // B 门闪光突破
+    },
+  },
+  // C4 安全下包点（靠近掩体后侧，绝不在空旷处裸下包）
+  plantA: [[53, 11], [57, 11], [52, 8], [60, 12]],
+  plantB: [[11, 13], [8, 10], [12, 9], [15, 15]],
+  // 下包后交叉火力守包位
+  postA: [
+    { c: [66, 47], look: [64, 14], alt: [59, 37] },   // A 大坑远架包点（经典大坑守包）
+    { c: [44, 14], look: [54, 11], alt: [40, 22] },   // A 小走廊架包点兼断 A 小
+    { c: [66, 6], look: [54, 17], alt: [47, 15] },    // 鹅位架警家与 A 小
+    { c: [52, 17], look: [56, 21], alt: [44, 15] },   // A 平台悬崖俯架下方警家回防
+  ],
+  postB: [
+    { c: [6, 6], look: [20, 18], alt: [20, 11] },     // B 后平台架 B 门与狗洞
+    { c: [9, 25], look: [20, 18], alt: [13, 12] },    // B 通道口藏身断拆包
+    { c: [17, 20], look: [20, 18], alt: [20, 11] },   // B 门内侧卡近点
+    { c: [6, 19], look: [20, 11], alt: [12, 11] },    // 废车旁双架狗洞与包点
+  ],
+};
+
+const SKILL = {
+  easy:   { reaction: [0.40, 0.65], smooth: 7,  maxTurn: 340, err: 4.8, head: 0.18, spray: 0.42, fov: 74, strafe: 0.25 },
+  normal: { reaction: [0.23, 0.40], smooth: 11, maxTurn: 520, err: 2.5, head: 0.42, spray: 0.68, fov: 84, strafe: 0.55 },
+  hard:   { reaction: [0.15, 0.26], smooth: 15, maxTurn: 740, err: 1.4, head: 0.60, spray: 0.84, fov: 90, strafe: 0.80 },
+  expert: { reaction: [0.10, 0.18], smooth: 20, maxTurn: 980, err: 0.75, head: 0.75, spray: 0.94, fov: 95, strafe: 0.95 },
+};
+
+export class TeamAI {
+  constructor(game, team) {
+    this.game = game;
+    this.team = team;
+    this.plan = null;
+    this.intel = []; // { pos, t, site, c4 }
+  }
+
+  newRound() {
+    const g = this.game;
+    this.intel = [];
+    const bots = g.players.filter(p => p.team === this.team && p.isBot);
+    if (this.team === 'T') {
+      // 4 套成熟 CS2 团队战术：A大爆弹(4+1)、A大A小同步夹A(3+2)、五人抱团Rush B、下通道中路夹B(3+2)
+      const tactics = [
+        { site: 'A', rush: false, lanes: ['A_long', 'A_long', 'A_long', 'A_long', 'A_short'] },
+        { site: 'A', rush: false, lanes: ['A_long', 'A_long', 'A_long', 'A_short', 'A_short'] },
+        { site: 'B', rush: true,  lanes: ['B_rush', 'B_rush', 'B_rush', 'B_rush', 'B_rush'] },
+        { site: 'B', rush: false, lanes: ['B_rush', 'B_rush', 'Mid_to_B', 'Mid_to_B', 'Mid_to_B'] },
+      ];
+      const tac = tactics[Math.floor(Math.random() * tactics.length)];
+      // 快速集结抱团推进（Rush 局开局直冲，常规局集结 4~7 秒即同步投弹突破，绝不在家呆站）
+      const exec = tac.rush ? g.roundTime - 1.5 : g.roundTime - (6 + Math.random() * 5);
+      this.plan = {
+        site: tac.site,
+        exec,
+        executing: tac.rush,
+        rush: tac.rush,
+        leader: null,
+        syncAt: 0,
+        callout: null,
+      };
+      shuffle([...bots]).forEach((p, i) => {
+        if (!p.brain) return;
+        p.brain.route = tac.lanes[i % tac.lanes.length];
+        p.brain.packOffset = ((i % 3) - 1) * 52;
+        p.brain.packRank = i;
+      });
+    } else {
+      // CT 标准 2-1-2 阵型（按实际 CT 人机数自动弹性分配：1v1/少人局优先覆盖双包点与中门）
+      this.plan = { alert: null, defuserId: -1, callout: null };
+      const roleOrder = bots.length <= 2 ? shuffle(['A', 'B']) : bots.length === 3 ? ['A', 'B', 'mid'] : ['A', 'B', 'mid', 'A', 'B'];
+      const usedA = shuffle([...SPOTS.holdA]), usedB = shuffle([...SPOTS.holdB]), usedM = shuffle([...SPOTS.holdMid]);
+      shuffle([...bots]).forEach((p, i) => {
+        if (!p.brain) return;
+        const role = roleOrder[i % roleOrder.length];
+        p.brain.role = role;
+        p.brain.hold = role === 'A' ? (usedA.pop() || SPOTS.holdA[0]) : role === 'B' ? (usedB.pop() || SPOTS.holdB[0]) : (usedM.pop() || SPOTS.holdMid[0]);
+      });
+    }
+  }
+
+  // 每 0.5s 动态感知真人 T 队友动向：真人往哪条路推进，T 人机自动抱团跟进护航与夹击！
+  updateTacticalSync() {
+    const g = this.game;
+    if (g.freeze || this.team !== 'T' || !this.plan) return;
+    if (g.time < (this.plan.syncAt || 0)) return;
+    this.plan.syncAt = g.time + 0.5;
+
+    const humans = g.players.filter(p => p.team === 'T' && !p.isBot && p.alive);
+    if (!humans.length) { this.plan.leader = null; return; }
+    // 优先跟随携带 C4 或推进最靠前的真人玩家
+    humans.sort((a, b) => (b.inv.c4 ? 1000 : 0) - (a.inv.c4 ? 1000 : 0) + (a.pos.z - b.pos.z) * -1);
+    const h = humans[0];
+    const [cx, cz] = g.map.cellOf(h.pos.x, h.pos.z);
+    if (cz >= 56) return; // 真人还在匪家买枪，保持原集结准备
+
+    let hRoute = null;
+    if (cx >= 49) hRoute = 'A_long';
+    else if (cx >= 38 && cz <= 42) hRoute = 'A_short';
+    else if (cx <= 23 || (cx <= 30 && cz >= 36 && cz <= 45)) hRoute = 'B_rush';
+    else if (cx >= 31 && cx <= 37 && cz <= 48) hRoute = h.pos.x > 34.5 * 64 ? 'A_short' : 'Mid_to_B';
+    if (!hRoute) return;
+
+    const newSite = SPOTS.routes[hRoute].site;
+    const bots = g.players.filter(p => p.team === 'T' && p.isBot && p.alive);
+    this.plan.leader = h;
+    if (this.plan.site !== newSite || !this.plan.humanSynced || this.plan.humanRoute !== hRoute) {
+      this.plan.site = newSite;
+      this.plan.humanRoute = hRoute;
+      this.plan.humanSynced = true;
+      const splitRoute = hRoute === 'A_long' ? 'A_short' : hRoute === 'A_short' ? 'A_long' : hRoute === 'B_rush' ? 'Mid_to_B' : 'B_rush';
+      // 距离真人较近的大部分队友直接与真人抱团同路推进，最多留 1 名远端队友走侧翼夹击
+      bots.sort((a, b) => a.pos.distanceTo(h.pos) - b.pos.distanceTo(h.pos));
+      bots.forEach((b, idx) => {
+        if (!b.brain) return;
+        const followMain = idx < Math.max(1, bots.length - 1) || b.pos.distanceTo(h.pos) < 900;
+        const nr = followMain ? hRoute : splitRoute;
+        if (b.brain.route !== nr) { b.brain.route = nr; b.brain.stage = 0; b.brain.siteSpot = null; b.brain.plantSpot = null; }
+        b.brain.escort = followMain;
+      });
+    }
+    // 真人一旦越过前点，全队立即解除等待进入同步突击！
+    if (cz <= 46) this.plan.executing = true;
+  }
+
+  // 共享交火/发现 C4/队友阵亡情报：驱动补枪 (Trade) 与 CT 智能回防
+  report(enemyPos, enemy = null, kind = 'spot') {
+    const g = this.game, m = g.map;
+    if (!this.plan || !enemyPos) return;
+    const area = m.areaName(enemyPos.x, enemyPos.z, enemyPos.y);
+    const site = m.siteOfArea(area) || (area === '中路' || area === '中门' || area === 'CT 中路' ? 'mid' : null);
+    const hasC4 = !!(enemy && enemy.inv?.c4);
+    this.plan.callout = { pos: enemyPos.clone(), t: g.time, site, hasC4, kind };
+
+    if (this.team === 'CT') {
+      this.intel = this.intel.filter(e => g.time - e.t < 10);
+      this.intel.push({ pos: enemyPos.clone(), t: g.time, site, c4: hasC4, id: enemy?.id || 0 });
+      if (site === 'A' || site === 'B') {
+        const sameSiteCount = new Set(this.intel.filter(e => e.site === site).map(e => e.id || e.t)).size;
+        const urgent = hasC4 || kind === 'death' || sameSiteCount >= 2;
+        if (!this.plan.alert || this.plan.alert.site !== site || urgent) {
+          this.plan.alert = { site, t: g.time, urgent, pos: enemyPos.clone() };
+        } else {
+          this.plan.alert.t = g.time;
+          if (urgent) this.plan.alert.urgent = true;
+        }
+      }
+    }
+  }
+
+  onTeammateKilled(victim, attacker) {
+    const pos = attacker ? attacker.pos : victim.pos;
+    this.report(pos, attacker, 'death');
+  }
+}
+
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+export class BotBrain {
+  constructor(game, p, difficulty = 'normal') {
+    this.game = game; this.p = p;
+    this.setDifficulty(difficulty);
+    this.reset();
+  }
+  setDifficulty(d) { this.skill = SKILL[d] || SKILL.normal; }
+
+  reset() {
+    this.goal = null; this.goalKey = ''; this.goalUpper = false; this.path = null; this.pathIdx = 0; this.repathAt = 0;
+    this.target = null; this.targetSince = 0; this.reactAt = 0; this.aimHead = false;
+    this.errYaw = 0; this.errPitch = 0;
+    this.lastSeen = null; this.suppressUntil = 0; this.lookAt = null; this.lookUntil = 0;
+    this.stuckT = 0; this.jiggle = 0; this.jiggleT = 0;
+    this.burst = 0; this.pauseUntil = 0;
+    this.thinkT = ((this.p?.id || 0) * 0.017) % 0.09;
+    this.hold = this.hold || null; this.route = this.route || null; this.stage = 0;
+    this.plantSpot = null; this.postSpot = null; this.siteSpot = null;
+    this.escort = false; this.packOffset = 0; this.packRank = 0;
+    this.scanAlt = false; this.scanT = 1.5 + Math.random() * 2;
+    this.hurtUntil = 0;
+    this.cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
+    this.desiredYaw = this.p.yaw; this.desiredPitch = 0;
+    this.nadeDone = false; this.defuseSmokeDone = false;
+  }
+
+  onDamaged(attacker) {
+    const g = this.game;
+    this.hurtUntil = g.time + 1.8;
+    if (!attacker || attacker.team === this.p.team) return;
+    g.teamAI[this.p.team]?.report(attacker.pos, attacker, 'hit');
+    if (!this.target) {
+      this.lookAt = attacker.pos.clone().setY(attacker.pos.y + 58);
+      this.lookUntil = g.time + 2.4;
+    }
+  }
+
+  onNoise(pos, src) {
+    const g = this.game;
+    if (!src || src.team === this.p.team) return;
+    const d = this.p.pos.distanceTo(pos);
+    if (d < 1350) g.teamAI[this.p.team]?.report(pos, src, 'noise');
+    if (this.target) return;
+    if (g.time < this.lookUntil && this.lookAt && this.p.pos.distanceTo(this.lookAt) < d) return;
+    this.lookAt = pos.clone().setY(pos.y + 54);
+    this.lookUntil = g.time + (d < 700 ? 2.6 : 1.6);
+  }
+
+  update(dt) {
+    const g = this.game, p = this.p, cmd = this.cmd;
+    cmd.attack = false; cmd.attack2 = false; cmd.reload = false; cmd.use = false; cmd.jump = false; cmd.duck = false; cmd.walk = false;
+    if (!p.alive) return cmd;
+
+    this.thinkT -= dt;
+    if (this.thinkT <= 0) {
+      this.thinkT = 0.085;
+      if (p.team === 'T') g.teamAI.T.updateTacticalSync();
+      this.perceive();
+      this.strategize();
+    }
+
+    const blind = g.time < p.flashUntil - p.flashDur * 0.25;
+    let moveDir = null;
+    let wantStop = false;
+
+    // ---------- 战斗 ----------
+    const t = this.target;
+    if (t && t.alive && !blind) {
+      const eye = p.eyePos(_a);
+      const aimP = this.aimHead ? headPos(t, _b) : _b.set(t.pos.x, t.pos.y + t.height * 0.68, t.pos.z);
+      const dx = aimP.x - eye.x, dy = aimP.y - eye.y, dz = aimP.z - eye.z;
+      const dist = Math.hypot(dx, dy, dz);
+
+      // 实战武器切换：主武器打空弹匣且敌人在中近距离（<750）或大狙贴脸空枪时，秒切副武器手枪补枪！
+      const wCur = p.activeWeapon(), itCur = p.activeItem();
+      if (p.inv.secondary && p.inv.secondary.mag > 0 && wCur) {
+        if ((wCur.slot === 'primary' && itCur && itCur.mag <= 0 && dist < 800) ||
+            (wCur.id === 'awp' && dist < 240 && g.time < p.nextFire - 0.35)) {
+          switchSlot(g, p, 'secondary');
+        }
+      }
+
+      let yaw = Math.atan2(-dx, -dz), pitch = Math.atan2(dy, Math.hypot(dx, dz));
+      yaw += p.punch.y * DEG * this.skill.spray;
+      pitch -= p.punch.p * DEG * this.skill.spray;
+      this.errYaw *= Math.exp(-dt * 4.0); this.errPitch *= Math.exp(-dt * 4.0);
+      this.desiredYaw = yaw + this.errYaw * DEG;
+      this.desiredPitch = pitch + this.errPitch * DEG;
+
+      const w = p.activeWeapon();
+      // 狙击开镜（大狙必须落地才能开镜）
+      if (w && w.scoped && p.zoom === 0 && !p.rezoom && g.time >= p.drawUntil && (w.id !== 'awp' || p.onGround)) {
+        cmd.attack2 = true;
+      }
+      const aimErr = angDiff(p.yaw, yaw) ** 2 + (p.pitch - pitch) ** 2;
+      const tol = Math.atan2(this.aimHead ? 7.5 : 12, dist) * 1.45 + (dist < 320 ? 0.045 : 0);
+      const ready = g.time >= this.reactAt && g.time >= this.pauseUntil;
+
+      if (w && w.slot === 'knife') {
+        moveDir = (this._knf || (this._knf = new THREE.Vector3())).set(dx, 0, dz).normalize();
+        if (dist < 68) { if (dist < 48) cmd.attack2 = true; else cmd.attack = true; }
+      } else {
+        wantStop = true;
+        // 急停反跑 (Counter-Strafe)：高速移动刚遇敌时短暂反向制动迅速收拢准星
+        const spd = p.speed2D();
+        if (spd > (w?.speed || 220) * 0.38 && dist > 260) {
+          moveDir = (this._brk || (this._brk = new THREE.Vector3())).set(-p.vel.x / spd, 0, -p.vel.z / spd);
+          wantStop = false;
+        } else if (this.skill.strafe > 0.35 && dist > 220) {
+          // 左右横移急停对枪 + 蹲射控枪
+          this.jiggleT -= dt;
+          if (this.jiggleT <= 0) {
+            this.jiggle = Math.random() < 0.42 ? 0 : (Math.random() < 0.5 ? -1 : 1);
+            this.jiggleT = 0.22 + Math.random() * 0.34;
+          }
+          if (this.jiggle && (!cmd.attack || (w && w.slot === 'secondary') || dist < 420)) {
+            moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * this.jiggle, 0, -Math.sin(p.yaw) * this.jiggle);
+          }
+        }
+        if ((dist > 820 && w && w.auto && this.burst >= 2 && Math.random() < 0.035) || (p.health < 40 && dist > 450)) {
+          this.crouchFight = true;
+        }
+        if (this.crouchFight) cmd.duck = true;
+
+        if (ready && w && Math.sqrt(aimErr) < tol + (w.auto && this.burst > 0 ? 0.065 : 0)) {
+          const steady = spd < w.speed * 0.4 || dist < 380 || (!w.auto && w.slot === 'secondary' && spd < 165);
+          if (steady || dist < 520) {
+            if (w.auto) {
+              const maxBurst = dist > 1650 ? 2 + (Math.random() * 2 | 0) : dist > 920 ? 4 + (Math.random() * 4 | 0) : 30;
+              if (this.burst < maxBurst) cmd.attack = true;
+              if (p.shotsInBurst > this.burstCount) { this.burstCount = p.shotsInBurst; this.burst++; }
+              if (this.burst >= maxBurst) { this.burst = 0; this.pauseUntil = g.time + (dist > 1650 ? 0.30 : 0.18) + Math.random() * 0.12; }
+            } else {
+              if (g.time - p.lastShot > (w.scoped ? 0.04 : 0.15 + Math.random() * 0.10)) cmd.attack = !p.attackHeld;
+            }
+          }
+        }
+      }
+    } else {
+      this.crouchFight = false; this.burst = 0;
+      moveDir = this.followPath(dt);
+
+      // ---------- 智能预瞄（优先压制刚缩回掩体的敌人 > 队友报点补枪位 > 声源 > 路线危险转角）----------
+      let look = null;
+      const callout = g.teamAI[p.team]?.plan?.callout;
+      if (this.lastSeen && g.time < this.suppressUntil) {
+        look = this.lastSeen.pos;
+      } else if (this.lookAt && g.time < this.lookUntil) {
+        look = this.lookAt;
+      } else if (callout && g.time - callout.t < 3.2 && p.pos.distanceTo(callout.pos) < 1200) {
+        look = _b.set(callout.pos.x, callout.pos.y + 56, callout.pos.z);
+      } else if (this.atGoal && this.goalLook) {
+        // CT 架点双角度轮巡 + 轻微晃身（绝不再像木桩一样呆站被偷背身）
+        this.scanT -= dt;
+        if (this.scanT <= 0) {
+          this.scanAlt = !this.scanAlt && !!this.goalAltLook;
+          this.scanT = this.scanAlt ? (0.8 + Math.random() * 0.7) : (2.4 + Math.random() * 2.2);
+        }
+        look = (this.scanAlt && this.goalAltLook) ? this.goalAltLook : this.goalLook;
+        if (p.team === 'CT' && this.skill.strafe > 0.4 && !this.action) {
+          this.jiggleT -= dt;
+          if (this.jiggleT <= 0) { this.jiggle = Math.random() < 0.65 ? 0 : (Math.random() < 0.5 ? -1 : 1); this.jiggleT = 0.35 + Math.random() * 0.6; }
+          if (this.jiggle && p.pos.distanceTo(this.goal) < 42) {
+            moveDir = (this._holdJig || (this._holdJig = new THREE.Vector3())).set(Math.cos(p.yaw) * this.jiggle, 0, -Math.sin(p.yaw) * this.jiggle);
+            this.walkMode = true;
+          }
+        }
+      } else if (this.routeLook && moveDir) {
+        // 推进途中视线预瞄前方爆头线转角，而不是低头看脚下路点
+        const dLook = Math.hypot(this.routeLook.x - p.pos.x, this.routeLook.z - p.pos.z);
+        if (dLook < 1100 && dLook > 80) look = this.routeLook;
+      }
+
+      if (look) {
+        const eye = p.eyePos(_a);
+        this.desiredYaw = Math.atan2(-(look.x - eye.x), -(look.z - eye.z));
+        this.desiredPitch = Math.atan2(look.y - eye.y, Math.hypot(look.x - eye.x, look.z - eye.z));
+      } else if (moveDir) {
+        this.desiredYaw = Math.atan2(-moveDir.x, -moveDir.z);
+        this.desiredPitch *= 0.88;
+      }
+
+      // 安全时机换弹（刚交火压制期内若弹匣还有 >=4 发则架枪不急着换弹防反拉）
+      const it = p.activeItem(), w = p.activeWeapon();
+      if (it && w && w.mag && it.reserve > 0) {
+        const safe = g.time >= this.suppressUntil && g.time >= this.hurtUntil;
+        if (it.mag === 0 || (safe && it.mag < w.mag * 0.55)) cmd.reload = true;
+      }
+    }
+
+    // ---------- 安放 / 拆除 / 战术投掷 ----------
+    if (this.action === 'plant') { moveDir = null; cmd.duck = true; cmd.attack = true; }
+    if (this.action === 'defuse') {
+      moveDir = null; cmd.duck = true; cmd.use = true;
+      const b = g.bomb.pos; const eye = p.eyePos(_a);
+      this.desiredYaw = Math.atan2(-(b.x - eye.x), -(b.z - eye.z));
+      this.desiredPitch = Math.atan2(b.y - eye.y, Math.hypot(b.x - eye.x, b.z - eye.z));
+    }
+    if (this.throwing) {
+      moveDir = null;
+      this.desiredYaw = this.throwing.yaw; this.desiredPitch = this.throwing.pitch;
+      const btn = this.throwing.underhand ? 'attack2' : 'attack';
+      if (p.slot === 'grenade' && g.time >= p.drawUntil) {
+        if (!p.pinPulled) cmd[btn] = true;
+        else if (Math.abs(angDiff(p.yaw, this.throwing.yaw)) < 0.04 && Math.abs(p.pitch - this.throwing.pitch) < 0.04) {
+          cmd.attack = false; cmd.attack2 = false; this.throwing.done = true;
+        } else cmd[btn] = true;
+      }
+      if (this.throwing.done || g.time > this.throwing.until || (this.target && p.pos.distanceTo(this.target.pos) < 350)) {
+        this.throwing = null;
+      }
+    }
+
+    // ---------- 转向（平滑 + 角速度上限）----------
+    const sm = blind ? 2 : this.skill.smooth;
+    const dyaw = angDiff(this.desiredYaw, p.yaw), dp = this.desiredPitch - p.pitch;
+    const k = 1 - Math.exp(-dt * sm);
+    let sy = dyaw * k, sp = dp * k;
+    const maxT = this.skill.maxTurn * DEG * dt;
+    sy = Math.max(-maxT, Math.min(maxT, sy)); sp = Math.max(-maxT, Math.min(maxT, sp));
+    p.yaw += sy; p.pitch = Math.max(-1.48, Math.min(1.48, p.pitch + sp));
+    if (blind) p.yaw += Math.sin(g.time * 3 + p.id) * dt * 1.5;
+
+    // ---------- 输出移动指令（支持侧身预瞄推进！）----------
+    cmd.yaw = p.yaw; cmd.pitch = p.pitch;
+    if ((moveDir && !wantStop) || (moveDir && this.jiggle && wantStop)) {
+      const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw), rx = Math.cos(p.yaw), rz = -Math.sin(p.yaw);
+      const f = moveDir.x * fx + moveDir.z * fz, s = moveDir.x * rx + moveDir.z * rz;
+      const m = Math.max(Math.abs(f), Math.abs(s), 1e-3);
+      cmd.forward = f / m; cmd.side = s / m;
+      if (this.walkMode) cmd.walk = true;
+    } else {
+      cmd.forward = 0; cmd.side = 0;
+    }
+
+    // 防卡死脱困
+    if (moveDir && !wantStop && !this.atGoal) {
+      if (p.speed2D() < 28) {
+        this.stuckT += dt;
+        if (this.stuckT > 0.5) { cmd.jump = true; cmd.duck = this.stuckT > 0.65; }
+        if (this.stuckT > 1.4) { this.path = null; this.repathAt = 0; this.stuckT = 0; this.unstick = g.time + 0.45; }
+      } else this.stuckT = Math.max(0, this.stuckT - dt);
+    }
+    if (this.unstick && g.time < this.unstick) cmd.side = (p.id % 2 === 0) ? 1 : -1;
+    return cmd;
+  }
+
+  lastSeenRecent() { return this.lastSeen && this.game.time - this.lastSeen.t < 4.2; }
+
+  followPath(dt) {
+    const p = this.p, g = this.game;
+    this.atGoal = false;
+    if (!this.goal) return null;
+    if (!this.path || g.time > this.repathAt) {
+      if ((g._pathTick === g.time) && (g._pathCount >= 3)) {
+        // 分帧限流，保持 120FPS 零尖峰
+      } else {
+        if (g._pathTick !== g.time) { g._pathTick = g.time; g._pathCount = 0; }
+        g._pathCount++;
+        const gy = this.goalUpper ? 64 : this.goal.y;
+        this.path = g.map.findPath(p.pos.x, p.pos.z, this.goal.x, this.goal.z, p.pos.y, gy);
+        this.pathIdx = 1;
+        this.repathAt = g.time + 2.2 + Math.random() * 0.9;
+      }
+    }
+    if (!this.path) return null;
+    while (this.pathIdx < this.path.length) {
+      const wp = this.path[this.pathIdx];
+      const d = Math.hypot(wp.x - p.pos.x, wp.z - p.pos.z);
+      const last = this.pathIdx === this.path.length - 1;
+      if (d < (last ? 22 : 50)) this.pathIdx++;
+      else break;
+    }
+    if (this.pathIdx >= this.path.length) { this.atGoal = true; return null; }
+    const wp = this.path[this.pathIdx];
+    let vx = wp.x - p.pos.x, vz = wp.z - p.pos.z;
+    const vl = Math.hypot(vx, vz);
+    if (vl < 1) return null;
+    vx /= vl; vz /= vl;
+
+    // 抱团防挤叠分流：队友并排推进时施加轻微横向错位，避免卡门和串糖葫芦被一梭子穿死
+    let sepX = 0, sepZ = 0;
+    for (const q of g.players) {
+      if (q === p || !q.alive || q.team !== p.team || Math.abs(q.pos.y - p.pos.y) > 45) continue;
+      const dx = p.pos.x - q.pos.x, dz = p.pos.z - q.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 1 && d2 < 68 * 68) {
+        const d = Math.sqrt(d2), w = (68 - d) / 68 * 0.55;
+        sepX += (dx / d) * w; sepZ += (dz / d) * w;
+      }
+    }
+    const fx = vx + sepX, fz = vz + sepZ;
+    const fl = Math.hypot(fx, fz) || 1;
+    return (this._mv || (this._mv = new THREE.Vector3())).set(fx / fl, 0, fz / fl);
+  }
+
+  setGoal(pos, key, look = null, altLook = null, upper = false) {
+    if (key !== this.goalKey) {
+      this.goalKey = key; this.goal = pos; this.goalUpper = upper;
+      this.path = null; this.repathAt = 0;
+    }
+    this.goalLook = look;
+    this.goalAltLook = altLook;
+  }
+
+  // 视觉感知
+  perceive() {
+    const g = this.game, p = this.p;
+    const blind = g.time < p.flashUntil - p.flashDur * 0.25;
+    if (blind) { this.target = null; return; }
+    const eye = p.eyePos(_pEye);
+    const fwd = p.forward(_pFwd);
+    const cosFov = Math.cos(this.skill.fov * DEG);
+    let best = null, bestD = Infinity;
+    const pts = [_pHead, _pChest];
+    for (const e of g.players) {
+      if (!e.alive || e.team === p.team) continue;
+      headPos(e, _pHead);
+      _pChest.set(e.pos.x, e.pos.y + e.height * 0.6, e.pos.z);
+      let vis = false, d = 0;
+      for (let pi = 0; pi < 2; pi++) {
+        const tp = pts[pi];
+        _pDir.subVectors(tp, eye); d = _pDir.length();
+        if (d < 1e-3 || d > 5800) break;
+        _pDir.divideScalar(d);
+        const inFov = _pDir.dot(fwd) > cosFov || d < 240 || e === this.target;
+        if (!inFov) continue;
+        if (g.world.raycast(eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d)) continue;
+        if (g.smokeBlocks(eye, tp)) continue;
+        vis = true; break;
+      }
+      if (vis) {
+        const score = d * (e === this.target ? 0.62 : 1);
+        if (score < bestD) { bestD = score; best = e; }
+      }
+    }
+    if (best) {
+      if (best !== this.target) {
+        this.target = best;
+        const sk = this.skill;
+        const r = sk.reaction[0] + Math.random() * (sk.reaction[1] - sk.reaction[0]);
+        const dir = _pDir.subVectors(best.pos, p.pos).normalize();
+        const off = 1 - Math.max(0, dir.dot(fwd));
+        // 若早已在预瞄该角度，反应时间再缩短 35%
+        this.reactAt = g.time + r * (0.65 + off * 0.85);
+        this.aimHead = Math.random() < sk.head;
+        const e = sk.err * (0.55 + Math.random() * 0.8) * (1 + Math.min(1, best.speed2D() / 250) * 0.55);
+        this.errYaw = (Math.random() - 0.5) * 2 * e; this.errPitch = (Math.random() - 0.5) * e;
+        this.burst = 0; this.burstCount = p.shotsInBurst;
+        g.teamAI[p.team]?.report(best.pos, best, 'spot');
+        if (Math.random() < 0.32) g.radio(p, best.inv?.c4 ? 'Spotted the bomb carrier!' : 'Enemy spotted!');
+      } else if (best.inv?.c4) {
+        g.teamAI[p.team]?.report(best.pos, best, 'spot');
+      }
+      if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), t: 0 };
+      // 预测敌人缩回掩体方向 0.15s，使压制预瞄点刚好卡在掩体边缘
+      this.lastSeen.pos.set(best.pos.x + best.vel.x * 0.14, best.pos.y + 56, best.pos.z + best.vel.z * 0.14);
+      this.lastSeen.t = g.time;
+      this.suppressUntil = g.time + 2.2;
+      (best.spottedBy || (best.spottedBy = {}))[p.team] = g.time + 1.4;
+    } else if (this.target) {
+      this.target = null;
+      // 敌人刚缩回掩体且手上有手雷/燃烧瓶时，概率丢道具清掩体
+      if (!this.nadeDone && this.lastSeen && Math.random() < 0.45) this.tryUtility('flush');
+    }
+  }
+
+  // 战术决策
+  strategize() {
+    const g = this.game, p = this.p, map = g.map;
+    this.action = null; this.walkMode = false; this.routeLook = null;
+    if (!p.alive) return;
+
+    const priOk = p.inv.primary && (p.inv.primary.mag > 0 || p.inv.primary.reserve > 0);
+    const want = priOk ? 'primary' : p.inv.secondary ? 'secondary' : 'knife';
+    if (!this.throwing && p.slot !== want && (p.slot !== 'c4' || this.target || g.time < this.hurtUntil) && !(p.slot === 'grenade' && p.pinPulled)) {
+      switchSlot(g, p, want);
+    }
+    if (g.freeze) { this.goal = null; return; }
+
+    const bomb = g.bomb;
+
+    // ================== T 阵营战术 ==================
+    if (p.team === 'T') {
+      const plan = g.teamAI.T.plan;
+      // 1) C4 掉落：距离最近的两名 T 一起去拾取与掩护
+      if (bomb.state === 'dropped') {
+        const ts = g.players.filter(q => q.alive && q.team === 'T' && q.isBot);
+        ts.sort((a, b) => a.pos.distanceTo(bomb.pos) - b.pos.distanceTo(bomb.pos));
+        if (ts[0] === p || (ts[1] === p && p.pos.distanceTo(bomb.pos) < 800)) {
+          this.setGoal(bomb.pos.clone(), 'pickupC4_' + (bomb.pos.x | 0));
+          return;
+        }
+      }
+
+      // 2) C4 已安放：分散占据包点高威胁交叉守包位（大坑、鹅位、A小、悬崖 / B后点、B通、B门）
+      if (bomb.state === 'planted') {
+        const site = bomb.site;
+        if (!this.postSpot || this.postSpot.site !== site) {
+          const list = site === 'A' ? SPOTS.postA : SPOTS.postB;
+          const s = list[(p.id + this.packRank) % list.length];
+          this.postSpot = {
+            site,
+            pos: jitterCell(map, s.c, 0.8),
+            look: map.cellCenter(...s.look).setY(map.cellCenter(...s.look).y + 56),
+            alt: s.alt ? map.cellCenter(...s.alt).setY(map.cellCenter(...s.alt).y + 56) : null,
+          };
+        }
+        // 听到拆包声时主动拉出打拆包者！
+        if (bomb.defuser && p.pos.distanceTo(bomb.pos) < 1100) {
+          this.setGoal(bomb.pos.clone(), 'peekDefuser', bomb.pos.clone().setY(bomb.pos.y + 45));
+          return;
+        }
+        this.setGoal(this.postSpot.pos, 'post_' + site, this.postSpot.look, this.postSpot.alt);
+        return;
+      }
+
+      if (!plan) return;
+
+      // 3) 身边队友交火（<850 单位）：立即协同拉出补枪 (Trade Peek)，绝不看戏！
+      const fightingAlly = g.players.find(q => q !== p && q.alive && q.team === 'T' &&
+        ((q.brain?.target && q.brain.target.alive) || (!q.isBot && g.time - q.lastShot < 0.9)) &&
+        p.pos.distanceTo(q.pos) < 850);
+      if (fightingAlly && !p.inv.c4) {
+        plan.executing = true;
+        const enemyTarget = fightingAlly.brain?.target;
+        if (enemyTarget && !this.target) {
+          this.lookAt = enemyTarget.pos.clone().setY(enemyTarget.pos.y + 58);
+          this.lookUntil = g.time + 1.5;
+        }
+      }
+
+      // 4) 推进时机控制：全员在集结点会合或时间到达即同步投掷闪烟集体冲锋！
+      const rt = SPOTS.routes[this.route] || SPOTS.routes.A_long;
+      if (!plan.executing) {
+        const sameLaneBots = g.players.filter(q => q.alive && q.team === 'T' && q.isBot && q.brain?.route === this.route);
+        const rallyPt = map.cellCenter(rt.rally[0], rt.rally[1]);
+        const readyCount = sameLaneBots.filter(q => q.pos.distanceTo(rallyPt) < 300).length;
+        if (g.roundClock <= plan.exec || (sameLaneBots.length > 0 && readyCount >= Math.max(1, sameLaneBots.length - 1))) {
+          plan.executing = true;
+        }
+      }
+
+      // 5) 跟随真人 T 玩家抱团推进（破点手走真人侧前方 130 单位探点，其余人机与携包者护卫左右翼）
+      if (plan.leader && plan.leader.alive && this.escort && !map.inSite(plan.leader.pos) && !map.inSite(p.pos)) {
+        const ld = plan.leader;
+        const dToLeader = p.pos.distanceTo(ld.pos);
+        if (dToLeader > 230) {
+          const lf = new THREE.Vector3(-Math.sin(ld.yaw), 0, -Math.cos(ld.yaw));
+          const lr = new THREE.Vector3(Math.cos(ld.yaw), 0, -Math.sin(ld.yaw));
+          const leadDist = (!p.inv.c4 && this.packRank === 0) ? 120 : -115 - this.packRank * 35;
+          const cand = ld.pos.clone().addScaledVector(lf, leadDist).addScaledVector(lr, this.packOffset);
+          const [cx, cz] = map.cellOf(cand.x, cand.z);
+          const dest = map.walkable(cx, cz) ? map.cellCenter(cx, cz, ld.pos.y > 25) : ld.pos.clone();
+          this.setGoal(dest, 'escort_' + (dest.x >> 6) + '_' + (dest.z >> 6), null, null, ld.pos.y > 25 && map.bridge[map.idx(cx, cz)] === 1);
+          return;
+        }
+      }
+
+      // 6) 携带 C4 者：二线跟进，不抢第一枪位；进包点且周围安全时立即找箱后下包
+      const siteKey = rt.site || plan.site;
+      const plantList = siteKey === 'A' ? SPOTS.plantA : SPOTS.plantB;
+      if (p.inv.c4) {
+        if (!this.plantSpot) {
+          const pc = plantList[p.id % plantList.length];
+          this.plantSpot = jitterCell(map, pc, 0.5);
+        }
+        const entryAhead = g.players.some(q => q !== p && q.alive && q.team === 'T' &&
+          (map.inSite(q.pos) === siteKey || q.pos.distanceTo(this.plantSpot) < p.pos.distanceTo(this.plantSpot) - 80));
+        if (map.inSite(p.pos) === siteKey) {
+          this.setGoal(this.plantSpot, 'toPlant_' + siteKey);
+          if (p.pos.distanceTo(this.plantSpot) < 125 && !this.target && g.time >= this.hurtUntil) {
+            if (p.slot !== 'c4') switchSlot(g, p, 'c4');
+            this.action = 'plant';
+          }
+          return;
+        }
+        // 若还没有破点手进点，携包者紧跟同路破点手推进，不单走送包
+        if (!plan.executing || (!entryAhead && g.players.some(q => q !== p && q.alive && q.team === 'T'))) {
+          // 走常规抱团路线节点，但保持略靠后
+        } else {
+          this.setGoal(this.plantSpot, 'rushPlant_' + siteKey);
+          return;
+        }
+      }
+
+      // 7) 抱团集结 → 同步投掷进点烟闪 → 集体突破清点
+      if (!plan.executing) {
+        this.setGoal(jitterCell(map, rt.rally, 1.8), 'rally_' + this.route);
+        if (this.atGoal && !this.nadeDone) this.tryUtility('exec');
+        return;
+      }
+
+      // 同步投掷破点烟/闪（集结点附近第一名带烟/闪的队员负责封烟爆闪）
+      if (!this.nadeDone && this.stage <= 1 && Math.random() < 0.55) {
+        this.tryUtility('exec');
+      }
+
+      // 抱团队伍间距控制：领头人机若甩开同路队友超过 420 单位且未交火，放慢脚步等队友跟上同步拉枪线！
+      const packMates = g.players.filter(q => q !== p && q.alive && q.team === 'T' && q.isBot && q.brain?.route === this.route);
+      if (packMates.length && this.stage < rt.next.length && !this.target) {
+        const nearestMateDist = Math.min(...packMates.map(q => p.pos.distanceTo(q.pos)));
+        const closerToGoal = this.goal && packMates.every(q => p.pos.distanceTo(this.goal) + 180 < q.pos.distanceTo(this.goal));
+        if (closerToGoal && nearestMateDist > 420) this.walkMode = true;
+      }
+
+      const nexts = rt.next || [];
+      if (this.stage < nexts.length) {
+        const wp = nexts[this.stage];
+        const isUpper = !!wp[2];
+        const pt = map.cellCenter(wp[0], wp[1], isUpper);
+        const lk = rt.looks?.[this.stage];
+        if (lk) this.routeLook = map.cellCenter(lk[0], lk[1]).setY(pt.y + 58);
+        this.setGoal(pt, `rt_${this.route}_${this.stage}`, null, null, isUpper);
+        if (Math.hypot(p.pos.x - pt.x, p.pos.z - pt.z) < 155 && Math.abs(p.pos.y - pt.y) < 42) this.stage++;
+      } else {
+        const siteCells = map.sites[siteKey].cells;
+        if (!this.siteSpot) this.siteSpot = map.randomCellIn(siteCells[0], siteCells[1], siteCells[2], siteCells[3]);
+        this.setGoal(this.siteSpot, 'clearSite_' + siteKey);
+      }
+      return;
+    }
+
+    // ================== CT 阵营战术 ==================
+    const plan = g.teamAI.CT.plan;
+
+    // 1) C4 已安放：协同回防 + 指定 1 人拆包（优先有钳子者，带烟先往包上封脚下烟），其余队友架枪掩护！
+    if (bomb.state === 'planted') {
+      const aliveCTs = g.players.filter(q => q.alive && q.team === 'CT');
+      const humanDefusing = aliveCTs.find(q => !q.isBot && q.defuseT > 0);
+      let chosenDefuser = humanDefusing;
+      if (!chosenDefuser) {
+        const botCTs = aliveCTs.filter(q => q.isBot);
+        botCTs.sort((a, b) => (a.pos.distanceTo(bomb.pos) - (a.defuser ? 320 : 0)) - (b.pos.distanceTo(bomb.pos) - (b.defuser ? 320 : 0)));
+        chosenDefuser = botCTs[0] || null;
+      }
+      const isDefuser = chosenDefuser === p;
+      const d = p.pos.distanceTo(bomb.pos);
+      const need = p.defuser ? 5 : 10;
+      const timeLeft = bomb.timer;
+
+      // 绝对来不及且无钳子距离过远：战术保枪
+      if (timeLeft < need - 0.8 && d > 550 && aliveCTs.filter(q => q.alive).length <= 2) {
+        this.setGoal(map.cellCenter(46, 21), 'saveGun');
+        return;
+      }
+
+      if (isDefuser) {
+        // 封烟强拆（Ninja / Smoke Defuse）：靠近炸弹且手上有烟雾弹时，先朝炸弹脚下近抛一颗烟雾弹再拆！
+        if (!this.defuseSmokeDone && d < 260 && timeLeft > need + 2.2 && !this.target && p.inv.grenades.includes('smokegrenade')) {
+          this.defuseSmokeDone = true;
+          const gi = p.inv.grenades.indexOf('smokegrenade');
+          p.inv.grenades.splice(gi, 1); p.inv.grenades.unshift('smokegrenade');
+          if (p.slot === 'grenade') p.slot = 'knife';
+          switchSlot(g, p, 'grenade');
+          const dx = bomb.pos.x - p.pos.x, dz = bomb.pos.z - p.pos.z;
+          this.throwing = { yaw: Math.atan2(-dx, -dz), pitch: -0.25, underhand: true, until: g.time + 1.5 };
+          return;
+        }
+        this.setGoal(bomb.pos.clone(), 'retakeDefuse');
+        const closeThreat = this.target && this.target.alive && (p.pos.distanceTo(this.target.pos) < 650 && timeLeft > need + 1.8);
+        if (d < 58 && !closeThreat) this.action = 'defuse';
+      } else {
+        // 掩护拆包队友：站在包点掩体侧架住 T 守包常见方向，不跟拆包队友叠罗汉
+        const guardList = bomb.site === 'A' ? SPOTS.holdA : SPOTS.holdB;
+        const gs = guardList[p.id % guardList.length];
+        this.setGoal(jitterCell(map, gs.c, 0.9), 'guardDefuse_' + bomb.site,
+          map.cellCenter(...gs.look).setY(map.cellCenter(...gs.look).y + 56),
+          gs.alt ? map.cellCenter(...gs.alt).setY(map.cellCenter(...gs.alt).y + 56) : null);
+      }
+      return;
+    }
+
+    // 2) 掉落的 C4 被 CT 发现：就近死守雷包（守包即必胜！）
+    if (bomb.state === 'dropped') {
+      const dBomb = p.pos.distanceTo(bomb.pos);
+      if (dBomb < 900) {
+        const eye = p.eyePos(_a);
+        const dir = _b.copy(bomb.pos).setY(bomb.pos.y + 15).sub(eye);
+        const len = dir.length() || 1; dir.divideScalar(len);
+        if (!g.world.raycast(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, len)) {
+          this.setGoal(p.pos.clone(), 'campDroppedC4', bomb.pos.clone().setY(bomb.pos.y + 36));
+          return;
+        }
+      }
+    }
+
+    // 3) 情报驱动的聪明回防：
+    //    · 普通单人接触：中路机动 CT 先支援，另一包点至少留 1 名主防防假打
+    //    · 发现 C4 / 多人爆弹 / 守点队友阵亡 (urgent)：全员快速回防补位！
+    if (plan && plan.alert && g.time - plan.alert.t < 22 && this.role !== plan.alert.site) {
+      const sameRoleMates = g.players.filter(q => q !== p && q.alive && q.team === 'CT' && q.isBot && q.brain?.role === this.role);
+      const canRotate = plan.alert.urgent || this.role === 'mid' || sameRoleMates.length >= 1;
+      if (canRotate) {
+        const list = plan.alert.site === 'A' ? SPOTS.holdA : SPOTS.holdB;
+        const s = list[p.id % list.length];
+        const lookP = map.cellCenter(...s.look); lookP.y += 58;
+        const altP = s.alt ? map.cellCenter(...s.alt) : null; if (altP) altP.y += 58;
+        this.setGoal(jitterCell(map, s.c, 0.9), 'rotate_' + plan.alert.site, lookP, altP);
+        // 回防接近交火区最后 650 单位且时间充裕时可静步摸近抓侧身
+        if (plan.alert.pos && p.pos.distanceTo(plan.alert.pos) < 620 && g.roundClock > 35 && !plan.alert.urgent) {
+          this.walkMode = true;
+        }
+        return;
+      }
+    }
+
+    // 4) 标准掩体架点 + 反清道具
+    if (this.hold) {
+      if (!this.holdPos) {
+        this.holdPos = jitterCell(map, this.hold.c, 0.75);
+        this.holdLook = map.cellCenter(...this.hold.look); this.holdLook.y += 58;
+        this.holdAlt = this.hold.alt ? map.cellCenter(...this.hold.alt) : null;
+        if (this.holdAlt) this.holdAlt.y += 58;
+      }
+      this.setGoal(this.holdPos, 'hold_' + this.role, this.holdLook, this.holdAlt);
+      if (this.atGoal && !this.nadeDone && (this.lastSeenRecent() || (this.lookAt && g.time < this.lookUntil))) {
+        this.tryUtility('hold');
+      }
+    }
+  }
+
+  // 战术道具投掷（进点封烟/爆闪、清掩体手雷/火、CT 拖延燃烧弹/闪光）
+  tryUtility(kind) {
+    const g = this.game, p = this.p, map = g.map;
+    if (this.throwing || !p.inv.grenades.length) return;
+    let target = null, prefer = null;
+
+    if (kind === 'exec') {
+      const rt = SPOTS.routes[this.route];
+      if (!rt) return;
+      if (p.inv.grenades.includes('smokegrenade') && rt.smoke) {
+        target = map.cellCenter(rt.smoke[0], rt.smoke[1]);
+        prefer = ['smokegrenade'];
+      } else if (rt.flash) {
+        target = map.cellCenter(rt.flash[0], rt.flash[1]);
+        prefer = ['flashbang', 'molotov', 'hegrenade'];
+      }
+    } else if (kind === 'flush' && this.lastSeen) {
+      target = this.lastSeen.pos.clone();
+      prefer = ['hegrenade', 'molotov', 'incgrenade', 'flashbang'];
+    } else if (kind === 'hold') {
+      target = (this.lastSeen && g.time - this.lastSeen.t < 4) ? this.lastSeen.pos.clone() : this.lookAt?.clone();
+      prefer = ['incgrenade', 'molotov', 'smokegrenade', 'hegrenade', 'flashbang'];
+    }
+    if (!target || !prefer) return;
+    const d = p.pos.distanceTo(target);
+    if (d < 220 || d > 1850) return;
+
+    const id = prefer.find(x => p.inv.grenades.includes(x));
+    if (!id) return;
+    const sol = solveThrow(p.eyePos(new THREE.Vector3()), target);
+    if (!sol) return;
+    const gi = p.inv.grenades.indexOf(id);
+    p.inv.grenades.splice(gi, 1); p.inv.grenades.unshift(id);
+    if (p.slot === 'grenade') p.slot = 'knife';
+    switchSlot(g, p, 'grenade');
+    this.throwing = { yaw: sol.yaw, pitch: sol.pitch, underhand: false, until: g.time + 2.6 };
+    this.nadeDone = true;
+  }
+}
+
+function jitterCell(map, c, r = 1) {
+  const pos = map.cellCenter(c[0], c[1]);
+  pos.x += (Math.random() - 0.5) * 38 * r; pos.z += (Math.random() - 0.5) * 38 * r;
+  const [cx, cz] = map.cellOf(pos.x, pos.z);
+  if (!map.walkable(cx, cz)) return map.cellCenter(c[0], c[1]);
+  return pos;
+}
+
+function angDiff(a, b) {
+  const d = (a - b) % (Math.PI * 2);
+  if (!Number.isFinite(d)) return 0;
+  return d > Math.PI ? d - Math.PI * 2 : d < -Math.PI ? d + Math.PI * 2 : d;
+}
+
+function solveThrow(from, to) {
+  const dx = to.x - from.x, dz = to.z - from.z, dy = to.y - from.y;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 20) return null;
+  const v = 675, g = 320;
+  const v2 = v * v;
+  const disc = v2 * v2 - g * (g * dist * dist + 2 * dy * v2);
+  if (disc < 0) return null;
+  const ang = Math.atan((v2 - Math.sqrt(disc)) / (g * dist));
+  const pitchDeg = (ang / DEG - 10) * 90 / 80;
+  if (!Number.isFinite(pitchDeg) || pitchDeg > 82 || pitchDeg < -82) return null;
+  return { yaw: Math.atan2(-dx, -dz), pitch: pitchDeg * DEG };
+}
+
+// ---------------- 机器人经济购买策略 ----------------
+export function botBuy(game, p) {
+  const T = p.team === 'T';
+  const pistolRound = game.round === 1 || game.round === game.halfRounds + 1;
+  const buy = id => game.buy(p, id, true);
+  if (pistolRound && p.money <= 1000) {
+    if (Math.random() < 0.55) buy('vest');
+    else { if (Math.random() < 0.55) buy(T ? 'tec9' : 'p250'); buy('flashbang'); buy('smokegrenade'); }
+    if (!T && Math.random() < 0.45) buy('defuser');
+    return;
+  }
+  const team = game.players.filter(q => q.team === p.team);
+  const teamMoney = team.reduce((s, q) => s + q.money, 0) / Math.max(1, team.length);
+  const hasAwp = team.some(q => q.inv.primary?.id === 'awp');
+  if (!p.inv.primary || (['mac10', 'mp9', 'galil', 'famas'].includes(p.inv.primary.id) && p.money >= 4200)) {
+    if (p.money >= 5750 && !hasAwp && Math.random() < 0.28) buy('awp');
+    else if (p.money >= 3700) buy(T ? 'ak47' : (Math.random() < 0.5 ? 'm4a4' : 'm4a1s'));
+    else if (p.money >= 2600 && (teamMoney < 3100 || game.lossStreak[p.team] >= 2)) buy(T ? 'galil' : 'famas');
+    else if (p.money >= 2050 && (teamMoney < 2600 || game.lossStreak[p.team] >= 2)) buy(T ? 'mac10' : 'mp9');
+    else if (p.money >= 1450 && Math.random() < 0.45) buy(Math.random() < 0.55 ? 'deagle' : (T ? 'tec9' : 'fiveseven'));
+  }
+  if (p.inv.primary) {
+    if (p.armor < 70 || !p.helmet) buy(p.money >= 1000 ? 'vesthelm' : 'vest');
+    if (!T) buy('defuser');
+    const nades = shuffle(['smokegrenade', 'flashbang', 'hegrenade', T ? 'molotov' : 'incgrenade', 'flashbang']);
+    for (const n of nades) if (p.money >= 300) buy(n);
+  } else if (p.money >= 650 && Math.random() < 0.5) buy('vest');
+}
+
+export const _w = WEAPONS;
