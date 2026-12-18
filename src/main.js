@@ -1727,6 +1727,8 @@ function settingsMenu(back) {
       </div>
     </div>
     <h2 style="font-size:18px;margin-top:16px">📱 iPad 触屏与陀螺仪</h2>
+    <div class="row"><label>下蹲按键模式</label><div class="seg" id="s-crouch">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-cm="${k}" class="${(s.crouchMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="row"><label>静步按键模式</label><div class="seg" id="s-walk">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-wm="${k}" class="${(s.walkMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><label>辅助瞄准 (准星吸附)</label><div class="seg" id="s-aimassist">${[[true, '开启（推荐）'], [false, '关闭']].map(([k, l]) => `<button data-aa="${k}" class="${(s.aimAssist ?? true) === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><label>触屏操控界面</label><div class="seg" id="s-touch">${[['auto', '自动识别 iPad'], ['on', '强制开启'], ['off', '关闭']].map(([k, l]) => `<button data-tm="${k}" class="${(s.touchMode || 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><label>陀螺仪模式</label>
@@ -1827,6 +1829,18 @@ function settingsMenu(back) {
   m.querySelectorAll('#s-fpscap button').forEach(b => b.onclick = () => { s.targetFps = +b.dataset.fps; m.querySelectorAll('#s-fpscap button').forEach(x => x.classList.toggle('on', x === b)); saveSettings(); restartLoop(); });
   m.querySelectorAll('#s-q button').forEach(b => b.onclick = () => { s.quality = b.dataset.q; m.querySelectorAll('#s-q button').forEach(x => x.classList.toggle('on', x === b)); setupQuality(); });
   m.querySelectorAll('#s-char button').forEach(b => b.onclick = () => { s.characterStyle = b.dataset.cs; m.querySelectorAll('#s-char button').forEach(x => x.classList.toggle('on', x === b)); game.setCharacterStyle(s.characterStyle); saveSettings(); });
+  m.querySelectorAll('#s-crouch button').forEach(b => b.onclick = () => {
+    s.crouchMode = b.dataset.cm;
+    m.querySelectorAll('#s-crouch button').forEach(x => x.classList.toggle('on', x === b));
+    saveSettings();
+    if (touchCtl) { touchCtl.duckLatch = false; touchCtl.el?.duck?.classList.remove('latched', 'held'); }
+  });
+  m.querySelectorAll('#s-walk button').forEach(b => b.onclick = () => {
+    s.walkMode = b.dataset.wm;
+    m.querySelectorAll('#s-walk button').forEach(x => x.classList.toggle('on', x === b));
+    saveSettings();
+    if (touchCtl) { touchCtl.walkLatch = false; touchCtl.el?.walk?.classList.remove('latched', 'held'); }
+  });
   m.querySelectorAll('#s-aimassist button').forEach(b => b.onclick = () => {
     s.aimAssist = b.dataset.aa === 'true';
     m.querySelectorAll('#s-aimassist button').forEach(x => x.classList.toggle('on', x === b));

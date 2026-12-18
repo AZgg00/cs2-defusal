@@ -461,8 +461,19 @@ export class BotBrain {
     if (moveDir && !wantStop && !this.atGoal) {
       if (p.speed2D() < 28) {
         this.stuckT += dt;
-        if (this.stuckT > 0.5) { cmd.jump = true; cmd.duck = this.stuckT > 0.65; }
-        if (this.stuckT > 1.4) { this.path = null; this.repathAt = 0; this.stuckT = 0; this.unstick = g.time + 0.45; }
+        if (this.stuckT > 0.3) { cmd.side = (Math.sin(g.time * 8 + p.id) > 0 ? 1 : -1); }
+        if (this.stuckT > 0.8) { cmd.jump = true; cmd.duck = this.stuckT > 1.0; }
+        
+        // 智能双架 (Hard/Expert): 队友卡在一起时，ID大的主动蹲下做垫脚石，ID小的起跳转移
+        if ((this.diff === 'hard' || this.diff === 'expert') && this.stuckT > 0.6) {
+          const ally = g.players.find(x => x.alive && x.team === p.team && x !== p && p.pos.distanceToSquared(x.pos) < 2500);
+          if (ally) {
+            if (p.id > ally.id) { cmd.duck = true; cmd.jump = false; cmd.forward = 0; cmd.side = 0; this.stuckT = 0.5; }
+            else { cmd.jump = true; cmd.duck = this.stuckT > 0.8; }
+          }
+        }
+
+        if (this.stuckT > 1.6) { this.path = null; this.repathAt = 0; this.stuckT = 0; this.unstick = g.time + 0.45; }
       } else this.stuckT = Math.max(0, this.stuckT - dt);
     }
     if (this.unstick && g.time < this.unstick) cmd.side = (p.id % 2 === 0) ? 1 : -1;

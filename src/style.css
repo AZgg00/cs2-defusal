@@ -186,7 +186,7 @@ button, a, label { touch-action: manipulation; }
 .spec .sp-x { font-size: 11px; font-weight: 800; padding: 2px 6px; border-radius: 3px; background: rgba(142,224,122,0.22); border: 1px solid rgba(142,224,122,0.65); color: #b7ffaa; margin: 0; }
 .spec span { color: #ccc; font-size: 13px; margin-left: 4px; }
 .spec small { display: block; color: #99a2b0; font-size: 11px; margin-top: 4px; }
-body.touch-mode .spec { bottom: 68px; }
+body.touch-mode .spec { bottom: 135px; }
 
 /* ---------------- 计分板 ---------------- */
 .scoreboard { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(900px, 92vw); background: rgba(12,14,18,0.9); padding: 16px 20px; pointer-events: auto; text-shadow: none; }
@@ -549,7 +549,7 @@ body.touch-editing #hud { opacity: 0.35; pointer-events: none !important; }
 .upd-toast { position: fixed; top: 12px; right: 12px; z-index: 90; background: rgba(18,24,32,0.95); border: 1px solid #8ee07a; color: #e9f7e6; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: flex; align-items: center; gap: 10px; box-shadow: 0 8px 26px rgba(0,0,0,0.6); }
 .upd-toast button { background: #8ee07a; color: #0c160a; border: none; padding: 5px 11px; font: 700 12px inherit; border-radius: 4px; cursor: pointer; }
 .mp-specbox { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; padding: 8px 10px; background: rgba(0,0,0,0.32); border: 1px solid rgba(255,255,255,0.1); border-top: 3px solid #9b88ff; border-radius: 4px; font-size: 13px; color: #dce2ef; flex-wrap: wrap; }
-.t-spec-bar { display: none; position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 22; gap: 8px; align-items: center; padding: 6px 10px; background: rgba(12,16,24,0.88); border: 1px solid rgba(255,255,255,0.2); border-radius: 22px; pointer-events: auto; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.t-spec-bar { display: none; position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 22; gap: 16px; align-items: center; padding: 6px 14px; background: rgba(12,16,24,0.88); border: 1px solid rgba(255,255,255,0.2); border-radius: 22px; pointer-events: auto; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .touch-ui.spectating .t-spec-bar { display: flex; }
 .t-spec-bar button { font: 700 12px/1 inherit; padding: 8px 12px; border-radius: 16px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.1); color: #fff; cursor: pointer; white-space: nowrap; }
 .t-spec-bar button:active, .t-spec-bar button.held { background: rgba(240,184,74,0.4); border-color: #ffd24a; }

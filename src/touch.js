@@ -628,8 +628,23 @@ export class TouchGyroController {
     bindHold(E.scope, on => { this.altHeld = on; });
     bindTap(E.jump, () => { this.jumpPulse = 0.12; });
     bindTap(E.reload, () => { this.reloadPulse = 0.12; });
-    bindTap(E.duck, () => { this.duckLatch = !this.duckLatch; E.duck.classList.toggle('latched', this.duckLatch); });
-    bindTap(E.walk, () => { this.walkLatch = !this.walkLatch; E.walk.classList.toggle('latched', this.walkLatch); });
+    const bindToggleOrHold = (btn, stateKey, modeKey) => {
+      if (!btn) return;
+      const setSt = (on) => { this[stateKey] = on; btn.classList.toggle('latched', on); };
+      btn.addEventListener('touchstart', e => {
+        if (this.editing) return; stop(e); this.onAction('audioInit');
+        if (this.settings[modeKey] === 'hold') setSt(true);
+        else setSt(!this[stateKey]);
+      }, { passive: false });
+      const up = e => {
+        if (this.editing) return; stop(e);
+        if (this.settings[modeKey] === 'hold') setSt(false);
+      };
+      btn.addEventListener('touchend', up, { passive: false });
+      btn.addEventListener('touchcancel', up, { passive: false });
+    };
+    bindToggleOrHold(E.duck, 'duckLatch', 'crouchMode');
+    bindToggleOrHold(E.walk, 'walkLatch', 'walkMode');
 
     // 智能交互键（拾取 / 按住拆包 / 按住下包）
     bindHold(E.ctx, on => {
