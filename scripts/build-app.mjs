@@ -42,11 +42,16 @@ const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.2.0</string>
+  <string>1.3.0</string>
   <key>CFBundleVersion</key>
-  <string>120</string>
+  <string>130</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.action-games</string>
   <key>NSHighResolutionCapable</key>
@@ -92,8 +97,9 @@ try {
   fs.rmSync(tmpIconRoot, { recursive: true, force: true });
 }
 
-// 5. 嵌入完整离线游戏资源包与内置局域网/iPad HTTPS 陀螺仪联机服务
+// 5. 嵌入完整离线游戏资源包、版本清单与内置局域网/iPad HTTPS 陀螺仪联机服务
 fs.copyFileSync(path.join(distDir, '爆破行动.html'), path.join(resDir, 'index.html'));
+fs.copyFileSync(path.join(distDir, 'pwa/version.json'), path.join(resDir, 'version.json'));
 fs.copyFileSync(path.join(root, 'server.mjs'), path.join(resDir, 'server.mjs'));
 
 // 6. 编译原生 Apple Silicon (arm64) Swift 宿主二进制

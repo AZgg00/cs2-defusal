@@ -23,8 +23,12 @@ import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
 
 const DEG = Math.PI / 180;
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uaStr = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
 const isTabletDevice = detectTouchTablet();
-const isSafariWebKit = typeof navigator !== 'undefined' && /AppleWebKit/i.test(navigator.userAgent || '') && !/Chrome|CriOS|Firefox|FxiOS|Edg|OPR/i.test(navigator.userAgent || '');
+const isIOSChrome = /CriOS/i.test(uaStr);
+const isIOSAltBrowser = /CriOS|FxiOS|EdgiOS|OPiOS/i.test(uaStr);
+const isStandalonePWA = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true);
+const isSafariWebKit = /AppleWebKit/i.test(uaStr) && !/Chrome|CriOS|Firefox|FxiOS|Edg|EdgiOS|OPR|OPiOS/i.test(uaStr);
 const allowSoftwarePacer = !isTabletDevice && !isSafariWebKit;
 
 // ---------------- 设置 ----------------
@@ -32,7 +36,7 @@ const DEFAULTS = {
   sens: 1.25, volume: 0.6, voice: true, rawInput: true, wheelJump: false, difficulty: 'normal',
   radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
   resScale: 1.0, autoDrs: false,
-  touchMode: 'auto', gyroMode: 'always', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false,
+  touchMode: 'auto', gyroMode: 'always', gyroSpace: 'player', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false,
   touchLayout: null, touchLayoutLibrary: [],
   targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
   weaponSkins: { ...DEFAULT_WEAPON_SKINS },
@@ -685,7 +689,7 @@ function mainMenu() {
         <button class="btn" id="b-keys">操作说明</button>${nativeBtns}
       </div>
     </div>
-    <div class="foot">120Hz 原生高刷 · WebRTC 原生 UDP 跨网直连 · iPad 陀螺仪瞄准 · 深度还原「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)</div>`, 'main');
+    <div class="foot">120Hz 原生高刷 · WebRTC 原生 UDP 跨网直连 · iPad 陀螺仪瞄准 · 深度还原「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)${isNativeApp() && window.__nativeHost.appVersion ? ` · 内核 ${escHtml(String(window.__nativeHost.appVersion).slice(0, 7))}` : ''}</div>`, 'main');
   m.querySelector('#b-play').onclick = teamMenu;
   m.querySelector('#b-mp').onclick = () => {
     if (touchCtl.active && touchCtl.gyroNeedsPerm && !touchCtl.gyroGranted && window.isSecureContext && (settings.gyroMode || 'always') !== 'off') {
@@ -1571,6 +1575,9 @@ function settingsMenu(back) {
       <div class="seg" id="s-gyro">${[['always', '全程开启'], ['scope', '仅开镜开启'], ['off', '关闭']].map(([k, l]) => `<button data-gm="${k}" class="${(s.gyroMode || 'always') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <button type="button" class="bknife-btn" id="s-gyro-perm" style="margin-left:8px">授权 iPad 陀螺仪</button>
     </div>
+    <div class="row"><label>陀螺仪空间</label>
+      <div class="seg" id="s-gspace">${[['player', '自然空间（推荐，倾斜/平放都准）'], ['local', '屏幕空间（仅屏幕轴，适合躺玩）']].map(([k, l]) => `<button data-gs="${k}" class="${(s.gyroSpace || 'player') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </div>
     <div class="row"><label>水平灵敏度 (左右)</label>
       <input type="range" id="s-gsensx" min="0.1" max="5" step="0.05" value="${s.gyroSensX ?? s.gyroSens ?? 1.35}">
       <b id="s-gsensxlbl" style="color:#7cc4ff;font-size:12px;min-width:44px">${(+(s.gyroSensX ?? s.gyroSens ?? 1.35)).toFixed(2)}×</b>
@@ -1581,7 +1588,8 @@ function settingsMenu(back) {
       <b id="s-gsensylbl" style="color:#7cc4ff;font-size:12px;min-width:44px">${(+(s.gyroSensY ?? s.gyroSens ?? 1.35)).toFixed(2)}×</b>
       <label style="width:auto;margin-left:14px"><input type="checkbox" id="s-ginvy" ${s.gyroInvertY ? 'checked' : ''}> 垂直反转</label>
     </div>
-    <div class="sub" style="margin:-4px 0 8px">💡 iPad Safari 默认锁定 60Hz：若帧率显示 <code>Safari 60Hz限帧</code>，请在系统「设置 → App → Safari 浏览器 → 高级 → Feature Flags」关闭 <code>Prefer Page Rendering Updates near 60fps</code> 后刷新解锁原生 120Hz。</div>
+    ${isIOSAltBrowser ? `<div class="sub" id="s-120hz-tip" style="margin:-2px 0 10px;padding:8px 10px;border-left:3px solid #f0b84a;background:rgba(240,184,74,0.08);border-radius:4px;color:#f3ddb0">⚠️ <b>当前正在使用 ${isIOSChrome ? 'iPad Chrome' : 'iPad 第三方浏览器'}</b>：受苹果系统限制，Chrome 等第三方浏览器强制套用 <code>WKWebView</code>，<b>没有</b>「高级 / Feature Flags」开关，系统锁死 60Hz。<br>要开启原生 120Hz，请用 <b>Safari 浏览器标签页</b>（不要用桌面快捷方式，需 ProMotion 120Hz 机型如 iPad Pro），再到系统「设置 → App → Safari 浏览器 → 高级 → Feature Flags」关闭 <code>Prefer Page Rendering Updates near 60fps</code>，然后<b>上滑彻底划掉 Safari 后重开</b>。<br><button type="button" class="bknife-btn" id="s-copy-url" style="margin-top:6px">📋 复制网址去 Safari 打开</button></div>`
+      : `<div class="sub" id="s-120hz-tip" style="margin:-4px 0 8px">💡 iPad Safari 默认锁定 60Hz：请直接用 <b>Safari 标签页</b>打开（Chrome 无「高级」设置会锁 60Hz），并在系统「设置 → App → Safari 浏览器 → 高级 → Feature Flags」关闭 <code>Prefer Page Rendering Updates near 60fps</code> 后<b>上滑彻底重开 Safari</b> 解锁原生 120Hz。${isStandalonePWA && isTabletDevice ? ' 若从主屏幕快捷方式打开仍锁 60Hz，请改用 Safari 浏览器标签页直接打开。' : ''}</div>`}
     <div class="row"><label>触屏键位布局</label>
       <div style="flex:1;display:flex;flex-direction:column;gap:6px">
         <div class="sub">当前：<b style="color:#ffd978">${laySummary}</b>（支持自由拖动含最底部栏在内的全部按键、单独拆开底栏、分享与导入键位码）</div>
@@ -1654,9 +1662,27 @@ function settingsMenu(back) {
   m.querySelectorAll('#s-gyro button').forEach(b => b.onclick = () => {
     s.gyroMode = b.dataset.gm;
     m.querySelectorAll('#s-gyro button').forEach(x => x.classList.toggle('on', x === b));
+    if (s.gyroMode !== 'off' && touchCtl.gyroGranted && !touchCtl.gyroListening) {
+      touchCtl.startGyroListener();
+    }
     touchCtl.updateGyroPill();
     saveSettings();
   });
+  m.querySelectorAll('#s-gspace button').forEach(b => b.onclick = () => {
+    s.gyroSpace = b.dataset.gs;
+    m.querySelectorAll('#s-gspace button').forEach(x => x.classList.toggle('on', x === b));
+    touchCtl.resetTransient();
+    saveSettings();
+  });
+  const copyUrlB = $('#s-copy-url');
+  if (copyUrlB) copyUrlB.onclick = async () => {
+    const url = (location.protocol === 'https:' || location.protocol === 'http:')
+      ? location.href
+      : 'https://azgg00.github.io/cs2-defusal/';
+    const ok = await copyText(url);
+    copyUrlB.textContent = ok ? '✅ 已复制！请打开 Safari 粘贴访问' : '⚠ 复制失败，请手动复制地址栏';
+    setTimeout(() => { if (copyUrlB.isConnected) copyUrlB.textContent = '📋 复制网址去 Safari 打开'; }, 2400);
+  };
   const gpB = $('#s-gyro-perm');
   if (gpB) gpB.onclick = async () => { await touchCtl.handleGyroButtonTap(); };
   $('#s-touch-edit').onclick = () => { upd(); saveSettings(); openTouchEditor(back); };
@@ -2076,8 +2102,11 @@ function renderStep(now) {
   if (fpsAcc > 0.45) {
     const curFps = Math.round(fpsN / fpsAcc);
     const ms = (fpsAcc * 1000 / Math.max(1, fpsN)).toFixed(1);
-    const safariCapTag = (!isNativeApp() && !allowSoftwarePacer && (settings.targetFps ?? 120) >= 90 && rafNativeHz < 72 && curFps <= 64)
-      ? ' · Safari 60Hz限帧'
+    const isLowCap = !isNativeApp() && !allowSoftwarePacer && (settings.targetFps ?? 120) >= 90 && rafNativeHz < 72 && curFps <= 64;
+    const safariCapTag = isLowCap
+      ? (isIOSChrome ? ' · Chrome限60Hz(换Safari开120)'
+        : isIOSAltBrowser ? ' · 浏览器限60Hz(换Safari开120)'
+        : ' · Safari 60Hz限帧')
       : '';
     fpsEl.textContent = settings.showFps ? `${curFps} FPS · ${ms}ms${safariCapTag}` : '';
     fpsAcc = 0; fpsN = 0;
@@ -2329,7 +2358,7 @@ window.__perf = () => ({
   avgWorkMs: +avgWorkMs.toFixed(2), avgFrameMs: +avgFrameMs.toFixed(1), drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
   resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,
   pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
-  isTablet: isTabletDevice, isSafariWebKit, allowSoftwarePacer,
+  isTablet: isTabletDevice, isSafariWebKit, isIOSChrome, isIOSAltBrowser, isStandalonePWA, allowSoftwarePacer,
   shadowType: renderer.shadowMap.type, shadowSize: sun.shadow.mapSize.x, shadowInterval,
   geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
 });

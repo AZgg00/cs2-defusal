@@ -41,11 +41,15 @@ const singleHtml = inlineCore(rawHtml, false);
 const singleFile = path.join(out, '爆破行动.html');
 fs.writeFileSync(singleFile, singleHtml);
 
-// 2. PWA / GitHub Pages 自动热更新版
+// 2. PWA / GitHub Pages 自动热更新版（同时发布单文件桌面内核 app.html 与校验清单供 macOS .app 自动在线更新）
 const pwaHtml = inlineCore(rawHtml, true);
 const version = crypto.createHash('sha1').update(pwaHtml).digest('hex').slice(0, 12);
+const appSha256 = crypto.createHash('sha256').update(singleHtml, 'utf8').digest('hex');
+const appBytes = Buffer.byteLength(singleHtml, 'utf8');
+const builtAt = new Date().toISOString();
 fs.writeFileSync(path.join(pwaDir, 'index.html'), pwaHtml);
-fs.writeFileSync(path.join(pwaDir, 'version.json'), JSON.stringify({ version, builtAt: new Date().toISOString() }, null, 2));
+fs.writeFileSync(path.join(pwaDir, 'app.html'), singleHtml);
+fs.writeFileSync(path.join(pwaDir, 'version.json'), JSON.stringify({ version, builtAt, appFile: 'app.html', appSha256, appBytes }, null, 2));
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b2230"/><stop offset="1" stop-color="#0b0d12"/></linearGradient></defs>

@@ -2,7 +2,16 @@ import Cocoa
 import WebKit
 import CoreGraphics
 import QuartzCore
+import CryptoKit
 import Darwin
+
+private struct UpdateManifest: Codable {
+    let version: String
+    let builtAt: String
+    let appFile: String
+    let appSha256: String
+    let appBytes: Int
+}
 
 // 抑制 macOS 系统提示音：WKWebView 会把网页未消费的按键（WASD/数字/B 等）沿响应链交还给窗口，
 // 到链尾无人处理时系统会播放“咚”的警告音（按住 W 时随键盘重复连续“咚咚咚”）。游戏窗口吞掉这些按键事件。
@@ -31,6 +40,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var lanServerProc: Process?
     private var highRefreshUnlocked = false
     private let isSelfTest = CommandLine.arguments.contains("--self-test")
+    private let updateTestDir = AppDelegate.argValue("--self-test-update-dir")
+    private var isUpdateSelfTest: Bool { updateTestDir != nil }
+    private lazy var updateTestApply = CommandLine.arguments.contains("--self-test-update-apply")
+    private lazy var updateBaseURL: String = {
+        if updateTestDir != nil,
+           let custom = AppDelegate.argValue("--self-test-update-url"),
+           let comp = URLComponents(string: custom),
+           comp.scheme == "http",
+           comp.host == "127.0.0.1",
+           let port = comp.port {
+            let trimmedPath = comp.path.hasSuffix("/") ? String(comp.path.dropLast()) : comp.path
+            return "http://127.0.0.1:\(port)\(trimmedPath)"
+        }
+        return Self.defaultUpdateBaseURL
+    }()
+
+    private static let defaultUpdateBaseURL = "https://azgg00.github.io/cs2-defusal"
+
+    private var userContentController: WKUserContentController!
+    private var bundledManifest: UpdateManifest?
+    private var activeVersion = "dev"
+    private var activeBuiltAt = ""
+    private var activeSource = "bundle"
+    private var initialResolvedSource = "bundle"
+    private var initialResolvedVersion = "dev"
+    private var loadedFromCache = false
+    private var didFallbackToBundle = false
+    private var pendingUpdateVersion: String?
+    private var updateCheckInFlight = false
+    private var isApplyingUpdate = false
+    private var didRunUpdateSelfTestCheck = false
+    private var didReloadForUpdateTest = false
+    private var updateTestStatus = "none"
+    private var updateTestDownloadedVersion: String?
+    private var cachedBridgeLocalIpsJS = "[]"
+    private var cachedBridgeMaxHz = 120
+
+    private lazy var updateDir: URL = {
+        if let dir = updateTestDir {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("com.defusal.tactical", isDirectory: true)
+            .appendingPathComponent("update", isDirectory: true)
+    }()
+
+    private lazy var updateSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        cfg.urlCache = nil
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg)
+    }()
+
+    private static func argValue(_ flag: String) -> String? {
+        let args = CommandLine.arguments
+        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 告知 macOS 内核进入低延迟高刷游戏模式：禁用定时器合并，优先调度至 M 系列性能核与 120Hz ProMotion
@@ -38,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             options: [.userInteractive, .latencyCritical],
             reason: "120Hz ProMotion Tactical FPS Rendering"
         )
-        if !isSelfTest {
+        if !isSelfTest && !isUpdateSelfTest {
             setupMainMenu()
             startEmbeddedLanServer()
         }
@@ -49,35 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         highRefreshUnlocked = Self.unlockWebKitHighRefreshRate(config.preferences)
 
-        let maxHz = NSScreen.main?.maximumFramesPerSecond ?? 120
+        cachedBridgeMaxHz = NSScreen.main?.maximumFramesPerSecond ?? 120
         let localIps = Self.getLocalIPv4s()
-        let localIpsJS = "[" + localIps.map { "'\($0)'" }.joined(separator: ",") + "]"
+        cachedBridgeLocalIpsJS = "[" + localIps.map { "'\($0)'" }.joined(separator: ",") + "]"
         let userContent = WKUserContentController()
         userContent.add(self, name: "nativeHost")
-
-        // 在页面脚本执行前注入原生桌面端桥接对象
-        let bridgeJS = """
-        window.__nativeHost = {
-          isNative: true,
-          platform: 'macos-arm64',
-          highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
-          displayMaxHz: \(maxHz),
-          localIps: \(localIpsJS),
-          setLock(on) {
-            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'lock', value: !!on });
-          },
-          toggleFullscreen() {
-            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'fullscreen' });
-          },
-          setTargetFps(fps) {
-            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'fps', value: fps | 0 });
-          },
-          quit() {
-            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'quit' });
-          }
-        };
-        """
-        userContent.addUserScript(WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        userContentController = userContent
         config.userContentController = userContent
 
         let screenRect = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1512, height: 940)
@@ -90,9 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             height: winH
         )
 
+        let headlessTest = isSelfTest || isUpdateSelfTest
         window = GameWindow(
             contentRect: frame,
-            styleMask: isSelfTest ? [.borderless] : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: headlessTest ? [.borderless] : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -105,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
         window.delegate = self
-        if !isSelfTest {
+        if !headlessTest {
             window.setFrameAutosaveName("DefusalMainWindow")
         }
 
@@ -122,19 +171,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setupMouseDisplayLink()
         installMouseDeltaMonitor()
 
-        if let htmlURL = Bundle.main.url(forResource: "index", withExtension: "html") {
-            webView.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
-        }
+        loadActiveGame(recordInitial: true)
 
         if isSelfTest {
             // 保持极低非零不透明度以激活 WindowServer ProMotion CVDisplayLink，验证真实 120Hz 图层提交率且不打扰桌面焦点
             window.setFrame(NSRect(x: 24, y: 24, width: 640, height: 400), display: true)
             window.alphaValue = 0.02
             window.orderFrontRegardless()
+        } else if isUpdateSelfTest {
+            window.setFrame(NSRect(x: 24, y: 24, width: 480, height: 320), display: false)
+            window.alphaValue = 0.0
+            window.orderBack(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) {
+                fputs("UPDATE_TEST_TIMEOUT\n", stderr)
+                exit(1)
+            }
         } else {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             window.makeFirstResponder(webView)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                self?.checkForUpdates(manual: false)
+            }
         }
     }
 
@@ -239,6 +297,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         reloadItem.keyEquivalentModifierMask = [.command]
         appMenu.addItem(reloadItem)
 
+        appMenu.addItem(NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: ""))
+
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(NSMenuItem(title: "隐藏 爆破行动", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         let minItem = NSMenuItem(title: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -256,7 +316,300 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func reloadGameAction() {
         setMouseCaptured(false)
-        webView?.reload()
+        loadActiveGame()
+    }
+
+    @objc private func checkForUpdatesAction() {
+        checkForUpdates(manual: true)
+    }
+
+    // MARK: - 在线内核热更新（SHA-256 校验 + 原子替换 + 断网/旧包自动回退 + localStorage 继承）
+    private static func isValidHex(_ s: String, len: Int) -> Bool {
+        guard s.count == len else { return false }
+        for ch in s.unicodeScalars {
+            let v = ch.value
+            if !((v >= 48 && v <= 57) || (v >= 97 && v <= 102)) { return false }
+        }
+        return true
+    }
+
+    private static func isSafeFilename(_ s: String) -> Bool {
+        guard !s.isEmpty, s != ".", s != ".." else { return false }
+        for ch in s.unicodeScalars {
+            let v = ch.value
+            let ok = (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 46 || v == 45 || v == 95
+            if !ok { return false }
+        }
+        return true
+    }
+
+    private func isValidManifest(_ m: UpdateManifest) -> Bool {
+        let minBytes = isUpdateSelfTest ? 32 : 100_000
+        return Self.isValidHex(m.version, len: 12)
+            && !m.builtAt.isEmpty
+            && Self.isSafeFilename(m.appFile)
+            && Self.isValidHex(m.appSha256, len: 64)
+            && m.appBytes >= minBytes
+            && m.appBytes <= 25_000_000
+    }
+
+    private static func parseISO8601(_ s: String) -> Date? {
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: s) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: s)
+    }
+
+    private static func isNewer(_ a: String, than b: String) -> Bool {
+        if let da = parseISO8601(a), let db = parseISO8601(b) {
+            return da > db
+        }
+        return a > b
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func loadBundledManifest() -> UpdateManifest? {
+        if isUpdateSelfTest,
+           let raw = Self.argValue("--self-test-bundle-version"),
+           let data = raw.data(using: .utf8),
+           let m = try? JSONDecoder().decode(UpdateManifest.self, from: data) {
+            return m
+        }
+        guard let url = Bundle.main.url(forResource: "version", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(UpdateManifest.self, from: data)
+    }
+
+    private func validateHtmlPayload(_ data: Data, against manifest: UpdateManifest) -> Bool {
+        guard isValidManifest(manifest),
+              data.count == manifest.appBytes,
+              Self.sha256Hex(data) == manifest.appSha256,
+              let text = String(data: data, encoding: .utf8),
+              text.contains("<script type=\"module\">") else {
+            return false
+        }
+        return true
+    }
+
+    private func validCachedUpdate() -> (url: URL, manifest: UpdateManifest)? {
+        let manifestURL = updateDir.appendingPathComponent("version.json")
+        let htmlURL = updateDir.appendingPathComponent("index.html")
+        guard let mData = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode(UpdateManifest.self, from: mData),
+              let htmlData = try? Data(contentsOf: htmlURL),
+              validateHtmlPayload(htmlData, against: manifest) else {
+            return nil
+        }
+        if let b = bundledManifest {
+            if manifest.version == b.version { return nil }
+            if !Self.isNewer(manifest.builtAt, than: b.builtAt) { return nil }
+        }
+        return (htmlURL, manifest)
+    }
+
+    private func removeUpdateCache() {
+        if FileManager.default.fileExists(atPath: updateDir.path) {
+            try? FileManager.default.removeItem(at: updateDir)
+        }
+    }
+
+    private func resolveInitialActiveGame() -> URL? {
+        bundledManifest = loadBundledManifest()
+        if let cached = validCachedUpdate() {
+            activeVersion = cached.manifest.version
+            activeBuiltAt = cached.manifest.builtAt
+            activeSource = "cache"
+            loadedFromCache = true
+            return cached.url
+        }
+        removeUpdateCache()
+        activeVersion = bundledManifest?.version ?? "dev"
+        activeBuiltAt = bundledManifest?.builtAt ?? ""
+        activeSource = "bundle"
+        loadedFromCache = false
+        return Bundle.main.url(forResource: "index", withExtension: "html")
+    }
+
+    private func makeBridgeJS() -> String {
+        let safeVer = Self.isValidHex(activeVersion, len: 12) ? activeVersion : "dev"
+        let pendingLit: String = {
+            if let pv = pendingUpdateVersion, Self.isValidHex(pv, len: 12) {
+                return "{ version: '\(pv)' }"
+            }
+            return "null"
+        }()
+        return """
+        window.__nativeHost = {
+          isNative: true,
+          platform: 'macos-arm64',
+          highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
+          displayMaxHz: \(cachedBridgeMaxHz),
+          localIps: \(cachedBridgeLocalIpsJS),
+          appVersion: '\(safeVer)',
+          updateSource: '\(activeSource)',
+          pendingUpdate: \(pendingLit),
+          setLock(on) {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'lock', value: !!on });
+          },
+          toggleFullscreen() {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'fullscreen' });
+          },
+          setTargetFps(fps) {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'fps', value: fps | 0 });
+          },
+          applyUpdate() {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'applyUpdate' });
+          },
+          checkUpdate() {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'checkUpdate' });
+          },
+          quit() {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'quit' });
+          }
+        };
+        """
+    }
+
+    private func installBridgeScript() {
+        userContentController?.removeAllUserScripts()
+        userContentController?.addUserScript(WKUserScript(source: makeBridgeJS(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    private func loadActiveGame(recordInitial: Bool = false) {
+        didFallbackToBundle = false
+        let targetURL = resolveInitialActiveGame()
+        if recordInitial {
+            initialResolvedSource = activeSource
+            initialResolvedVersion = activeVersion
+        }
+        installBridgeScript()
+        if let url = targetURL {
+            webView?.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        }
+    }
+
+    private func jsStringLiteral(_ s: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [s]),
+              let arrStr = String(data: data, encoding: .utf8),
+              arrStr.count >= 2 else { return "\"\"" }
+        return String(arrStr.dropFirst().dropLast())
+    }
+
+    private func notifyUpdateReady(_ version: String) {
+        guard Self.isValidHex(version, len: 12) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__onNativeUpdateReady&&window.__onNativeUpdateReady({version:'\(version)'});", completionHandler: nil)
+        }
+    }
+
+    private func notifyUpdateStatus(_ msg: String) {
+        let lit = jsStringLiteral(msg)
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__onNativeUpdateStatus&&window.__onNativeUpdateStatus(\(lit));", completionHandler: nil)
+        }
+    }
+
+    private func applyPendingUpdate() {
+        guard validCachedUpdate() != nil else {
+            notifyUpdateStatus("未发现可用的更新缓存")
+            return
+        }
+        setMouseCaptured(false)
+        pendingUpdateVersion = nil
+        isApplyingUpdate = true
+        loadActiveGame()
+    }
+
+    private func checkForUpdates(manual: Bool, completion: ((String, String?) -> Void)? = nil) {
+        guard !isSelfTest, !updateCheckInFlight else {
+            completion?("busy", nil)
+            return
+        }
+        updateCheckInFlight = true
+        let finish: (String, String?) -> Void = { [weak self] status, ver in
+            DispatchQueue.main.async {
+                self?.updateCheckInFlight = false
+                completion?(status, ver)
+            }
+        }
+
+        let ts = Int(Date().timeIntervalSince1970 * 1000)
+        guard let manifestURL = URL(string: "\(updateBaseURL)/version.json?t=\(ts)") else {
+            if manual { notifyUpdateStatus("更新地址无效") }
+            finish("error", nil)
+            return
+        }
+
+        updateSession.dataTask(with: manifestURL) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard err == nil, (200..<300).contains(code),
+                  let data = data,
+                  let remote = try? JSONDecoder().decode(UpdateManifest.self, from: data) else {
+                if manual { self.notifyUpdateStatus("离线或网络异常，无法检查更新") }
+                finish("error", nil)
+                return
+            }
+
+            guard self.isValidManifest(remote) else {
+                if manual { self.notifyUpdateStatus("更新清单校验失败") }
+                finish("invalid", nil)
+                return
+            }
+
+            if remote.version == self.pendingUpdateVersion {
+                if manual { self.notifyUpdateReady(remote.version) }
+                finish("ready", remote.version)
+                return
+            }
+
+            if remote.version == self.activeVersion || (!self.activeBuiltAt.isEmpty && !Self.isNewer(remote.builtAt, than: self.activeBuiltAt)) {
+                if manual { self.notifyUpdateStatus("当前已是最新版本 (\(String(self.activeVersion.prefix(7))))") }
+                finish("uptodate", nil)
+                return
+            }
+
+            guard let appURL = URL(string: "\(self.updateBaseURL)/\(remote.appFile)?v=\(remote.version)") else {
+                if manual { self.notifyUpdateStatus("下载地址无效") }
+                finish("error", nil)
+                return
+            }
+
+            if manual { self.notifyUpdateStatus("正在下载更新 (\(String(remote.version.prefix(7))))…") }
+            self.updateSession.dataTask(with: appURL) { [weak self] appData, appResp, appErr in
+                guard let self = self else { return }
+                let appCode = (appResp as? HTTPURLResponse)?.statusCode ?? 0
+                guard appErr == nil, (200..<300).contains(appCode),
+                      let appData = appData,
+                      self.validateHtmlPayload(appData, against: remote) else {
+                    if manual { self.notifyUpdateStatus("更新包下载或完整性校验失败") }
+                    finish("invalid", nil)
+                    return
+                }
+
+                do {
+                    try FileManager.default.createDirectory(at: self.updateDir, withIntermediateDirectories: true)
+                    let htmlDst = self.updateDir.appendingPathComponent("index.html")
+                    let manDst = self.updateDir.appendingPathComponent("version.json")
+                    try appData.write(to: htmlDst, options: .atomic)
+                    let manData = try JSONEncoder().encode(remote)
+                    try manData.write(to: manDst, options: .atomic)
+                    DispatchQueue.main.async {
+                        self.pendingUpdateVersion = remote.version
+                        self.notifyUpdateReady(remote.version)
+                        finish("downloaded", remote.version)
+                    }
+                } catch {
+                    if manual { self.notifyUpdateStatus("写入更新缓存失败") }
+                    finish("error", nil)
+                }
+            }.resume()
+        }.resume()
     }
 
     // 自动在后台启动内嵌局域网联机与 iPad HTTPS 陀螺仪专道服务（若端口已有 npm start 运行则自动复用）
@@ -369,7 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func setMouseCaptured(_ capture: Bool) {
-        let canCapture = capture && !isSelfTest && NSApp.isActive && (window?.isKeyWindow ?? false)
+        let canCapture = capture && !isSelfTest && !isUpdateSelfTest && NSApp.isActive && (window?.isKeyWindow ?? false)
         if canCapture == mouseCaptured {
             notifyLockState(mouseCaptured)
             return
@@ -422,6 +775,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let pref = req > 0 ? min(screenMax, Float(max(60, req))) : screenMax
                 dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: screenMax, preferred: pref)
             }
+        case "applyUpdate":
+            applyPendingUpdate()
+        case "checkUpdate":
+            checkForUpdates(manual: false)
         case "quit":
             setMouseCaptured(false)
             NSApp.terminate(nil)
@@ -430,9 +787,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    // MARK: - Self-Test Hook（实测真实 WindowServer 图层提交率与原生 rAF VSync 帧率）
+    private func reportUpdateTestAndExit(_ payload: [String: Any]) {
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let s = String(data: data, encoding: .utf8) {
+            print("UPDATE_TEST_OK: \(s)")
+        } else {
+            print("UPDATE_TEST_OK: {}")
+        }
+        exit(0)
+    }
+
+    private func finishUpdateSelfTestReadback() {
+        let js = """
+        (() => {
+          const probe = localStorage.getItem('__upd_ls_probe') || null;
+          localStorage.removeItem('__upd_ls_probe');
+          return JSON.stringify({
+            appVersion: window.__nativeHost?.appVersion || '',
+            updateSource: window.__nativeHost?.updateSource || '',
+            lsProbe: probe,
+            marker: window.__updMarker || null
+          });
+        })();
+        """
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self = self else { return }
+            self.webView.evaluateJavaScript(js) { [weak self] res, _ in
+                guard let self = self else { return }
+                let jsInfo = (res as? String).flatMap { $0.data(using: .utf8) }
+                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+                let cacheExists = FileManager.default.fileExists(atPath: self.updateDir.appendingPathComponent("version.json").path)
+                self.reportUpdateTestAndExit([
+                    "initialSource": self.initialResolvedSource,
+                    "initialVersion": self.initialResolvedVersion,
+                    "status": self.updateTestStatus,
+                    "downloadedVersion": self.updateTestDownloadedVersion ?? NSNull(),
+                    "activeSource": self.activeSource,
+                    "activeVersion": self.activeVersion,
+                    "cacheExists": cacheExists,
+                    "jsAppVersion": jsInfo["appVersion"] ?? "",
+                    "jsUpdateSource": jsInfo["updateSource"] ?? "",
+                    "lsProbe": jsInfo["lsProbe"] ?? NSNull(),
+                    "marker": jsInfo["marker"] ?? NSNull(),
+                ])
+            }
+        }
+    }
+
+    // MARK: - Navigation Fallback & Self-Test Hooks
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        if loadedFromCache && !didFallbackToBundle {
+            didFallbackToBundle = true
+            removeUpdateCache()
+            pendingUpdateVersion = nil
+            loadActiveGame()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        if loadedFromCache && !didFallbackToBundle {
+            didFallbackToBundle = true
+            removeUpdateCache()
+            pendingUpdateVersion = nil
+            loadActiveGame()
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard isSelfTest else { return }
+        if isUpdateSelfTest {
+            if didReloadForUpdateTest {
+                finishUpdateSelfTestReadback()
+                return
+            }
+            if didRunUpdateSelfTestCheck { return }
+            didRunUpdateSelfTestCheck = true
+            checkForUpdates(manual: false) { [weak self] status, ver in
+                guard let self = self else { return }
+                self.updateTestStatus = status
+                self.updateTestDownloadedVersion = ver
+                if self.updateTestApply && (status == "downloaded" || status == "ready") {
+                    webView.evaluateJavaScript("localStorage.setItem('__upd_ls_probe','KEEP_ME'); true;") { _, _ in
+                        self.didReloadForUpdateTest = true
+                        self.applyPendingUpdate()
+                    }
+                } else {
+                    self.finishUpdateSelfTestReadback()
+                }
+            }
+            return
+        }
+        if !isSelfTest {
+            if let pv = pendingUpdateVersion {
+                notifyUpdateReady(pv)
+            }
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             let startJS = """
             (() => {
@@ -540,7 +991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 }
 
 let app = NSApplication.shared
-app.setActivationPolicy(CommandLine.arguments.contains("--self-test") ? .accessory : .regular)
+app.setActivationPolicy((CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--self-test-update-dir")) ? .accessory : .regular)
 let delegate = AppDelegate()
 app.delegate = delegate
 app.run()

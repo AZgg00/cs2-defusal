@@ -262,6 +262,12 @@ export class TouchGyroController {
     this._gyroFiltY = new OneEuro1D(4.5, 0.08, 2.0);
     this._lastMotionAt = 0;
     this._prevOrient = null;
+    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
+    this._isAppleMobile = /iPad|iPhone|iPod/i.test(ua) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+    this._grav = { x: 0, y: 0, z: 0 };
+    this._gyroHasGrav = false;
+    this._lastLandscapeAng = 0;
+    this._gyroDiag = null;
     this.editing = false;
     this._lastInMatch = false;
     this._joyRest = null;
@@ -304,6 +310,9 @@ export class TouchGyroController {
     this.gyroDX = 0; this.gyroDY = 0;
     this._gyroVelX = 0; this._gyroVelY = 0;
     this._gyroFiltX?.reset(); this._gyroFiltY?.reset();
+    if (this._grav) { this._grav.x = 0; this._grav.y = 0; this._grav.z = 0; }
+    this._gyroHasGrav = false;
+    this._lastLandscapeAng = 0;
     this._joyTouchId = null; this._lookTouchId = null; this._fireTouchId = null;
     if (this.joyKnob) this.joyKnob.style.transform = 'translate(-50%, -50%)';
     if (this.joyBase) {
@@ -986,7 +995,7 @@ export class TouchGyroController {
     if (this.gyroNeedsPerm && !this.gyroGranted) {
       const ok = await this.requestGyroPermission();
       if (!ok) {
-        this.onAction('toast', '陀螺仪权限未授予（请在 Safari 网站设置中允许“动作与方向”访问）');
+        this.onAction('toast', '陀螺仪权限未授予（请在浏览器网站设置中允许“动作与方向”访问）');
         return;
       }
       if ((this.settings.gyroMode || 'always') === 'off') this.settings.gyroMode = 'always';
@@ -1053,31 +1062,66 @@ export class TouchGyroController {
         return;
       }
 
-      // 设备坐标系 (Portrait 直立面朝自己: +X 右, +Y 上, +Z 朝向屏幕外)
-      // 视线向量 -Z 随角速度 ω=(beta, gamma, alpha) 的瞬时角位移：ω × (-Z) = (-gamma)·X_dev + (+beta)·Y_dev
+      // 从 accelerationIncludingGravity（扣除线性加速度）提取稳定单位“世界向上”向量，区分 iOS 与 Android 符号约定
+      const ag = e.accelerationIncludingGravity;
+      if (ag && Number.isFinite(ag.x) && Number.isFinite(ag.y) && Number.isFinite(ag.z)) {
+        const la = e.acceleration;
+        const hasLin = !!(la && Number.isFinite(la.x) && Number.isFinite(la.y) && Number.isFinite(la.z));
+        const sign = this._isAppleMobile ? -1 : 1;
+        const rx = (ag.x - (hasLin ? la.x : 0)) * sign;
+        const ry = (ag.y - (hasLin ? la.y : 0)) * sign;
+        const rz = (ag.z - (hasLin ? la.z : 0)) * sign;
+        const len = Math.hypot(rx, ry, rz);
+        if (len > 2.5 && len < 25) {
+          const nx = rx / len, ny = ry / len, nz = rz / len;
+          if (!this._gyroHasGrav) {
+            this._grav.x = nx; this._grav.y = ny; this._grav.z = nz;
+            this._gyroHasGrav = true;
+          } else {
+            const tau = hasLin ? 0.08 : 0.18;
+            const k = 1 - Math.exp(-sampleDt / tau);
+            const gx = this._grav.x + (nx - this._grav.x) * k;
+            const gy2 = this._grav.y + (ny - this._grav.y) * k;
+            const gz = this._grav.z + (nz - this._grav.z) * k;
+            const gl = Math.hypot(gx, gy2, gz);
+            if (gl > 1e-4) { this._grav.x = gx / gl; this._grav.y = gy2 / gl; this._grav.z = gz / gl; }
+          }
+        }
+      }
+
+      // 将物理三轴角速度 ω=(beta, gamma, alpha) 与世界向上向量 g 统一投影到当前屏幕坐标系 (X_s 右, Y_s 上, Z_s 屏幕外)
       const bx = rr.beta || 0;   // deg/s around +X_dev
       const gy = rr.gamma || 0;  // deg/s around +Y_dev
-      const dDevX = -gy;
-      const dDevY = bx;
-
-      // 将设备面内位移旋转到当前屏幕横竖屏方向 (0 / 90 / -90 / 270 / 180)
+      const az = rr.alpha || 0;  // deg/s around +Z_dev
       const ang = this._screenAngleDeg();
-      let dRight = 0, dUp = 0;
+      const { x: gx, y: gyv, z: gz } = this._grav;
+      let wx = bx, wy = gy, wz = az;
+      let ux = gx, uy = gyv, uz = gz;
       if (ang === 90) {
-        // landscape-primary（iPad 逆时针横屏，前置摄像头/顶部在左或上侧）
-        dRight = -dDevY;
-        dUp = dDevX;
-      } else if (ang === -90 || ang === 270) {
-        // landscape-secondary（顺时针横屏）
-        dRight = dDevY;
-        dUp = -dDevX;
+        // landscape-primary（逆时针横屏: +X_s = -Y_dev, +Y_s = +X_dev）
+        wx = -gy; wy = bx; wz = az;
+        ux = -gyv; uy = gx; uz = gz;
+      } else if (ang === 270 || ang === -90) {
+        // landscape-secondary（顺时针横屏: +X_s = +Y_dev, +Y_s = -X_dev）
+        wx = gy; wy = -bx; wz = az;
+        ux = gyv; uy = -gx; uz = gz;
       } else if (ang === 180 || ang === -180) {
-        dRight = -dDevX;
-        dUp = -dDevY;
-      } else {
-        dRight = dDevX;
-        dUp = dDevY;
+        wx = -bx; wy = -gy; wz = az;
+        ux = -gx; uy = -gyv; uz = gz;
       }
+
+      // Jibb Smart Player Space：垂直保持屏幕局部俯仰（排除手腕微倾造成的左右串扰），水平绕重力竖直轴旋转（倾斜/平放都能精准左右转）
+      const space = this.settings.gyroSpace === 'local' ? 'local' : 'player';
+      const dUp = wx;
+      let dRight;
+      if (space === 'player' && this._gyroHasGrav) {
+        const worldYaw = -(wy * uy + wz * uz);
+        const mag = Math.hypot(wy, wz);
+        dRight = clamp(worldYaw * 1.41, -mag, mag);
+      } else {
+        dRight = -wy;
+      }
+      this._gyroDiag = { ang, space, hasGrav: this._gyroHasGrav, ux, uy, uz, wx, wy, wz, dRight, dUp };
 
       const fx = this._gyroFiltX.filter(dRight, sampleDt);
       const fy = this._gyroFiltY.filter(dUp, sampleDt);
@@ -1107,10 +1151,23 @@ export class TouchGyroController {
   }
 
   _screenAngleDeg() {
+    const norm = (a) => ((Math.round(a / 90) * 90) % 360 + 360) % 360;
+    const winAng = typeof window.orientation === 'number' ? norm(window.orientation) : null;
     if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number') {
-      return screen.orientation.angle;
+      const na = norm(screen.orientation.angle);
+      if (na === 0 && innerWidth > innerHeight && this._isAppleMobile) {
+        if (winAng === 90 || winAng === 270) return winAng;
+        if (this._gyroHasGrav) {
+          const { x, y } = this._grav;
+          if (Math.abs(x) > Math.abs(y) + 0.15 && Math.abs(x) > 0.25) {
+            this._lastLandscapeAng = x > 0 ? 90 : 270;
+          }
+          if (this._lastLandscapeAng) return this._lastLandscapeAng;
+        }
+      }
+      return na;
     }
-    if (typeof window.orientation === 'number') return window.orientation;
+    if (winAng !== null) return winAng;
     return innerWidth >= innerHeight ? 90 : 0;
   }
 

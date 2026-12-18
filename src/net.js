@@ -180,11 +180,33 @@ export class AutoUpdater {
 
   init() {
     if (typeof window === 'undefined') return;
+    if (window.__nativeHost?.isNative) {
+      window.__onNativeUpdateReady = (info) => this.onNativeUpdateReady(info);
+      window.__onNativeUpdateStatus = (msg) => this.showToast(String(msg || ''), true, 2800);
+      if (window.__nativeHost.pendingUpdate?.version) {
+        this.onNativeUpdateReady(window.__nativeHost.pendingUpdate);
+      }
+      setInterval(() => window.__nativeHost?.checkUpdate?.(), 5 * 60 * 1000);
+      return;
+    }
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
       navigator.serviceWorker.register('./sw.js').catch(() => { });
     }
     this.check();
     setInterval(() => this.check(), 8000);
+  }
+
+  onNativeUpdateReady(info) {
+    const v = String(info?.version || '');
+    if (!v || v === this.promptedVersion) return;
+    this.promptedVersion = v;
+    const apply = () => window.__nativeHost?.applyUpdate?.();
+    if (this.getState?.() === 'menu') {
+      this.showToast('🔄 已下载新版本，正在自动更新…', true);
+      setTimeout(apply, 650);
+    } else {
+      this.showToast('🔄 新版本已就绪（下次启动也会自动生效）', false, 0, '立即更新', apply);
+    }
   }
 
   apiBase() {
@@ -193,6 +215,7 @@ export class AutoUpdater {
   }
 
   async check() {
+    if (window.__nativeHost?.isNative) return;
     const base = this.apiBase();
     for (const ep of [`${base}/api/version`, `${base}/version.json`]) {
       try {
@@ -221,15 +244,25 @@ export class AutoUpdater {
     }
   }
 
-  showToast(msg, auto) {
+  showToast(msg, auto, autoHideMs = 0, btnLabel = '立即热更', onClick = null) {
     if (this.banner) this.banner.remove();
     const el = document.createElement('div');
     el.className = 'upd-toast';
-    el.innerHTML = `<span>${msg}</span>${auto ? '' : '<button type="button">立即热更</button>'}`;
-    const btn = el.querySelector('button');
-    if (btn) btn.onclick = () => location.reload();
+    const span = document.createElement('span');
+    span.textContent = msg;
+    el.appendChild(span);
+    if (!auto) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = btnLabel;
+      btn.onclick = onClick || (() => location.reload());
+      el.appendChild(btn);
+    }
     document.body.appendChild(el);
     this.banner = el;
+    if (autoHideMs > 0) {
+      setTimeout(() => { if (this.banner === el) { el.remove(); this.banner = null; } }, autoHideMs);
+    }
   }
 }
 
