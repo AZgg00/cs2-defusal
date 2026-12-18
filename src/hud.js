@@ -340,11 +340,13 @@ export class HUD {
       }
       if (hasGone) this.feed = this.feed.filter(f => !f.gone || now - f.t < 12000);
     }
-    // 雷达（转向时自动跟随 120Hz 满帧重绘消除余光掉帧感，静止时 30Hz 低耗刷新）
+    // 雷达（桌面端转向时 120Hz 全速重绘，触屏端上限 60Hz 避免每帧 230×230 画布重绘抢占 GPU）
     this._radarT = (this._radarT || 0) - dt;
-    const radarTurning = this.settings.radarRotate !== false && Math.abs(target.yaw - (this._lastRadarYaw ?? target.yaw)) > 0.0012;
+    this._radarTurnT = (this._radarTurnT || 0) - dt;
+    const radarTurning = this.settings.radarRotate !== false && Math.abs(target.yaw - (this._lastRadarYaw ?? target.yaw)) > 0.0012 && (!isTouch || this._radarTurnT <= 0);
     if (radarTurning || this._radarT <= 0) {
       this._lastRadarYaw = target.yaw;
+      this._radarTurnT = isTouch ? 0.016 : 0;
       this._radarT = this.settings.quality === 'low' ? 0.05 : 0.032;
       this.drawRadar(target, view);
     }

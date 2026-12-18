@@ -11,6 +11,37 @@ const DEG = Math.PI / 180;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
+function softDeadzone(v, dz = 0.14) {
+  const a = Math.abs(v);
+  return a <= dz ? 0 : Math.sign(v) * (a - dz);
+}
+function oneEuroAlpha(cutoff, dt) {
+  const tau = 1 / (2 * Math.PI * cutoff);
+  return 1 / (1 + tau / Math.max(1e-4, dt));
+}
+class OneEuro1D {
+  constructor(minCutoff = 4.5, beta = 0.08, dCutoff = 2.0) {
+    this.minCutoff = minCutoff; this.beta = beta; this.dCutoff = dCutoff;
+    this.x = null; this.dx = 0;
+  }
+  reset() { this.x = null; this.dx = 0; }
+  filter(val, dt) {
+    if (this.x === null) { this.x = val; this.dx = 0; return val; }
+    const safeDt = Math.max(1e-4, dt);
+    const dRaw = (val - this.x) / safeDt;
+    this.dx += oneEuroAlpha(this.dCutoff, safeDt) * (dRaw - this.dx);
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    this.x += oneEuroAlpha(cutoff, safeDt) * (val - this.x);
+    return this.x;
+  }
+}
+const NADE_GROUPS = [
+  ['he', ['hegrenade'], '雷'],
+  ['flash', ['flashbang'], '闪'],
+  ['smoke', ['smokegrenade'], '烟'],
+  ['fire', ['molotov', 'incgrenade'], '火'],
+];
+
 export const TOUCH_LAYOUT_ITEMS = [
   { key: 'joy', sel: '#t-joy-base', label: '左移动摇杆' },
   { key: 'top', sel: '#t-topbar', label: '顶部快捷栏' },
@@ -221,6 +252,12 @@ export class TouchGyroController {
     this.gyroEventsCount = 0;
     this.gyroDX = 0;
     this.gyroDY = 0;
+    this._gyroVelX = 0;
+    this._gyroVelY = 0;
+    this._gyroSampleAt = 0;
+    this._gyroInterval = 1 / 60;
+    this._gyroFiltX = new OneEuro1D(4.5, 0.08, 2.0);
+    this._gyroFiltY = new OneEuro1D(4.5, 0.08, 2.0);
     this._lastMotionAt = 0;
     this._prevOrient = null;
     this.editing = false;
@@ -263,6 +300,8 @@ export class TouchGyroController {
     this.useHeld = false; this.plantHeld = false;
     this.touchDX = 0; this.touchDY = 0;
     this.gyroDX = 0; this.gyroDY = 0;
+    this._gyroVelX = 0; this._gyroVelY = 0;
+    this._gyroFiltX?.reset(); this._gyroFiltY?.reset();
     this._joyTouchId = null; this._lookTouchId = null; this._fireTouchId = null;
     if (this.joyKnob) this.joyKnob.style.transform = 'translate(-50%, -50%)';
     if (this.joyBase) {
@@ -361,6 +400,11 @@ export class TouchGyroController {
       drop: root.querySelector('#tb-drop'),
       insp: root.querySelector('#tb-insp'),
     };
+    this.el.scopeSpan = this.el.scope.querySelector('span');
+    this.slotBtns = [...root.querySelectorAll('.tw-slot')];
+    this._hc = {};
+    this._ctxCheckT = 0;
+    this._ctxDropIdx = -1;
 
     this.bindTouchEvents();
   }
@@ -999,19 +1043,27 @@ export class TouchGyroController {
     this.gyroListening = true;
 
     // 优先使用无万向节死锁、零罗盘漂移的物理三轴角速度 (DeviceMotionEvent.rotationRate, 单位 deg/s)
+    // 通过 One-Euro 自适应低通滤波 + 按渲染帧 dt 连续角速度积分，彻底消除 iPad 传感器 60Hz 与 120Hz 渲染错频引起的“一顿一顿”阶梯抖动
     window.addEventListener('devicemotion', (e) => {
       const rr = e.rotationRate;
       if (!rr || (rr.alpha === null && rr.beta === null && rr.gamma === null)) return;
       if (!this.gyroGranted) { this.gyroGranted = true; this.updateGyroPill(); }
       const now = performance.now();
-      let rawIv = e.interval > 1 ? e.interval / 1000 : (e.interval > 0 ? e.interval : 1 / 60);
-      let dt = this._lastMotionAt > 0 ? (now - this._lastMotionAt) / 1000 : rawIv;
+      const rawIv = clamp(e.interval > 1 ? e.interval / 1000 : (e.interval > 0 ? e.interval : 1 / 60), 0.004, 0.05);
+      const elapsed = this._lastMotionAt > 0 ? (now - this._lastMotionAt) / 1000 : rawIv;
+      const sampleDt = (this._lastMotionAt > 0 && elapsed >= rawIv * 0.25 && elapsed <= rawIv * 2.5)
+        ? rawIv
+        : clamp(elapsed || rawIv, 0.004, 0.05);
       this._lastMotionAt = now;
-      if (dt <= 0.001 || dt > 0.1) dt = rawIv;
+      this._gyroInterval = rawIv;
       this.gyroEventsCount++;
 
       const mode = this.settings.gyroMode || 'always';
-      if (mode === 'off') return;
+      if (mode === 'off') {
+        this._gyroVelX = 0; this._gyroVelY = 0;
+        this._gyroFiltX.reset(); this._gyroFiltY.reset();
+        return;
+      }
 
       // 设备坐标系 (Portrait 直立面朝自己: +X 右, +Y 上, +Z 朝向屏幕外)
       // 视线向量 -Z 随角速度 ω=(beta, gamma, alpha) 的瞬时角位移：ω × (-Z) = (-gamma)·X_dev + (+beta)·Y_dev
@@ -1039,18 +1091,11 @@ export class TouchGyroController {
         dUp = dDevY;
       }
 
-      // 滤除极微小的手持呼吸底噪（<0.28 deg/s），高速甩枪与微调压枪完整保留
-      if (Math.abs(dRight) < 0.28) dRight = 0;
-      if (Math.abs(dUp) < 0.28) dUp = 0;
-      if (dRight === 0 && dUp === 0) return;
-
-      const invX = this.settings.gyroInvertX ? -1 : 1;
-      const invY = this.settings.gyroInvertY ? -1 : 1;
-      const sens = +(this.settings.gyroSens ?? 1.35);
-
-      // 累积本帧陀螺仪视角增量（单位：度）
-      this.gyroDX += dRight * dt * sens * invX;
-      this.gyroDY += -dUp * dt * sens * invY; // mouse.dy 向下为正，故向上抬枪为负 dy
+      const fx = this._gyroFiltX.filter(dRight, sampleDt);
+      const fy = this._gyroFiltY.filter(dUp, sampleDt);
+      this._gyroVelX = softDeadzone(fx, 0.14);
+      this._gyroVelY = softDeadzone(fy, 0.14);
+      this._gyroSampleAt = now;
     }, { passive: true });
 
     // 备用兜底：若个别设备只派发 deviceorientation 无 rotationRate
@@ -1066,11 +1111,10 @@ export class TouchGyroController {
       this._prevOrient = cur;
       if ((this.settings.gyroMode || 'always') === 'off') return;
       const ang = this._screenAngleDeg();
-      const sens = +(this.settings.gyroSens ?? 1.35);
       const dRight = -da;
       const dUp = ang === 90 ? -dg : (ang === -90 || ang === 270) ? dg : db;
-      this.gyroDX += dRight * sens * (this.settings.gyroInvertX ? -1 : 1);
-      this.gyroDY += -dUp * sens * (this.settings.gyroInvertY ? -1 : 1);
+      this.gyroDX += dRight;
+      this.gyroDY += -dUp;
     }, { passive: true });
   }
 
@@ -1104,7 +1148,18 @@ export class TouchGyroController {
     }
   }
 
-  // 每帧由 main.js 调用：同步 HUD 武器/投掷物/拆下包状态，并输出触控+陀螺仪输入增量
+  _txt(k, el, val) {
+    if (!el) return;
+    const s = String(val);
+    if (this._hc[k] !== s) { this._hc[k] = s; el.textContent = s; }
+  }
+  _cls(k, el, cls, on) {
+    if (!el) return;
+    const b = !!on;
+    if (this._hc[k] !== b) { this._hc[k] = b; el.classList.toggle(cls, b); }
+  }
+
+  // 每帧由 main.js 调用：同步 HUD 武器/投掷物/拆下包状态（带脏检查缓存，稳态零 DOM 写入），并输出触控+陀螺仪输入增量
   updateHUDState(game, dt) {
     if (this.jumpPulse > 0) this.jumpPulse = Math.max(0, this.jumpPulse - dt);
     if (this.reloadPulse > 0) this.reloadPulse = Math.max(0, this.reloadPulse - dt);
@@ -1114,43 +1169,48 @@ export class TouchGyroController {
     const E = this.el;
 
     // 购买按钮高亮
-    const canBuy = me.alive && game.canBuy(me);
-    E.buy.classList.toggle('ready', canBuy);
+    this._cls('buyReady', E.buy, 'ready', me.alive && game.canBuy(me));
 
     // 武器槽与独立投掷物数量实时同步
-    E.pri.textContent = me.inv.primary ? WEAPONS[me.inv.primary.id].name.slice(0, 5) : '主武';
-    E.sec.textContent = me.inv.secondary ? WEAPONS[me.inv.secondary.id].name.slice(0, 5) : '副武';
-    E.knf.textContent = (WEAPONS[me.knifeId]?.short || '刀').slice(0, 3);
-    E.c4.classList.toggle('hidden', !me.inv.c4);
+    this._txt('pri', E.pri, me.inv.primary ? WEAPONS[me.inv.primary.id].name.slice(0, 5) : '主武');
+    this._txt('sec', E.sec, me.inv.secondary ? WEAPONS[me.inv.secondary.id].name.slice(0, 5) : '副武');
+    this._txt('knf', E.knf, (WEAPONS[me.knifeId]?.short || '刀').slice(0, 3));
+    this._cls('c4Hid', E.c4, 'hidden', !me.inv.c4);
 
-    this.root.querySelectorAll('.tw-slot').forEach(b => {
+    for (let i = 0; i < this.slotBtns.length; i++) {
+      const b = this.slotBtns[i];
       const s = b.dataset.slot;
-      b.classList.toggle('on', me.slot === s);
-      b.classList.toggle('empty', !me.has(s));
-    });
+      this._cls('slOn_' + s, b, 'on', me.slot === s);
+      this._cls('slEm_' + s, b, 'empty', !me.has(s));
+    }
 
     const gList = me.inv.grenades || [];
     const activeNade = me.slot === 'grenade' ? gList[0] : '';
-    const syncNade = (btn, ids, label) => {
-      let cnt = 0, matchId = '';
-      for (const id of gList) if (ids.includes(id)) { cnt++; if (!matchId) matchId = id; }
-      btn.textContent = cnt > 1 ? `${label}×${cnt}` : label;
-      btn.classList.toggle('empty', cnt === 0);
-      btn.classList.toggle('on', cnt > 0 && ids.includes(activeNade));
-    };
-    syncNade(E.he, ['hegrenade'], '雷');
-    syncNade(E.flash, ['flashbang'], '闪');
-    syncNade(E.smoke, ['smokegrenade'], '烟');
-    syncNade(E.fire, ['molotov', 'incgrenade'], '火');
+    for (let i = 0; i < NADE_GROUPS.length; i++) {
+      const [key, ids, label] = NADE_GROUPS[i];
+      const btn = E[key];
+      let cnt = 0;
+      let isActive = false;
+      for (let j = 0; j < gList.length; j++) {
+        const id = gList[j];
+        if (ids.includes(id)) {
+          cnt++;
+          if (id === activeNade) isActive = true;
+        }
+      }
+      this._txt('ndT_' + key, btn, cnt > 1 ? `${label}×${cnt}` : label);
+      this._cls('ndE_' + key, btn, 'empty', cnt === 0);
+      this._cls('ndO_' + key, btn, 'on', cnt > 0 && isActive);
+    }
 
     // 开镜键文案随当前手持武器自适应
     const w = me.activeWeapon();
-    const scopeSpan = E.scope.querySelector('span');
-    if (scopeSpan) {
-      scopeSpan.textContent = w?.scoped ? (me.zoom ? `镜×${me.zoom}` : '开镜') : w?.slot === 'knife' ? '重刀' : w?.slot === 'grenade' ? '近抛' : '副键';
+    if (E.scopeSpan) {
+      const sTxt = w?.scoped ? (me.zoom ? `镜×${me.zoom}` : '开镜') : w?.slot === 'knife' ? '重刀' : w?.slot === 'grenade' ? '近抛' : '副键';
+      this._txt('scopeSpan', E.scopeSpan, sTxt);
     }
 
-    // 智能上下文交互键（拆包 > 安包 > 捡枪）
+    // 智能上下文交互键（拆包 > 安包 > 捡枪；射线检测 12Hz 节流）
     let ctxMode = '', ctxText = '';
     if (me.alive) {
       if (me.team === 'CT' && game.bomb.state === 'planted' && me.pos.distanceTo(game.bomb.pos) < 74) {
@@ -1158,7 +1218,12 @@ export class TouchGyroController {
       } else if (me.team === 'T' && me.inv.c4 && game.phase === 'live' && game.map.inSite(me.pos)) {
         ctxMode = 'plant'; ctxText = '安放C4';
       } else {
-        const di = game.lookDropped ? game.lookDropped(me) : -1;
+        this._ctxCheckT -= dt;
+        if (this._ctxCheckT <= 0) {
+          this._ctxCheckT = 0.08;
+          this._ctxDropIdx = game.lookDropped ? game.lookDropped(me) : -1;
+        }
+        const di = this._ctxDropIdx;
         if (di >= 0 && game.dropped[di]) {
           ctxMode = 'pickup';
           ctxText = '拾取';
@@ -1166,17 +1231,37 @@ export class TouchGyroController {
       }
     }
     this._ctxMode = ctxMode;
-    E.ctx.classList.toggle('hidden', !ctxMode);
-    if (ctxMode && E.ctxLbl.textContent !== ctxText) E.ctxLbl.textContent = ctxText;
+    this._cls('ctxHid', E.ctx, 'hidden', !ctxMode);
+    if (ctxMode) this._txt('ctxLbl', E.ctxLbl, ctxText);
   }
 
-  // 读取并清空当前帧的陀螺仪角度增量（单位：度）
-  consumeGyroDeg(isScoped) {
-    const dx = this.gyroDX, dy = this.gyroDY;
+  // 按渲染帧 dt 连续积分并输出当前帧陀螺仪视角增量（单位：度，水平/垂直独立灵敏度）
+  consumeGyroDeg(isScoped, dt = 1 / 60) {
+    const orientDX = this.gyroDX, orientDY = this.gyroDY;
     this.gyroDX = 0; this.gyroDY = 0;
     const mode = this.settings.gyroMode || 'always';
-    if (mode === 'off') return [0, 0];
-    if (mode === 'scope' && !isScoped) return [0, 0];
+    if (mode === 'off' || (mode === 'scope' && !isScoped)) return [0, 0];
+
+    const safeDt = clamp(Number.isFinite(dt) ? dt : (1 / 60), 0.0005, 0.05);
+    const iv = this._gyroInterval || (1 / 60);
+    const age = this._gyroSampleAt > 0 ? (performance.now() - this._gyroSampleAt) / 1000 : 1;
+    let vx = this._gyroVelX, vy = this._gyroVelY;
+    if (age > Math.max(0.14, iv * 6)) {
+      vx = 0; vy = 0;
+      this._gyroVelX = 0; this._gyroVelY = 0;
+      this._gyroFiltX.reset(); this._gyroFiltY.reset();
+    } else if (age > Math.max(0.036, iv * 2.1)) {
+      const decay = Math.exp(-safeDt * 28);
+      vx *= decay; vy *= decay;
+      this._gyroVelX = vx; this._gyroVelY = vy;
+    }
+
+    const sensX = +(this.settings.gyroSensX ?? this.settings.gyroSens ?? 1.35);
+    const sensY = +(this.settings.gyroSensY ?? this.settings.gyroSens ?? 1.35);
+    const invX = this.settings.gyroInvertX ? -1 : 1;
+    const invY = this.settings.gyroInvertY ? -1 : 1;
+    const dx = vx * safeDt * sensX * invX + orientDX * sensX * invX;
+    const dy = -vy * safeDt * sensY * invY + orientDY * sensY * invY;
     return [dx, dy];
   }
 

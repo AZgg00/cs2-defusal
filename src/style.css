@@ -381,7 +381,7 @@ button, a, label { touch-action: manipulation; }
 .t-joy-knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle at 35% 35%, rgba(255,230,150,0.92), rgba(215,155,40,0.82)); box-shadow: 0 3px 12px rgba(0,0,0,0.65); }
 
 .t-topbar { position: absolute; top: max(8px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); display: flex; gap: 5px; pointer-events: auto; z-index: 4; flex-wrap: wrap; justify-content: flex-end; max-width: 31vw; }
-.t-pill { background: rgba(14,17,22,0.78); border: 1px solid rgba(255,255,255,0.24); color: #eaeef5; font: 700 11px/1 "PingFang SC", "Helvetica Neue", Arial; padding: 7px 9px; border-radius: 14px; cursor: pointer; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+.t-pill { background: rgba(14,17,22,0.86); border: 1px solid rgba(255,255,255,0.24); color: #eaeef5; font: 700 11px/1 "PingFang SC", "Helvetica Neue", Arial; padding: 7px 9px; border-radius: 14px; cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,0.1), 0 2px 6px rgba(0,0,0,0.45); }
 .t-pill:active, .t-pill.held { transform: scale(0.95); background: rgba(240,184,74,0.35); border-color: #ffd24a; }
 .t-pill.buy.ready { background: rgba(56,145,62,0.82); border-color: #a6f79c; color: #fff; box-shadow: 0 0 12px rgba(120,235,105,0.45); }
 .t-pill.cov { border-color: rgba(235,75,75,0.65); color: #ff9c9c; }
@@ -404,7 +404,7 @@ button, a, label { touch-action: manipulation; }
 .t-fire-left { left: max(18px, env(safe-area-inset-left)); top: 348px; width: 66px; height: 66px; background: radial-gradient(circle, rgba(235,72,58,0.58), rgba(135,28,22,0.64)); border-color: rgba(255,155,135,0.7); }
 .t-walk { left: calc(max(18px, env(safe-area-inset-left)) + 96px); top: 355px; width: 54px; height: 54px; }
 
-.t-wbar { position: absolute; bottom: max(10px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 5px; background: rgba(12,15,20,0.78); border: 1px solid rgba(255,255,255,0.2); padding: 5px 8px; border-radius: 12px; pointer-events: auto; z-index: 4; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+.t-wbar { position: absolute; bottom: max(10px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 5px; background: rgba(12,15,20,0.86); border: 1px solid rgba(255,255,255,0.2); padding: 5px 8px; border-radius: 12px; pointer-events: auto; z-index: 4; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 4px 12px rgba(0,0,0,0.5); }
 .t-wbar button { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); color: #e8ecf2; font: 700 12px/1 "PingFang SC", Arial; padding: 8px 10px; border-radius: 7px; cursor: pointer; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .t-wbar button b { font-size: 10px; color: #f0b84a; }
 .t-wbar button.on { background: rgba(240,184,74,0.34); border-color: #ffd24a; color: #fff; }

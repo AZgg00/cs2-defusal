@@ -18,18 +18,21 @@ import { skyTexture, warmupSkins } from './textures.js';
 import { switchSlot, switchGrenade, inaccuracy } from './weapons.js';
 import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
 import { rayPlayer } from './characters.js';
-import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout } from './touch.js';
+import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout, detectTouchTablet } from './touch.js';
 import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
 
 const DEG = Math.PI / 180;
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isTabletDevice = detectTouchTablet();
+const isSafariWebKit = typeof navigator !== 'undefined' && /AppleWebKit/i.test(navigator.userAgent || '') && !/Chrome|CriOS|Firefox|FxiOS|Edg|OPR/i.test(navigator.userAgent || '');
+const allowSoftwarePacer = !isTabletDevice && !isSafariWebKit;
 
 // ---------------- 设置 ----------------
 const DEFAULTS = {
   sens: 1.25, volume: 0.6, voice: true, rawInput: true, wheelJump: false, difficulty: 'normal',
   radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
   resScale: 1.0, autoDrs: false,
-  touchMode: 'auto', gyroMode: 'always', gyroSens: 1.35, gyroInvertX: false, gyroInvertY: false,
+  touchMode: 'auto', gyroMode: 'always', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false,
   touchLayout: null, touchLayoutLibrary: [],
   targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
   weaponSkins: { ...DEFAULT_WEAPON_SKINS },
@@ -42,6 +45,14 @@ try {
   if (!saved.perfV3) { saved.quality = 'medium'; saved.targetFps = 120; saved.perfV2 = true; saved.perfV3 = true; }
   if (!saved.clarityV1) { saved.resScale = 1.0; saved.autoDrs = false; saved.clarityV1 = true; }
   if (!saved.radarV2) { saved.radarZoom = 0.9; saved.radarV2 = true; }
+  const legacyGyro = Number.isFinite(+saved.gyroSens) ? +saved.gyroSens : 1.35;
+  if (saved.gyroSensX === undefined || saved.gyroSensX === null || !Number.isFinite(+saved.gyroSensX)) saved.gyroSensX = legacyGyro;
+  if (saved.gyroSensY === undefined || saved.gyroSensY === null || !Number.isFinite(+saved.gyroSensY)) saved.gyroSensY = legacyGyro;
+  if (isTabletDevice && !saved.ipadPerfV1) {
+    if ((saved.resScale ?? 1.0) >= 0.99) saved.resScale = 0.85;
+    saved.autoDrs = true;
+    saved.ipadPerfV1 = true;
+  }
   settings = { ...DEFAULTS, ...saved };
   settings.weaponSkins = { ...DEFAULT_WEAPON_SKINS, ...(saved.weaponSkins || {}) };
   settings.crosshair = { ...DEFAULTS.crosshair, ...(saved.crosshair || {}) };
@@ -210,10 +221,22 @@ function setupQuality() {
     scene.environment = wantEnv;
     hemiLight.intensity = q === 'high' ? 0.88 : 1.08;
   }
-  renderer.shadowMap.type = q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
-  // 高/均衡画质每帧同步更新阴影贴图：彻底消除人物 120Hz 移动但影子 40Hz 跳帧的割裂感，并抹平每 3 帧一次的锯齿耗时尖峰
-  shadowInterval = q === 'low' ? 2 : 1;
-  const smSize = q === 'low' ? 1024 : q === 'medium' ? 2048 : 3072;
+  const wantShadowType = isTabletDevice
+    ? (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
+    : (q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
+  if (renderer.shadowMap.type !== wantShadowType) {
+    renderer.shadowMap.type = wantShadowType;
+    scene.traverse(o => {
+      if (!o.material) return;
+      if (Array.isArray(o.material)) o.material.forEach(m => { if (m) m.needsUpdate = true; });
+      else o.material.needsUpdate = true;
+    });
+  }
+  // iPad 移动端阴影降频+降滤波采样以保 120Hz  GPU 预算；Mac 桌面版保持逐帧软阴影
+  shadowInterval = isTabletDevice ? (q === 'low' ? 3 : 2) : (q === 'low' ? 2 : 1);
+  const smSize = isTabletDevice
+    ? (q === 'low' ? 1024 : q === 'medium' ? 1536 : 2048)
+    : (q === 'low' ? 1024 : q === 'medium' ? 2048 : 3072);
   if (sun.shadow.mapSize.x !== smSize) {
     sun.shadow.mapSize.set(smSize, smSize);
     if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
@@ -538,7 +561,7 @@ function buildCmd(dt) {
   const k = settings.sens * 0.022 * DEG * zoomK;
   const [tdx, tdy] = touchCtl.consumeTouchLook();
   const isScoped = !!(game.local?.alive && game.local.zoom > 0);
-  const [gdxDeg, gdyDeg] = touchCtl.consumeGyroDeg(isScoped);
+  const [gdxDeg, gdyDeg] = touchCtl.consumeGyroDeg(isScoped, dt);
   const lookDX = mouse.dx + tdx;
   const lookDY = mouse.dy + tdy;
 
@@ -1548,12 +1571,17 @@ function settingsMenu(back) {
       <div class="seg" id="s-gyro">${[['always', '全程开启'], ['scope', '仅开镜开启'], ['off', '关闭']].map(([k, l]) => `<button data-gm="${k}" class="${(s.gyroMode || 'always') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <button type="button" class="bknife-btn" id="s-gyro-perm" style="margin-left:8px">授权 iPad 陀螺仪</button>
     </div>
-    <div class="row"><label>陀螺仪灵敏度</label>
-      <input type="range" id="s-gsens" min="0.2" max="4" step="0.05" value="${s.gyroSens ?? 1.35}">
-      <b id="s-gsenslbl" style="color:#7cc4ff;font-size:12px;min-width:42px">${(+(s.gyroSens ?? 1.35)).toFixed(2)}×</b>
+    <div class="row"><label>水平灵敏度 (左右)</label>
+      <input type="range" id="s-gsensx" min="0.1" max="5" step="0.05" value="${s.gyroSensX ?? s.gyroSens ?? 1.35}">
+      <b id="s-gsensxlbl" style="color:#7cc4ff;font-size:12px;min-width:44px">${(+(s.gyroSensX ?? s.gyroSens ?? 1.35)).toFixed(2)}×</b>
       <label style="width:auto;margin-left:14px"><input type="checkbox" id="s-ginvx" ${s.gyroInvertX ? 'checked' : ''}> 水平反转</label>
-      <label style="width:auto;margin-left:10px"><input type="checkbox" id="s-ginvy" ${s.gyroInvertY ? 'checked' : ''}> 垂直反转</label>
     </div>
+    <div class="row"><label>垂直灵敏度 (上下)</label>
+      <input type="range" id="s-gsensy" min="0.1" max="5" step="0.05" value="${s.gyroSensY ?? s.gyroSens ?? 1.35}">
+      <b id="s-gsensylbl" style="color:#7cc4ff;font-size:12px;min-width:44px">${(+(s.gyroSensY ?? s.gyroSens ?? 1.35)).toFixed(2)}×</b>
+      <label style="width:auto;margin-left:14px"><input type="checkbox" id="s-ginvy" ${s.gyroInvertY ? 'checked' : ''}> 垂直反转</label>
+    </div>
+    <div class="sub" style="margin:-4px 0 8px">💡 iPad Safari 默认锁定 60Hz：若帧率显示 <code>Safari 60Hz限帧</code>，请在系统「设置 → App → Safari 浏览器 → 高级 → Feature Flags」关闭 <code>Prefer Page Rendering Updates near 60fps</code> 后刷新解锁原生 120Hz。</div>
     <div class="row"><label>触屏键位布局</label>
       <div style="flex:1;display:flex;flex-direction:column;gap:6px">
         <div class="sub">当前：<b style="color:#ffd978">${laySummary}</b>（支持自由拖动含最底部栏在内的全部按键、单独拆开底栏、分享与导入键位码）</div>
@@ -1589,10 +1617,13 @@ function settingsMenu(back) {
     s.radarRotate = $('#s-rrot').checked; s.radarZoom = +$('#s-rz').value; s.showFps = $('#s-fps').checked;
     const rzl = $('#s-rzlbl'); if (rzl) rzl.textContent = `${s.radarZoom.toFixed(2).replace(/\.?0+$/, '')}×`;
     m.querySelectorAll('#s-rzpre button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.rzp - s.radarZoom) < 0.04));
-    s.gyroSens = +$('#s-gsens').value;
+    s.gyroSensX = +$('#s-gsensx').value;
+    s.gyroSensY = +$('#s-gsensy').value;
+    s.gyroSens = +((s.gyroSensX + s.gyroSensY) * 0.5).toFixed(2);
     s.gyroInvertX = $('#s-ginvx').checked;
     s.gyroInvertY = $('#s-ginvy').checked;
-    const gsl = $('#s-gsenslbl'); if (gsl) gsl.textContent = `${s.gyroSens.toFixed(2)}×`;
+    const gsxl = $('#s-gsensxlbl'); if (gsxl) gsxl.textContent = `${s.gyroSensX.toFixed(2)}×`;
+    const gsyl = $('#s-gsensylbl'); if (gsyl) gsyl.textContent = `${s.gyroSensY.toFixed(2)}×`;
     s.autoDrs = $('#s-drs').checked;
     const newRs = +$('#s-res').value;
     if (Math.abs(newRs - (s.resScale ?? 1)) > 0.001) { s.resScale = newRs; drsScale = 1; applyDpr(); syncResUi(); }
@@ -2034,17 +2065,21 @@ function updateSpotting(dt) {
 
 // ---------------- 120Hz 高精度渲染主循环（突破低电量浏览器节能模式 rAF 30 帧硬限制）----------------
 let last = performance.now(), fpsAcc = 0, fpsN = 0, lastRoundSeen = -1, frameCount = 0;
-let avgWorkMs = 1.5;
+let avgWorkMs = 1.5, avgFrameMs = 8.33;
 
 function renderStep(now) {
   const tWork0 = performance.now();
   let dt = Math.min(0.05, Math.max(0.0005, (now - last) / 1000)); last = now;
   frameCount++;
+  avgFrameMs = avgFrameMs * 0.92 + (dt * 1000) * 0.08;
   fpsAcc += dt; fpsN++;
   if (fpsAcc > 0.45) {
     const curFps = Math.round(fpsN / fpsAcc);
     const ms = (fpsAcc * 1000 / Math.max(1, fpsN)).toFixed(1);
-    fpsEl.textContent = settings.showFps ? `${curFps} FPS · ${ms}ms` : '';
+    const safariCapTag = (!isNativeApp() && !allowSoftwarePacer && (settings.targetFps ?? 120) >= 90 && rafNativeHz < 72 && curFps <= 64)
+      ? ' · Safari 60Hz限帧'
+      : '';
+    fpsEl.textContent = settings.showFps ? `${curFps} FPS · ${ms}ms${safariCapTag}` : '';
     fpsAcc = 0; fpsN = 0;
   }
 
@@ -2098,17 +2133,24 @@ function renderStep(now) {
     renderer.clearDepth();
     renderer.render(vm.scene, vm.camera);
   }
-  // 主动 flush WebGL 命令队列到 macOS Metal IOSurface，使 ProMotion 120Hz 合成器即时呈现新帧
-  glCtx?.flush?.();
+  // 主动 flush WebGL 命令队列仅用于原生 macOS Metal 桌面端，避免 Safari/iPad ANGLE 额外同步切片开销
+  if (isNativeApp()) glCtx?.flush?.();
   updateAllyMarkers(dt);
   updateClickHint();
 
-  // 仅当用户手动开启「低帧自动降分辨率」时才启用动态缩放，保证默认原生超清画面绝不发虚
+  // 开启「低帧自动降分辨率」时，按当前实际 VSync 刷新率预算动态微调渲染分辨率保流畅
   const workMs = performance.now() - tWork0;
   avgWorkMs = avgWorkMs * 0.92 + workMs * 0.08;
-  if (settings.autoDrs && state === 'playing' && (settings.targetFps ?? 120) >= 120 && (frameCount % 60 === 0)) {
-    if (avgWorkMs > 7.2 && drsScale > 0.72) { drsScale = Math.max(0.72, +(drsScale - 0.1).toFixed(2)); applyDpr(); }
-    else if (avgWorkMs < 3.5 && drsScale < 1.0) { drsScale = Math.min(1.0, +(drsScale + 0.05).toFixed(2)); applyDpr(); }
+  if (settings.autoDrs && state === 'playing' && (frameCount % 60 === 0)) {
+    const activeHz = rafNativeHz >= 88 ? Math.min(120, Math.max(90, rafNativeHz)) : 60;
+    const budgetMs = 1000 / activeHz;
+    if ((avgFrameMs > budgetMs * 1.18 || avgWorkMs > budgetMs * 0.82) && drsScale > 0.72) {
+      drsScale = Math.max(0.72, +(drsScale - 0.08).toFixed(2));
+      applyDpr();
+    } else if (avgFrameMs < budgetMs * 1.04 && avgWorkMs < budgetMs * 0.52 && drsScale < 1.0) {
+      drsScale = Math.min(1.0, +(drsScale + 0.05).toFixed(2));
+      applyDpr();
+    }
   }
 }
 
@@ -2189,7 +2231,7 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
         if (dtMs > 2 && dtMs < 120) {
           const hz = 1000 / dtMs;
           rafNativeHz = rafNativeHz * 0.85 + hz * 0.15;
-          const wantHigh = state === 'playing' && (settings.targetFps ?? 120) >= 90;
+          const wantHigh = allowSoftwarePacer && state === 'playing' && (settings.targetFps ?? 120) >= 90;
           if (wantHigh && dtMs > 13.8) throttledStreak++;
           else throttledStreak = 0;
           // 连续 10 帧确认浏览器处于 30Hz/60Hz 低电量锁帧时，才平滑切换至高精度补偿起搏器
@@ -2284,8 +2326,10 @@ window.__net = netMgr;
 window.__view = view;
 window.__touch = touchCtl;
 window.__perf = () => ({
-  avgWorkMs: +avgWorkMs.toFixed(2), drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
+  avgWorkMs: +avgWorkMs.toFixed(2), avgFrameMs: +avgFrameMs.toFixed(1), drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
   resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,
   pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
+  isTablet: isTabletDevice, isSafariWebKit, allowSoftwarePacer,
+  shadowType: renderer.shadowMap.type, shadowSize: sun.shadow.mapSize.x, shadowInterval,
   geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
 });
