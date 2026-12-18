@@ -1727,6 +1727,7 @@ function settingsMenu(back) {
       </div>
     </div>
     <h2 style="font-size:18px;margin-top:16px">📱 iPad 触屏与陀螺仪</h2>
+    <div class="row"><label>辅助瞄准 (准星吸附)</label><div class="seg" id="s-aimassist">${[[true, '开启（推荐）'], [false, '关闭']].map(([k, l]) => `<button data-aa="${k}" class="${(s.aimAssist ?? true) === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><label>触屏操控界面</label><div class="seg" id="s-touch">${[['auto', '自动识别 iPad'], ['on', '强制开启'], ['off', '关闭']].map(([k, l]) => `<button data-tm="${k}" class="${(s.touchMode || 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><label>陀螺仪模式</label>
       <div class="seg" id="s-gyro">${[['always', '全程开启'], ['scope', '仅开镜开启'], ['off', '关闭']].map(([k, l]) => `<button data-gm="${k}" class="${(s.gyroMode || 'always') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -1826,6 +1827,11 @@ function settingsMenu(back) {
   m.querySelectorAll('#s-fpscap button').forEach(b => b.onclick = () => { s.targetFps = +b.dataset.fps; m.querySelectorAll('#s-fpscap button').forEach(x => x.classList.toggle('on', x === b)); saveSettings(); restartLoop(); });
   m.querySelectorAll('#s-q button').forEach(b => b.onclick = () => { s.quality = b.dataset.q; m.querySelectorAll('#s-q button').forEach(x => x.classList.toggle('on', x === b)); setupQuality(); });
   m.querySelectorAll('#s-char button').forEach(b => b.onclick = () => { s.characterStyle = b.dataset.cs; m.querySelectorAll('#s-char button').forEach(x => x.classList.toggle('on', x === b)); game.setCharacterStyle(s.characterStyle); saveSettings(); });
+  m.querySelectorAll('#s-aimassist button').forEach(b => b.onclick = () => {
+    s.aimAssist = b.dataset.aa === 'true';
+    m.querySelectorAll('#s-aimassist button').forEach(x => x.classList.toggle('on', x === b));
+    saveSettings();
+  });
   m.querySelectorAll('#s-touch button').forEach(b => b.onclick = () => {
     s.touchMode = b.dataset.tm;
     m.querySelectorAll('#s-touch button').forEach(x => x.classList.toggle('on', x === b));
