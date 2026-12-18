@@ -1161,12 +1161,12 @@ export class TouchGyroController {
         dUp = wx;
         if (space === 'player' && this._gyroHasGrav) {
           const overheadBlend = uz < -0.35 ? clamp((-0.35 - uz) / 0.35, 0, 1) : 0;
-          const worldYaw = -(wy * uy + wz * uz);
+          const worldYaw = wx * ux + wy * uy + wz * uz;
           const mag = Math.hypot(wy, wz);
           const playerYaw = clamp(worldYaw * 1.41, -mag, mag);
-          dRight = playerYaw * (1 - overheadBlend) + (-wy) * overheadBlend;
+          dRight = playerYaw * (1 - overheadBlend) + wy * overheadBlend;
         } else {
-          dRight = -wy;
+          dRight = wy;
         }
       }
       this._gyroDiag = { ang, space, hasGrav: this._gyroHasGrav, ux, uy, uz, rx, ry, rz, wx, wy, wz, dRight, dUp, cal: hasCal };
@@ -1247,26 +1247,33 @@ export class TouchGyroController {
 
   _screenAngleDeg() {
     const norm = (a) => ((Math.round(a / 90) * 90) % 360 + 360) % 360;
-    const winAng = typeof window.orientation === 'number' ? norm(window.orientation) : null;
+    let ang = 0;
     if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number') {
-      const na = norm(screen.orientation.angle);
-      if (na === 0 && innerWidth > innerHeight && this._isAppleMobile) {
-        if (winAng === 90 || winAng === 270) { this._lastLandscapeAng = winAng; return winAng; }
-        if (this._gyroHasGrav) {
-          const { x, y } = this._grav;
-          if (Math.abs(x) > Math.abs(y) + 0.15 && Math.abs(x) > 0.25) {
-            this._lastLandscapeAng = x > 0 ? 90 : 270;
-          } else if (Math.abs(y) > Math.abs(x) + 0.35 && Math.abs(y) > 0.5) {
-            return y > 0 ? 0 : 180;
-          }
-          if (this._lastLandscapeAng) return this._lastLandscapeAng;
-        }
-        return 90;
-      }
-      return na;
+      ang = norm(screen.orientation.angle);
+    } else if (typeof window !== 'undefined' && typeof window.orientation === 'number') {
+      ang = norm(window.orientation);
+    } else if (typeof innerWidth !== 'undefined' && typeof innerHeight !== 'undefined') {
+      ang = innerWidth > innerHeight ? 90 : 0;
     }
-    if (winAng !== null) return winAng;
-    return innerWidth >= innerHeight ? 90 : 0;
+
+    // 修复 iPadOS Stage Manager / Safari 中横屏时 ang 依旧返回 0 的严重 Bug
+    if (ang === 0 && typeof innerWidth !== 'undefined' && innerWidth > innerHeight && this._isAppleMobile) {
+      if (this._gyroHasGrav) {
+        const { x, y } = this._grav;
+        // 如果重力主要在 X 轴上，说明设备是横屏持握。
+        // iOS 中 ag 被 sign=-1 翻转后代表“抵抗重力的支持力”（即永远指向上方）。
+        // Home 键在右（Landscape Primary）：物理 X 指向上，所以 x > 0。此时应为 90 度。
+        // Home 键在左（Landscape Secondary）：物理 X 指向下，所以 x < 0。此时应为 270 度。
+        if (Math.abs(x) > Math.abs(y) + 0.15 && Math.abs(x) > 0.25) {
+          this._lastLandscapeAng = x > 0 ? 90 : 270;
+        } else if (Math.abs(y) > Math.abs(x) + 0.35 && Math.abs(y) > 0.5) {
+          return y > 0 ? 0 : 180;
+        }
+        if (this._lastLandscapeAng) return this._lastLandscapeAng;
+      }
+      return 90; // 强制兜底横屏
+    }
+    return ang;
   }
 
   updateGyroPill() {
