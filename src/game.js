@@ -326,16 +326,19 @@ export class Game {
         if (err > 150) me.pos.copy(me._authPos);
         else if (err > 1.8) me.pos.lerp(me._authPos, Math.min(1, 1 - Math.exp(-dt * 15)));
       }
-      // 本地即时开镜、大狙禁跳镜与 0ms 客户端开火预测（消除跨网 1×RTT 开枪音画延迟）
+      // 本地即时开镜、狙击枪禁跳镜与 0ms 客户端开火预测（消除跨网 1×RTT 开枪音画延迟）
       const w = me.activeWeapon();
       const it = me.activeItem();
-      const awpAir = !!(w && w.id === 'awp' && (!me.onGround || me.jumped || (!this.freeze && localCmd.jump)));
-      if (awpAir) { me.zoom = 0; me.rezoom = 0; }
+      const sniperAir = !!(w && w.scoped && (!me.onGround || me.jumped || (!this.freeze && localCmd.jump)));
+      if (sniperAir) { me.zoom = 0; me.rezoom = 0; }
       const pressed1 = localCmd.attack && !me.attackHeld;
       const pressed2 = localCmd.attack2 && !me.attack2Held;
       me.attackHeld = localCmd.attack; me.attack2Held = localCmd.attack2;
-      if (w && w.scoped && pressed2 && me.reloadUntil === 0 && this.time >= me.drawUntil && !awpAir) {
-        me.zoom = (me.zoom + 1) % 3; this.onZoom(me);
+      if (w && w.scoped && pressed2 && me.reloadUntil === 0 && this.time >= me.drawUntil && !sniperAir) {
+        me.zoom = (me.zoom + 1) % 3;
+        me._predZoomPending = Math.min(4, (me._predZoomPending || 0) + 1);
+        me._predZoomAt = performance.now();
+        this.onZoom(me);
       }
       if (!this.freeze && this.phase === 'live' && w && (w.slot === 'primary' || w.slot === 'secondary')) {
         const wantFire = w.auto ? localCmd.attack : pressed1;
@@ -1219,7 +1222,26 @@ export class Game {
     else if (Math.random() < 0.3 && p.team === this.local.team) this.radio(p, 'Reloading!');
     if (this.netRole === 'host') this.net?.emitEvent({ kind: 'reload', pid: p.id, wid: w.id });
   }
-  onZoom(p) { if (p === this.fpPlayer()) this.audio.play('zoom', { vol: 0.22 }); }
+  onZoom(p) {
+    if (!p) return;
+    const fp = this.fpPlayer();
+    if (p === fp) {
+      this.audio.play('zoom', { vol: 0.26, jitter: 0.03 });
+    } else {
+      const refPos = fp ? fp.pos : this.local?.pos;
+      const range = 1600;
+      const d = refPos ? p.pos.distanceTo(refPos) : 0;
+      if (d < range) {
+        const k = d / range;
+        const vol = Math.pow(1 - k, 1.45) * 0.92 + 0.06;
+        const muffle = k > 0.25 ? Math.max(1200, 14000 * Math.pow(1 - k, 1.8)) : 0;
+        this.audio.play('zoom', { pos: p.eyePos(_shotEye), vol, jitter: 0.04, ref: 1e5, rolloff: 0.0001, range, muffle });
+      }
+    }
+    if (this.netRole === 'host') {
+      this.net?.emitEvent({ kind: 'zoom', pid: p.id, zoom: p.zoom || 0 });
+    }
+  }
   onKnife(p, heavy) {
     if (p === this.fpPlayer()) { this.vm?.knife(heavy); this.audio.play('whoosh', { vol: 0.6, jitter: 0.2 }); }
     else this.audio.play('whoosh', { pos: p.pos, vol: 0.6 });

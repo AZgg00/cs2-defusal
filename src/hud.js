@@ -5,6 +5,34 @@ import { WEAPONS, GEAR, BUY_MENU, TEAM_NAME, ROUND, KNIFE_LIST, KNIFE_FINISHES, 
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
+function bindCloseTap(el, fn) {
+  if (!el) return;
+  let tx = 0, ty = 0, tid = null, moved = false, lastTap = 0;
+  const run = () => {
+    const now = performance.now();
+    if (now - lastTap < 400) return;
+    lastTap = now;
+    fn();
+  };
+  el.addEventListener('touchstart', (e) => {
+    const t = e.changedTouches[0]; if (!t) return;
+    tid = t.identifier; tx = t.clientX; ty = t.clientY; moved = false;
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    for (const t of e.changedTouches) {
+      if (t.identifier === tid && Math.hypot(t.clientX - tx, t.clientY - ty) > 16) moved = true;
+    }
+  }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    for (const t of e.changedTouches) {
+      if (t.identifier === tid) {
+        tid = null;
+        if (!moved) { if (e.cancelable) e.preventDefault(); run(); }
+      }
+    }
+  }, { passive: false });
+  el.addEventListener('click', (e) => { e.preventDefault(); run(); });
+}
 
 const ICON = {
   health: '<svg viewBox="0 0 24 24"><path d="M9 2h6v7h7v6h-7v7H9v-7H2V9h7z" fill="currentColor"/></svg>',
@@ -612,9 +640,14 @@ export class HUD {
     this.ovMode = mode;
     this.overview.className = 'overview' + (mode ? ' ' + mode : ' hidden');
     this.radarWrap.style.visibility = mode === 'tab' ? 'hidden' : '';
-    this.overviewTitle.innerHTML = mode === 'big' ? '沙城 · 全图 <small>M 关闭</small>' : '';
+    this.overviewTitle.innerHTML = mode === 'big'
+      ? '沙城 · 全图 <small>M 关闭</small><button type="button" class="bknife-btn primary ov-close" id="ov-close">✕ 关闭</button>'
+      : '';
+    const ovClose = $('#ov-close', this.overviewTitle);
+    if (ovClose) bindCloseTap(ovClose, () => this.toggleMap(false));
     this._ovT = 0;
     if (mode) this.drawOverview(this.game.fpPlayer?.() || this.game.local, {});
+    this.onModalChange?.();
   }
   // 全图总览：不旋转、北朝上，标出全部队友位置/名字/朝向、已暴露敌人、炸弹与自己
   drawOverview(target) {
@@ -685,7 +718,7 @@ export class HUD {
     let head = '';
     if (final || g.phase === 'gameover') {
       const myScore = g.scores[me.team], op = g.scores[me.team === 'T' ? 'CT' : 'T'];
-      head = `<div class="final-title">${myScore > op ? '胜利' : myScore < op ? '失败' : '平局'} <span>${myScore} : ${op}</span></div><button class="btn" id="btn-again">返回主菜单</button>`;
+      head = `<div class="final-title">${myScore > op ? '胜利' : myScore < op ? '失败' : '平局'} <span>${myScore} : ${op}</span></div><button type="button" class="btn" id="btn-again">返回主菜单</button>`;
     }
     this.board.innerHTML = `${head}
       <div class="sb-head"><div class="map">沙城 · 爆破模式 · 竞技 MR12</div><div class="hist">${hist}</div></div>
@@ -693,7 +726,7 @@ export class HUD {
       <table><thead><tr><th class="nm">玩家</th><th>金钱</th><th>击杀</th><th>助攻</th><th>死亡</th><th>MVP</th><th>得分</th><th>延迟</th></tr></thead>
       <tbody>${team(t).map(row).join('')}</tbody></table></div>`).join('')}`;
     const btn = $('#btn-again', this.board);
-    if (btn) btn.onclick = () => this.onQuit?.();
+    if (btn) bindCloseTap(btn, () => this.onQuit?.());
   }
 
   // ------------------------------------------------------------------
@@ -705,6 +738,7 @@ export class HUD {
     this.buyEl.classList.toggle('hidden', !show);
     this.buyCat = -1;
     if (show) this.renderBuy();
+    this.onModalChange?.();
     return show;
   }
   get buyOpen() { return !this.buyEl.classList.contains('hidden'); }
@@ -731,7 +765,7 @@ export class HUD {
       return `<button class="brefund ${ok ? '' : 'used'}" data-ri="${i}" ${ok ? '' : 'disabled'} title="${ok ? '撤回并全额退款' : '已使用/已丢弃，无法撤回'}"><span>${it?.name || e.id}</span><b>$${e.price}</b><i>${ok ? '↩ 撤回' : '不可撤回'}</i></button>`;
     }).join('') : '<span class="bnone">本回合尚未购买任何物品</span>';
     const anyRefund = bought.some(e => g.canRefund(me, e));
-    this.buyEl.innerHTML = `<div class="btitle"><span>购买菜单</span><span class="bmoney">$${me.money}</span><span class="bmin">下回合最低 $${g.minNextMoney(me)}</span><span class="btime"></span></div><div class="bcols">${cols}</div><div class="bbought"><span class="blbl">本回合已购买</span><div class="blist">${boughtHtml}</div>${anyRefund ? '<button class="brefund-all" id="refund-all">↩ 全部撤回</button>' : ''}</div><div class="bfoot"><span>点击购买 · 右键已购物品或点「撤回」退款 · 数字键 [类别][物品] 快速购买 · B / Esc 关闭</span><button class="bknife-btn covert" id="open-knives">🔥 武器隐秘红皮 / ★ CS2 刀具库 [K]</button></div>`;
+    this.buyEl.innerHTML = `<div class="btitle"><span>购买菜单</span><span class="bmoney">$${me.money}</span><span class="bmin">下回合最低 $${g.minNextMoney(me)}</span><span class="btime"></span><button type="button" class="bknife-btn primary" id="b-close-top" style="margin-left:10px">✕ 关闭</button></div><div class="bcols">${cols}</div><div class="bbought"><span class="blbl">本回合已购买</span><div class="blist">${boughtHtml}</div>${anyRefund ? '<button type="button" class="brefund-all" id="refund-all">↩ 全部撤回</button>' : ''}</div><div class="bfoot"><span>点击购买 · 右键已购物品或点「撤回」退款 · 数字键 [类别][物品] 快速购买 · B / Esc 关闭</span><div class="kacts"><button type="button" class="bknife-btn covert" id="open-knives">🔥 武器隐秘红皮 / ★ CS2 刀具库 [K]</button><button type="button" class="bknife-btn primary" id="b-close">完成 / 返回</button></div></div>`;
     this.buyEl.querySelectorAll('.bitem').forEach(b => {
       b.onclick = () => { if (g.requestBuy ? g.requestBuy(me, b.dataset.id) : g.buy(me, b.dataset.id)) this.renderBuy(); };
       // CS2：在购买菜单里右键已购买的物品即可卖回
@@ -760,6 +794,9 @@ export class HUD {
     };
     const kb = $('#open-knives', this.buyEl);
     if (kb) kb.onclick = () => { this.toggleBuy(false); this.toggleKnives(true); };
+    const closeBuy = () => { if (this.onCloseBuy) this.onCloseBuy(); else this.toggleBuy(false); };
+    bindCloseTap($('#b-close', this.buyEl), closeBuy);
+    bindCloseTap($('#b-close-top', this.buyEl), closeBuy);
   }
   renderBuyMoney() {
     const g = this.game;
@@ -800,6 +837,7 @@ export class HUD {
     } else {
       g.restoreViewWeapon?.();
     }
+    this.onModalChange?.();
     return show;
   }
   renderKnives() {
@@ -816,6 +854,7 @@ export class HUD {
           <button class="${charStyle !== 'classic' ? 'on' : ''}" data-cs="realistic">写实人体</button>
           <button class="${charStyle === 'classic' ? 'on' : ''}" data-cs="classic">经典原版</button>
         </div>
+        <button type="button" class="bknife-btn primary" id="k-close-top">✕ 完成</button>
       </div>`;
 
     if (tab === 'skins') {
@@ -913,8 +952,8 @@ export class HUD {
     });
     const insp = $('#k-inspect', this.knifeEl);
     if (insp) insp.onclick = () => { g.vm && (g.vm.drawT = 1, g.vm.inspect()); g.playKnifeInspect?.(me); };
-    const cls = $('#k-close', this.knifeEl);
-    if (cls) cls.onclick = () => this.onCloseKnives?.();
+    bindCloseTap($('#k-close', this.knifeEl), () => this.onCloseKnives?.());
+    bindCloseTap($('#k-close-top', this.knifeEl), () => this.onCloseKnives?.());
   }
   _applyWeaponSkin(gid, sid, applyAll = false) {
     const g = this.game, me = g.local;

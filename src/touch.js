@@ -8,6 +8,175 @@
 import { WEAPONS } from './config.js';
 
 const DEG = Math.PI / 180;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+export const TOUCH_LAYOUT_ITEMS = [
+  { key: 'joy', sel: '#t-joy-base', label: '左移动摇杆' },
+  { key: 'top', sel: '#t-topbar', label: '顶部快捷栏' },
+  { key: 'fl', sel: '#tb-fire-l', label: '左上开火键' },
+  { key: 'wk', sel: '#tb-walk', label: '静步开关' },
+  { key: 'fr', sel: '#tb-fire-r', label: '主开火键(拖动压枪)' },
+  { key: 'sc', sel: '#tb-scope', label: '开镜 / 重刀' },
+  { key: 'jp', sel: '#tb-jump', label: '跳跃' },
+  { key: 'dk', sel: '#tb-duck', label: '下蹲' },
+  { key: 'rl', sel: '#tb-reload', label: '换弹' },
+  { key: 'cx', sel: '#tb-ctx', label: '拾取 / 拆包 / 安包' },
+  { key: 'wb', sel: '#t-wbar', label: '底部武器栏(整体)' },
+  { key: 'wp', sel: '#tb-w-pri', label: '1 主武器', split: true },
+  { key: 'ws', sel: '#tb-w-sec', label: '2 副武器', split: true },
+  { key: 'wkf', sel: '#tb-w-knf', label: '3 近战刀', split: true },
+  { key: 'wc4', sel: '#tw-c4', label: '5 C4 炸弹', split: true },
+  { key: 'nhe', sel: '#tn-he', label: '高爆手雷', split: true },
+  { key: 'nfl', sel: '#tn-flash', label: '闪光弹', split: true },
+  { key: 'nsm', sel: '#tn-smoke', label: '烟雾弹', split: true },
+  { key: 'nfi', sel: '#tn-fire', label: '燃烧弹', split: true },
+  { key: 'drp', sel: '#tb-drop', label: '丢弃武器', split: true },
+  { key: 'ins', sel: '#tb-insp', label: '检视武器', split: true },
+];
+const ITEM_MAP = Object.fromEntries(TOUCH_LAYOUT_ITEMS.map(it => [it.key, it]));
+
+export const DEFAULT_SPLIT_POS = {
+  wp: [0.16, 0.935],
+  ws: [0.25, 0.935],
+  wkf: [0.33, 0.935],
+  wc4: [0.40, 0.935],
+  nhe: [0.47, 0.935],
+  nfl: [0.53, 0.935],
+  nsm: [0.59, 0.935],
+  nfi: [0.65, 0.935],
+  drp: [0.72, 0.935],
+  ins: [0.79, 0.935],
+};
+
+export function normalizeTouchLayout(raw) {
+  const out = { v: 1, split: !!(raw && raw.split), items: {} };
+  const src = raw && typeof raw.items === 'object' && raw.items ? raw.items : {};
+  for (const key of Object.keys(src)) {
+    if (!hasOwn(ITEM_MAP, key)) continue;
+    const it = src[key];
+    if (!it || typeof it !== 'object') continue;
+    const x = Number(it.x), y = Number(it.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const s = Number.isFinite(Number(it.s)) ? clamp(Number(it.s), 0.65, 1.6) : 1;
+    const a = Number.isFinite(Number(it.a)) ? clamp(Number(it.a), 0.35, 1) : 1;
+    out.items[key] = {
+      x: +clamp(x, 0.03, 0.97).toFixed(4),
+      y: +clamp(y, 0.03, 0.97).toFixed(4),
+      s: +s.toFixed(2),
+      a: +a.toFixed(2),
+    };
+  }
+  return out;
+}
+
+export function encodeTouchLayout(raw) {
+  const lay = normalizeTouchLayout(raw);
+  const k = {};
+  for (const [key, cfg] of Object.entries(lay.items)) {
+    const meta = ITEM_MAP[key];
+    if (!meta) continue;
+    if (lay.split && key === 'wb') continue;
+    if (!lay.split && meta.split) continue;
+    const arr = [
+      Math.round(cfg.x * 1000),
+      Math.round(cfg.y * 1000),
+      Math.round(cfg.s * 100),
+      Math.round(cfg.a * 100),
+    ];
+    while (arr.length > 2 && arr[arr.length - 1] === 100) arr.pop();
+    k[key] = arr;
+  }
+  const json = JSON.stringify({ v: 1, sp: lay.split ? 1 : 0, k });
+  const b64 = btoa(json).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `DF1-${b64}`;
+}
+
+export function decodeTouchLayout(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.replace(/\s+/g, '');
+  if (!s.startsWith('DF1-') || s.length > 4096) return null;
+  try {
+    let b64 = s.slice(4).replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const obj = JSON.parse(atob(b64));
+    if (!obj || obj.v !== 1 || !obj.k || typeof obj.k !== 'object') return null;
+    const items = {};
+    for (const [key, val] of Object.entries(obj.k)) {
+      if (!hasOwn(ITEM_MAP, key) || !Array.isArray(val) || val.length < 2) continue;
+      const x = Number(val[0]) / 1000;
+      const y = Number(val[1]) / 1000;
+      const sc = val.length >= 3 ? Number(val[2]) / 100 : 1;
+      const al = val.length >= 4 ? Number(val[3]) / 100 : 1;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      items[key] = { x, y, s: sc, a: al };
+    }
+    return normalizeTouchLayout({ v: 1, split: !!obj.sp, items });
+  } catch {
+    return null;
+  }
+}
+
+const makePreset = (id, name, desc, rawLayout) => {
+  const layout = normalizeTouchLayout(rawLayout);
+  return { id, name, desc, tag: '官方', layout, code: encodeTouchLayout(layout) };
+};
+
+export const BUILTIN_TOUCH_PRESETS = [
+  makePreset('preset-default', '标准默认（合并底栏）', '官方推荐平衡布局，底部武器与投掷物保持一整行居中', { v: 1, split: false, items: {} }),
+  makePreset('preset-split', '底栏独立拆开（原位起手）', '保留其它按钮位置，仅将底部武器与 4 种投掷物拆为 10 个独立可拖按键', {
+    v: 1,
+    split: true,
+    items: Object.fromEntries(Object.entries(DEFAULT_SPLIT_POS).map(([k, [x, y]]) => [k, { x, y, s: 1, a: 1 }])),
+  }),
+  makePreset('preset-gyro-sniper', '陀螺仪狙击（拆开底栏）', '放大主开火与开镜，4 种投掷物独立置右上易点区，适合陀螺仪跟枪甩狙', {
+    v: 1,
+    split: true,
+    items: {
+      fl: { x: 0.08, y: 0.38, s: 1.05, a: 0.9 },
+      wk: { x: 0.16, y: 0.42, s: 0.95, a: 0.85 },
+      fr: { x: 0.81, y: 0.72, s: 1.15, a: 0.95 },
+      sc: { x: 0.93, y: 0.62, s: 1.15, a: 0.95 },
+      jp: { x: 0.93, y: 0.76, s: 1, a: 0.95 },
+      dk: { x: 0.92, y: 0.88, s: 1, a: 0.95 },
+      rl: { x: 0.72, y: 0.81, s: 0.95, a: 0.9 },
+      wp: { x: 0.24, y: 0.93, s: 1, a: 0.95 },
+      ws: { x: 0.33, y: 0.93, s: 1, a: 0.95 },
+      wkf: { x: 0.41, y: 0.93, s: 1, a: 0.95 },
+      wc4: { x: 0.48, y: 0.93, s: 0.95, a: 0.95 },
+      nhe: { x: 0.75, y: 0.25, s: 1.05, a: 0.9 },
+      nfl: { x: 0.81, y: 0.25, s: 1.05, a: 0.9 },
+      nsm: { x: 0.87, y: 0.25, s: 1.05, a: 0.9 },
+      nfi: { x: 0.93, y: 0.25, s: 1.05, a: 0.9 },
+      drp: { x: 0.56, y: 0.93, s: 0.95, a: 0.88 },
+      ins: { x: 0.63, y: 0.93, s: 0.95, a: 0.88 },
+    },
+  }),
+  makePreset('preset-claw4', '四指爪式竞技（独立拆键）', '左上食指双开火，右上开镜/跳跃，手雷与检视/丢枪贴近指尖独立摆放', {
+    v: 1,
+    split: true,
+    items: {
+      fl: { x: 0.08, y: 0.41, s: 1.2, a: 0.95 },
+      wk: { x: 0.16, y: 0.46, s: 0.95, a: 0.85 },
+      fr: { x: 0.80, y: 0.75, s: 1.1, a: 0.95 },
+      sc: { x: 0.92, y: 0.34, s: 1.15, a: 0.95 },
+      jp: { x: 0.92, y: 0.56, s: 1.05, a: 0.95 },
+      dk: { x: 0.92, y: 0.74, s: 1, a: 0.95 },
+      rl: { x: 0.82, y: 0.90, s: 1, a: 0.95 },
+      cx: { x: 0.72, y: 0.66, s: 1.05, a: 0.95 },
+      wp: { x: 0.31, y: 0.93, s: 1, a: 0.95 },
+      ws: { x: 0.40, y: 0.93, s: 1, a: 0.95 },
+      wkf: { x: 0.48, y: 0.93, s: 1, a: 0.95 },
+      wc4: { x: 0.55, y: 0.93, s: 0.95, a: 0.95 },
+      nhe: { x: 0.62, y: 0.93, s: 1.05, a: 0.95 },
+      nfl: { x: 0.68, y: 0.93, s: 1.05, a: 0.95 },
+      nsm: { x: 0.73, y: 0.80, s: 1.05, a: 0.95 },
+      nfi: { x: 0.80, y: 0.60, s: 1.05, a: 0.95 },
+      drp: { x: 0.22, y: 0.81, s: 0.95, a: 0.88 },
+      ins: { x: 0.29, y: 0.81, s: 0.95, a: 0.88 },
+    },
+  }),
+];
 
 export function detectTouchTablet() {
   if (typeof window === 'undefined') return false;
@@ -54,6 +223,10 @@ export class TouchGyroController {
     this.gyroDY = 0;
     this._lastMotionAt = 0;
     this._prevOrient = null;
+    this.editing = false;
+    this._lastInMatch = false;
+    this._joyRest = null;
+    this._joyScale = 1;
 
     // 多指触控追踪
     this._joyTouchId = null;
@@ -64,6 +237,7 @@ export class TouchGyroController {
     this._fireLast = { x: 0, y: 0 };
 
     this.buildDOM();
+    this.applyLayout(this.settings.touchLayout);
     this.syncVisibility();
     if (this.gyroSupported && window.isSecureContext) this.startGyroListener();
   }
@@ -76,9 +250,10 @@ export class TouchGyroController {
   }
 
   syncVisibility(inMatch = false) {
+    this._lastInMatch = inMatch;
     this.active = this.shouldShowTouch();
     document.body.classList.toggle('touch-mode', this.active);
-    this.root.classList.toggle('hidden', !(this.active && inMatch));
+    this.root.classList.toggle('hidden', this.editing ? false : !(this.active && inMatch));
     this.updateGyroPill();
   }
 
@@ -90,6 +265,13 @@ export class TouchGyroController {
     this.gyroDX = 0; this.gyroDY = 0;
     this._joyTouchId = null; this._lookTouchId = null; this._fireTouchId = null;
     if (this.joyKnob) this.joyKnob.style.transform = 'translate(-50%, -50%)';
+    if (this.joyBase) {
+      this.joyBase.classList.remove('active');
+      if (this._joyRest) {
+        this.joyBase.style.left = (this._joyRest.x * 100).toFixed(2) + '%';
+        this.joyBase.style.top = (this._joyRest.y * 100).toFixed(2) + '%';
+      }
+    }
   }
 
   buildDOM() {
@@ -97,6 +279,7 @@ export class TouchGyroController {
     root.id = 'touch-ui';
     root.className = 'touch-ui hidden';
     root.innerHTML = `
+      <div class="te-backdrop"></div>
       <!-- 左半屏虚拟摇杆区 + 右半屏自由划屏视角区 -->
       <div class="t-joy-zone" id="t-joy-zone">
         <div class="t-joy-base" id="t-joy-base">
@@ -107,7 +290,7 @@ export class TouchGyroController {
       <div class="t-look-zone" id="t-look-zone"></div>
 
       <!-- 顶部快捷功能条（购买 / 红皮刀库 / 陀螺仪 / 地图 / 计分板 / 暂停） -->
-      <div class="t-topbar">
+      <div class="t-topbar" id="t-topbar">
         <button type="button" class="t-pill buy" id="tb-buy">🛒 购买</button>
         <button type="button" class="t-pill cov" id="tb-armory">🔥 红皮/刀</button>
         <button type="button" class="t-pill gyro" id="tb-gyro">🎯 陀螺仪</button>
@@ -128,11 +311,11 @@ export class TouchGyroController {
       <button type="button" class="t-btn t-reload" id="tb-reload">🔄<span>换弹</span></button>
       <button type="button" class="t-btn t-ctx hidden" id="tb-ctx">🖐<span id="tb-ctx-lbl">拾取</span></button>
 
-      <!-- 底部武器直切栏 + 4 种投掷物独立直切按钮 -->
+      <!-- 底部武器直切栏 + 4 种投掷物独立直切按钮（支持整体拖动或拆开为 10 个独立按键） -->
       <div class="t-wbar" id="t-wbar">
-        <button type="button" class="tw-slot" data-slot="primary"><b>1</b><span id="tw-pri">主武</span></button>
-        <button type="button" class="tw-slot" data-slot="secondary"><b>2</b><span id="tw-sec">副武</span></button>
-        <button type="button" class="tw-slot" data-slot="knife"><b>3</b><span id="tw-knf">刀</span></button>
+        <button type="button" class="tw-slot" data-slot="primary" id="tb-w-pri"><b>1</b><span id="tw-pri">主武</span></button>
+        <button type="button" class="tw-slot" data-slot="secondary" id="tb-w-sec"><b>2</b><span id="tw-sec">副武</span></button>
+        <button type="button" class="tw-slot" data-slot="knife" id="tb-w-knf"><b>3</b><span id="tw-knf">刀</span></button>
         <button type="button" class="tw-slot hidden" data-slot="c4" id="tw-c4"><b>5</b><span>C4</span></button>
         <i class="tw-sep"></i>
         <button type="button" class="tw-nade" data-nade="he" id="tn-he">雷</button>
@@ -189,31 +372,44 @@ export class TouchGyroController {
     // 1. 左摇杆多点触控
     const JOY_R = 64;
     this.joyZone.addEventListener('touchstart', e => {
+      if (this.editing) return;
       stop(e);
       this.onAction('audioInit');
       if (this._joyTouchId !== null) return;
       const t = e.changedTouches[0];
       this._joyTouchId = t.identifier;
-      const rect = this.joyZone.getBoundingClientRect();
-      const ox = Math.max(84, Math.min(rect.width - 70, t.clientX - rect.left));
-      const oy = Math.max(70, Math.min(rect.height - 70, t.clientY - rect.top));
-      this._joyOrigin = { x: rect.left + ox, y: rect.top + oy };
-      this.joyBase.style.left = ox + 'px';
-      this.joyBase.style.top = oy + 'px';
+      const sc = this._joyScale || 1;
+      const fixedMode = this.joyBase.classList.contains('t-cpos');
+      if (fixedMode) {
+        const ox = clamp(t.clientX, 74 * sc, innerWidth - 64 * sc);
+        const oy = clamp(t.clientY, 64 * sc, innerHeight - 64 * sc);
+        this._joyOrigin = { x: ox, y: oy };
+        this.joyBase.style.left = ox.toFixed(1) + 'px';
+        this.joyBase.style.top = oy.toFixed(1) + 'px';
+      } else {
+        const rect = this.joyZone.getBoundingClientRect();
+        const ox = Math.max(84, Math.min(rect.width - 70, t.clientX - rect.left));
+        const oy = Math.max(70, Math.min(rect.height - 70, t.clientY - rect.top));
+        this._joyOrigin = { x: rect.left + ox, y: rect.top + oy };
+        this.joyBase.style.left = ox + 'px';
+        this.joyBase.style.top = oy + 'px';
+      }
       this.joyBase.classList.add('active');
       this.joyKnob.style.transform = 'translate(-50%, -50%)';
       this.moveX = 0; this.moveY = 0; this.joyWalk = false;
     }, { passive: false });
 
     const updateJoy = (t) => {
+      const sc = this._joyScale || 1;
+      const maxR = JOY_R * sc;
       const dx = t.clientX - this._joyOrigin.x;
       const dy = t.clientY - this._joyOrigin.y;
       const dist = Math.hypot(dx, dy);
-      const clamped = Math.min(JOY_R, dist);
+      const clamped = Math.min(maxR, dist);
       const ang = Math.atan2(dy, dx);
-      const kx = Math.cos(ang) * clamped, ky = Math.sin(ang) * clamped;
+      const kx = (Math.cos(ang) * clamped) / sc, ky = (Math.sin(ang) * clamped) / sc;
       this.joyKnob.style.transform = `translate(calc(-50% + ${kx.toFixed(1)}px), calc(-50% + ${ky.toFixed(1)}px))`;
-      const norm = dist / JOY_R;
+      const norm = dist / maxR;
       if (norm < 0.12) {
         this.moveX = 0; this.moveY = 0; this.joyWalk = false;
       } else {
@@ -224,17 +420,23 @@ export class TouchGyroController {
     };
 
     this.joyZone.addEventListener('touchmove', e => {
+      if (this.editing) return;
       stop(e);
       for (const t of e.changedTouches) if (t.identifier === this._joyTouchId) updateJoy(t);
     }, { passive: false });
 
     const endJoy = e => {
+      if (this.editing) return;
       for (const t of e.changedTouches) {
         if (t.identifier === this._joyTouchId) {
           this._joyTouchId = null;
           this.moveX = 0; this.moveY = 0; this.joyWalk = false;
           this.joyKnob.style.transform = 'translate(-50%, -50%)';
           this.joyBase.classList.remove('active');
+          if (this._joyRest) {
+            this.joyBase.style.left = (this._joyRest.x * 100).toFixed(2) + '%';
+            this.joyBase.style.top = (this._joyRest.y * 100).toFixed(2) + '%';
+          }
         }
       }
     };
@@ -244,6 +446,7 @@ export class TouchGyroController {
     // 2. 右半屏自由划屏瞄准（观战死亡时轻点切换观战队友）
     let lookStartAt = 0, lookMoved = 0;
     this.lookZone.addEventListener('touchstart', e => {
+      if (this.editing) return;
       stop(e);
       this.onAction('audioInit');
       if (this._lookTouchId !== null) return;
@@ -255,6 +458,7 @@ export class TouchGyroController {
     }, { passive: false });
 
     this.lookZone.addEventListener('touchmove', e => {
+      if (this.editing) return;
       stop(e);
       for (const t of e.changedTouches) {
         if (t.identifier === this._lookTouchId) {
@@ -269,6 +473,7 @@ export class TouchGyroController {
     }, { passive: false });
 
     const endLook = e => {
+      if (this.editing) return;
       for (const t of e.changedTouches) {
         if (t.identifier === this._lookTouchId) {
           this._lookTouchId = null;
@@ -283,6 +488,7 @@ export class TouchGyroController {
 
     // 3. 右侧主开火键：支持按住开火的同时滑动手指压枪跟枪！
     E.fireR.addEventListener('touchstart', e => {
+      if (this.editing) return;
       stop(e);
       this.onAction('audioInit');
       const t = e.changedTouches[0];
@@ -292,6 +498,7 @@ export class TouchGyroController {
       E.fireR.classList.add('held');
     }, { passive: false });
     E.fireR.addEventListener('touchmove', e => {
+      if (this.editing) return;
       stop(e);
       for (const t of e.changedTouches) {
         if (t.identifier === this._fireTouchId) {
@@ -304,6 +511,7 @@ export class TouchGyroController {
       }
     }, { passive: false });
     const endFireR = e => {
+      if (this.editing) return;
       for (const t of e.changedTouches) {
         if (t.identifier === this._fireTouchId) {
           this._fireTouchId = null;
@@ -315,23 +523,24 @@ export class TouchGyroController {
     E.fireR.addEventListener('touchend', endFireR, { passive: false });
     E.fireR.addEventListener('touchcancel', endFireR, { passive: false });
     // 桌面鼠标预览测试兼容
-    E.fireR.addEventListener('mousedown', e => { stop(e); this.fireRight = true; E.fireR.classList.add('held'); });
+    E.fireR.addEventListener('mousedown', e => { if (this.editing) return; stop(e); this.fireRight = true; E.fireR.classList.add('held'); });
     addEventListener('mouseup', () => { if (this.fireRight && this._fireTouchId === null) { this.fireRight = false; E.fireR.classList.remove('held'); } });
 
     // 通用按住型 / 轻触型按钮绑定（同时兼容 Touch 与 Pointer 桌面调试）
     const bindHold = (btn, onChange) => {
-      const down = e => { stop(e); this.onAction('audioInit'); btn.classList.add('held'); onChange(true); };
-      const up = e => { stop(e); btn.classList.remove('held'); onChange(false); };
+      const down = e => { if (this.editing) return; stop(e); this.onAction('audioInit'); btn.classList.add('held'); onChange(true); };
+      const up = e => { if (this.editing) return; stop(e); btn.classList.remove('held'); onChange(false); };
       btn.addEventListener('touchstart', down, { passive: false });
       btn.addEventListener('touchend', up, { passive: false });
       btn.addEventListener('touchcancel', up, { passive: false });
       btn.addEventListener('mousedown', down);
       btn.addEventListener('mouseup', up);
-      btn.addEventListener('mouseleave', () => { if (btn.classList.contains('held')) { btn.classList.remove('held'); onChange(false); } });
+      btn.addEventListener('mouseleave', () => { if (this.editing) return; if (btn.classList.contains('held')) { btn.classList.remove('held'); onChange(false); } });
     };
     const bindTap = (btn, fn) => {
       let lastTap = 0;
       const fire = e => {
+        if (this.editing) return;
         stop(e);
         const now = performance.now();
         if (now - lastTap < 80) return;
@@ -376,11 +585,364 @@ export class TouchGyroController {
 
     // 陀螺仪按钮必须在真实用户点击/触摸事件回调栈中直接触发 requestPermission！
     const onGyroClick = async (e) => {
+      if (this.editing) return;
       stop(e);
       await this.handleGyroButtonTap();
     };
     E.gyro.addEventListener('touchend', onGyroClick, { passive: false });
     E.gyro.addEventListener('click', onGyroClick);
+  }
+
+  // ---------------- 自定义键位布局应用与可视化拖拽编辑器 ----------------
+  applyLayout(rawLayout) {
+    const lay = normalizeTouchLayout(rawLayout);
+    this.currentLayout = lay;
+    const wbar = this.root.querySelector('#t-wbar');
+    if (wbar) wbar.classList.toggle('split', !!lay.split);
+    this.root.classList.toggle('wbar-split', !!lay.split);
+
+    for (const meta of TOUCH_LAYOUT_ITEMS) {
+      const el = this.root.querySelector(meta.sel);
+      if (!el) continue;
+      el.classList.remove('t-cpos');
+      el.style.left = '';
+      el.style.top = '';
+      el.style.removeProperty('--ts');
+      el.style.removeProperty('--ta');
+    }
+    this.joyZone.style.cssText = '';
+    this.lookZone.style.cssText = '';
+    this._joyRest = null;
+    this._joyScale = 1;
+
+    for (const meta of TOUCH_LAYOUT_ITEMS) {
+      const el = this.root.querySelector(meta.sel);
+      if (!el) continue;
+      if (meta.split && !lay.split) continue;
+      if (meta.key === 'wb' && lay.split) continue;
+      let cfg = lay.items[meta.key];
+      if (!cfg && meta.split && lay.split) {
+        const dp = DEFAULT_SPLIT_POS[meta.key] || [0.5, 0.9];
+        cfg = { x: dp[0], y: dp[1], s: 1, a: 1 };
+      }
+      if (!cfg) continue;
+      el.classList.add('t-cpos');
+      el.style.left = (cfg.x * 100).toFixed(2) + '%';
+      el.style.top = (cfg.y * 100).toFixed(2) + '%';
+      el.style.setProperty('--ts', String(cfg.s));
+      el.style.setProperty('--ta', String(cfg.a));
+      if (meta.key === 'joy') {
+        this._joyRest = { x: cfg.x, y: cfg.y };
+        this._joyScale = cfg.s;
+        if (cfg.x > 0.55) {
+          this.joyZone.style.left = 'auto'; this.joyZone.style.right = '0';
+          this.lookZone.style.right = 'auto'; this.lookZone.style.left = '0';
+        }
+        if (cfg.y < 0.45) {
+          this.joyZone.style.height = Math.min(100, Math.round((1 - cfg.y) * 100 + 24)) + 'vh';
+        }
+      }
+    }
+  }
+
+  openEditor({ onSave, onSaveToLibrary, onCancel } = {}) {
+    if (this.editing) return;
+    this.editing = true;
+    this._editorCb = { onSave, onSaveToLibrary, onCancel };
+    this._draft = normalizeTouchLayout(this.settings.touchLayout);
+    this._edSelected = null;
+    this._edDrag = null;
+    this._edDrawer = '';
+
+    this.root.classList.add('editing');
+    this.root.classList.remove('hidden');
+    document.body.classList.add('touch-editing');
+    this.applyLayout(this._draft);
+
+    const bar = document.createElement('div');
+    bar.id = 'te-bar';
+    bar.className = 'te-bar';
+    bar.innerHTML = `
+      <div class="te-row te-head">
+        <span class="te-title">🎛 自定义触屏键位 <small id="te-sel">点按并拖动任意按键，或切换「拆开底部栏」</small></span>
+        <button type="button" class="te-btn" id="te-dock">⇅ 移至底部</button>
+      </div>
+      <div class="te-row te-props hidden" id="te-props">
+        <label>大小 <input type="range" id="te-scale" min="0.65" max="1.6" step="0.05" value="1"> <b id="te-scale-v">1.00×</b></label>
+        <label>透明 <input type="range" id="te-alpha" min="0.35" max="1" step="0.05" value="1"> <b id="te-alpha-v">100%</b></label>
+        <button type="button" class="te-btn" id="te-reset-one">归位此键</button>
+      </div>
+      <div class="te-row te-acts">
+        <button type="button" class="te-btn" id="te-split"></button>
+        <button type="button" class="te-btn" id="te-copy">📋 复制键位码</button>
+        <button type="button" class="te-btn" id="te-import-btn">📥 导入键位码</button>
+        <button type="button" class="te-btn" id="te-lib-btn">💾 存到键位码库</button>
+        <button type="button" class="te-btn" id="te-reset">↺ 恢复默认</button>
+        <button type="button" class="te-btn" id="te-cancel">取消</button>
+        <button type="button" class="te-btn primary" id="te-save">✅ 保存并返回</button>
+      </div>
+      <div class="te-drawer hidden" id="te-drawer">
+        <input type="text" id="te-in" value="">
+        <button type="button" class="te-btn primary" id="te-in-ok">确定</button>
+        <button type="button" class="te-btn" id="te-in-no">关闭</button>
+      </div>
+      <div class="te-msg" id="te-msg"></div>`;
+    document.body.appendChild(bar);
+    this._edBar = bar;
+
+    const $ = id => bar.querySelector(id);
+    const setMsg = (txt) => { $('#te-msg').textContent = txt || ''; };
+    const syncToolbar = () => {
+      $('#te-split').textContent = this._draft.split ? '🔗 合并底部栏' : '✂ 拆开底部栏';
+      $('#te-split').classList.toggle('on', !!this._draft.split);
+      const key = this._edSelected;
+      const meta = key ? ITEM_MAP[key] : null;
+      const props = $('#te-props');
+      if (!meta || (meta.split && !this._draft.split) || (key === 'wb' && this._draft.split)) {
+        props.classList.add('hidden');
+        $('#te-sel').textContent = '点按并拖动任意按键（含顶部栏与底部武器/投掷物）';
+        return;
+      }
+      props.classList.remove('hidden');
+      const cfg = this._draft.items[key] || this._measureItem(key);
+      $('#te-sel').textContent = `${meta.label} · X ${Math.round(cfg.x * 100)}% Y ${Math.round(cfg.y * 100)}% · ${cfg.s.toFixed(2)}×`;
+      $('#te-scale').value = String(cfg.s);
+      $('#te-scale-v').textContent = `${cfg.s.toFixed(2)}×`;
+      $('#te-alpha').value = String(cfg.a);
+      $('#te-alpha-v').textContent = `${Math.round(cfg.a * 100)}%`;
+    };
+    this._syncEditorToolbar = syncToolbar;
+
+    const selectKey = (key) => {
+      this.root.querySelectorAll('.te-active').forEach(el => el.classList.remove('te-active'));
+      this._edSelected = key;
+      if (key && ITEM_MAP[key]) {
+        const el = this.root.querySelector(ITEM_MAP[key].sel);
+        if (el) el.classList.add('te-active');
+      }
+      syncToolbar();
+    };
+
+    const ensureDraftItem = (key) => {
+      if (!this._draft.items[key]) this._draft.items[key] = this._measureItem(key);
+      const cfg = this._draft.items[key];
+      const el = this.root.querySelector(ITEM_MAP[key]?.sel || '');
+      if (el) {
+        el.classList.add('t-cpos');
+        el.style.left = (cfg.x * 100).toFixed(2) + '%';
+        el.style.top = (cfg.y * 100).toFixed(2) + '%';
+        el.style.setProperty('--ts', String(cfg.s));
+        el.style.setProperty('--ta', String(cfg.a));
+      }
+      return cfg;
+    };
+
+    const resolveKeyFromTarget = (target) => {
+      if (!target || target === this.root) return null;
+      for (const meta of TOUCH_LAYOUT_ITEMS) {
+        if (meta.split && !this._draft.split) continue;
+        if (meta.key === 'wb' && this._draft.split) continue;
+        const el = this.root.querySelector(meta.sel);
+        if (el && (el === target || el.contains(target))) return meta.key;
+      }
+      return null;
+    };
+
+    this._onEdDown = (e) => {
+      if (!this.editing || !e.isPrimary) return;
+      if (bar.contains(e.target)) return;
+      const key = resolveKeyFromTarget(e.target);
+      if (!key) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const el = this.root.querySelector(ITEM_MAP[key].sel);
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      ensureDraftItem(key);
+      selectKey(key);
+      this._edDrag = { key, el, pid: e.pointerId, offX: e.clientX - cx, offY: e.clientY - cy };
+      try { el.setPointerCapture?.(e.pointerId); } catch { }
+    };
+    this._onEdMove = (e) => {
+      const d = this._edDrag;
+      if (!d || e.pointerId !== d.pid) return;
+      e.preventDefault();
+      const x = +clamp((e.clientX - d.offX) / Math.max(1, innerWidth), 0.03, 0.97).toFixed(4);
+      const y = +clamp((e.clientY - d.offY) / Math.max(1, innerHeight), 0.03, 0.97).toFixed(4);
+      const cfg = ensureDraftItem(d.key);
+      cfg.x = x; cfg.y = y;
+      d.el.style.left = (x * 100).toFixed(2) + '%';
+      d.el.style.top = (y * 100).toFixed(2) + '%';
+      syncToolbar();
+    };
+    this._onEdUp = (e) => {
+      const d = this._edDrag;
+      if (!d || e.pointerId !== d.pid) return;
+      try { d.el.releasePointerCapture?.(e.pointerId); } catch { }
+      this._edDrag = null;
+      this.applyLayout(this._draft);
+      if (this._edSelected) {
+        this.root.querySelector(ITEM_MAP[this._edSelected]?.sel || '')?.classList.add('te-active');
+      }
+      syncToolbar();
+    };
+    this.root.addEventListener('pointerdown', this._onEdDown);
+    window.addEventListener('pointermove', this._onEdMove);
+    window.addEventListener('pointerup', this._onEdUp);
+    window.addEventListener('pointercancel', this._onEdUp);
+
+    $('#te-dock').onclick = () => {
+      const bot = bar.classList.toggle('dock-bottom');
+      $('#te-dock').textContent = bot ? '⇅ 移至顶部' : '⇅ 移至底部';
+    };
+    $('#te-scale').oninput = () => {
+      if (!this._edSelected) return;
+      const cfg = ensureDraftItem(this._edSelected);
+      cfg.s = +clamp(+$('#te-scale').value, 0.65, 1.6).toFixed(2);
+      this.root.querySelector(ITEM_MAP[this._edSelected]?.sel || '')?.style.setProperty('--ts', String(cfg.s));
+      syncToolbar();
+    };
+    $('#te-alpha').oninput = () => {
+      if (!this._edSelected) return;
+      const cfg = ensureDraftItem(this._edSelected);
+      cfg.a = +clamp(+$('#te-alpha').value, 0.35, 1).toFixed(2);
+      this.root.querySelector(ITEM_MAP[this._edSelected]?.sel || '')?.style.setProperty('--ta', String(cfg.a));
+      syncToolbar();
+    };
+    $('#te-reset-one').onclick = () => {
+      const key = this._edSelected;
+      if (!key) return;
+      if (ITEM_MAP[key]?.split) {
+        const dp = DEFAULT_SPLIT_POS[key] || [0.5, 0.9];
+        this._draft.items[key] = { x: dp[0], y: dp[1], s: 1, a: 1 };
+      } else {
+        delete this._draft.items[key];
+      }
+      this.applyLayout(this._draft);
+      if (key) this.root.querySelector(ITEM_MAP[key]?.sel || '')?.classList.add('te-active');
+      syncToolbar();
+      setMsg(`已归位「${ITEM_MAP[key]?.label || key}」`);
+    };
+
+    $('#te-split').onclick = () => {
+      if (!this._draft.split) {
+        for (const meta of TOUCH_LAYOUT_ITEMS) {
+          if (!meta.split) continue;
+          if (!this._draft.items[meta.key]) this._draft.items[meta.key] = this._measureItem(meta.key);
+        }
+        this._draft.split = true;
+        if (this._edSelected === 'wb') this._edSelected = 'wp';
+        setMsg('已拆开底部武器与投掷物，可逐个拖动位置！');
+      } else {
+        this._draft.split = false;
+        if (this._edSelected && ITEM_MAP[this._edSelected]?.split) this._edSelected = 'wb';
+        setMsg('已合并为整行底部武器栏');
+      }
+      this.applyLayout(this._draft);
+      selectKey(this._edSelected);
+    };
+
+    $('#te-copy').onclick = async () => {
+      const code = encodeTouchLayout(this._draft);
+      let ok = false;
+      try { await navigator.clipboard.writeText(code); ok = true; } catch { }
+      setMsg(ok ? `✅ 已复制键位码：${code.slice(0, 26)}…` : `键位码：${code}`);
+    };
+
+    const openDrawer = (mode) => {
+      this._edDrawer = mode;
+      const dr = $('#te-drawer'), inp = $('#te-in');
+      dr.classList.remove('hidden');
+      if (mode === 'import') {
+        inp.value = ''; inp.maxLength = 4096; inp.placeholder = '在此粘贴 DF1-... 键位码';
+        $('#te-in-ok').textContent = '应用键位码';
+      } else {
+        inp.value = ''; inp.maxLength = 24; inp.placeholder = '输入方案名称，如 四指AWP';
+        $('#te-in-ok').textContent = '保存到库';
+      }
+      inp.focus();
+    };
+    $('#te-import-btn').onclick = () => openDrawer('import');
+    $('#te-lib-btn').onclick = () => openDrawer('savelib');
+    $('#te-in-no').onclick = () => { this._edDrawer = ''; $('#te-drawer').classList.add('hidden'); };
+    $('#te-in-ok').onclick = () => {
+      const val = $('#te-in').value.trim();
+      if (this._edDrawer === 'import') {
+        const parsed = decodeTouchLayout(val);
+        if (!parsed) { setMsg('⚠ 键位码无效，请完整复制 DF1-... 开头的内容'); return; }
+        this._draft = parsed;
+        this.applyLayout(this._draft);
+        selectKey(null);
+        $('#te-drawer').classList.add('hidden');
+        this._edDrawer = '';
+        setMsg('✅ 已导入并应用键位码！点「保存并返回」生效');
+      } else if (this._edDrawer === 'savelib') {
+        const res = this._editorCb?.onSaveToLibrary?.(val, this._draft);
+        $('#te-drawer').classList.add('hidden');
+        this._edDrawer = '';
+        setMsg(res?.msg || '✅ 已保存到键位码库');
+      }
+    };
+
+    $('#te-reset').onclick = () => {
+      this._draft = { v: 1, split: false, items: {} };
+      this.applyLayout(this._draft);
+      selectKey(null);
+      setMsg('已恢复默认按键布局');
+    };
+    $('#te-cancel').onclick = () => this.closeEditor(false);
+    $('#te-save').onclick = () => this.closeEditor(true);
+
+    syncToolbar();
+  }
+
+  _measureItem(key) {
+    const meta = ITEM_MAP[key];
+    const el = meta ? this.root.querySelector(meta.sel) : null;
+    if (!el) {
+      const dp = DEFAULT_SPLIT_POS[key] || [0.5, 0.5];
+      return { x: dp[0], y: dp[1], s: 1, a: 1 };
+    }
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) {
+      const dp = DEFAULT_SPLIT_POS[key] || [0.5, 0.5];
+      return { x: dp[0], y: dp[1], s: 1, a: 1 };
+    }
+    return {
+      x: +clamp((r.left + r.width / 2) / Math.max(1, innerWidth), 0.03, 0.97).toFixed(4),
+      y: +clamp((r.top + r.height / 2) / Math.max(1, innerHeight), 0.03, 0.97).toFixed(4),
+      s: 1,
+      a: 1,
+    };
+  }
+
+  closeEditor(save = false) {
+    if (!this.editing) return;
+    const draft = normalizeTouchLayout(this._draft);
+    const cb = this._editorCb || {};
+    this.editing = false;
+    this._edDrag = null;
+    this._editorCb = null;
+    this.root.removeEventListener('pointerdown', this._onEdDown);
+    window.removeEventListener('pointermove', this._onEdMove);
+    window.removeEventListener('pointerup', this._onEdUp);
+    window.removeEventListener('pointercancel', this._onEdUp);
+    this._edBar?.remove();
+    this._edBar = null;
+    this.root.classList.remove('editing');
+    this.root.querySelectorAll('.te-active').forEach(el => el.classList.remove('te-active'));
+    document.body.classList.remove('touch-editing');
+    if (save) {
+      this.settings.touchLayout = draft;
+      this.applyLayout(draft);
+      this.syncVisibility(this._lastInMatch);
+      cb.onSave?.(draft);
+    } else {
+      this.applyLayout(this.settings.touchLayout);
+      this.syncVisibility(this._lastInMatch);
+      cb.onCancel?.();
+    }
   }
 
   // ---------------- 陀螺仪权限与传感器监听 ----------------
@@ -546,7 +1108,7 @@ export class TouchGyroController {
   updateHUDState(game, dt) {
     if (this.jumpPulse > 0) this.jumpPulse = Math.max(0, this.jumpPulse - dt);
     if (this.reloadPulse > 0) this.reloadPulse = Math.max(0, this.reloadPulse - dt);
-    if (!this.active || !game?.local) return;
+    if (this.editing || !this.active || !game?.local) return;
 
     const me = game.local;
     const E = this.el;

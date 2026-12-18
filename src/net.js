@@ -2776,7 +2776,7 @@ export class MultiplayerManager {
         g.effects.clearRound();
         g.grenades.clear();
         this._clearFlyMeshes();
-        for (const p of g.players) { p.roundCards = []; p.dmgFrom.clear(); p.roundPurchases = []; p._predShotsPending = 0; if (p.model) p.model.resetPose?.(); }
+        for (const p of g.players) { p.roundCards = []; p.dmgFrom.clear(); p.roundPurchases = []; p._predShotsPending = 0; p._predZoomPending = 0; if (p.model) p.model.resetPose?.(); }
         g.hud?.roundStart(g);
         break;
 
@@ -2805,6 +2805,17 @@ export class MultiplayerManager {
       case 'reload': {
         const p = byId(ev.pid), w = WEAPONS[ev.wid];
         if (p && w) g.onReload(p, w);
+        break;
+      }
+      case 'zoom': {
+        const p = byId(ev.pid);
+        if (!p) break;
+        if (p === g.local && p._predZoomPending > 0 && performance.now() - (p._predZoomAt || 0) < 400) {
+          p._predZoomPending--;
+          break;
+        }
+        if (typeof ev.zoom === 'number') p.zoom = ev.zoom;
+        g.onZoom(p);
         break;
       }
       case 'knife': {

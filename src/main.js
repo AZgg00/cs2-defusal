@@ -18,10 +18,11 @@ import { skyTexture, warmupSkins } from './textures.js';
 import { switchSlot, switchGrenade, inaccuracy } from './weapons.js';
 import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
 import { rayPlayer } from './characters.js';
-import { TouchGyroController } from './touch.js';
+import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout } from './touch.js';
 import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
 
 const DEG = Math.PI / 180;
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------------- 设置 ----------------
 const DEFAULTS = {
@@ -29,6 +30,7 @@ const DEFAULTS = {
   radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
   resScale: 1.0, autoDrs: false,
   touchMode: 'auto', gyroMode: 'always', gyroSens: 1.35, gyroInvertX: false, gyroInvertY: false,
+  touchLayout: null, touchLayoutLibrary: [],
   targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
   weaponSkins: { ...DEFAULT_WEAPON_SKINS },
   crosshair: { color: '#4dff50', size: 3, gap: 0, thickness: 2, outline: true, dot: false, dynamic: false, tStyle: false },
@@ -43,8 +45,45 @@ try {
   settings = { ...DEFAULTS, ...saved };
   settings.weaponSkins = { ...DEFAULT_WEAPON_SKINS, ...(saved.weaponSkins || {}) };
   settings.crosshair = { ...DEFAULTS.crosshair, ...(saved.crosshair || {}) };
-} catch { settings = structuredClone(DEFAULTS); }
-const saveSettings = () => localStorage.setItem('defusal-settings', JSON.stringify(settings));
+  settings.touchLayout = normalizeTouchLayout(saved.touchLayout);
+  settings.touchLayoutLibrary = Array.isArray(saved.touchLayoutLibrary)
+    ? saved.touchLayoutLibrary
+        .filter(e => e && typeof e.name === 'string' && typeof e.code === 'string' && decodeTouchLayout(e.code))
+        .slice(0, 50)
+        .map(e => ({ id: String(e.id || Date.now()), name: e.name.trim().slice(0, 24) || '未命名方案', code: e.code.replace(/\s+/g, ''), createdAt: Number(e.createdAt) || Date.now() }))
+    : [];
+} catch { settings = structuredClone(DEFAULTS); settings.touchLayout = normalizeTouchLayout(null); }
+const saveSettings = () => {
+  try { localStorage.setItem('defusal-settings', JSON.stringify(settings)); }
+  catch (err) { console.warn('[DEFUSAL] saveSettings failed:', err); }
+};
+async function copyText(str) {
+  try { await navigator.clipboard.writeText(str); return true; } catch { }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch { return false; }
+}
+function saveLayoutToLibrary(name, codeOrLayout) {
+  let code = '';
+  if (typeof codeOrLayout === 'string') {
+    const dec = decodeTouchLayout(codeOrLayout);
+    if (!dec) return { ok: false, msg: '⚠ 键位码无效' };
+    code = encodeTouchLayout(dec);
+  } else {
+    code = encodeTouchLayout(codeOrLayout);
+  }
+  const cleanName = String(name || '').trim().slice(0, 24) || `自定义方案 ${settings.touchLayoutLibrary.length + 1}`;
+  const entry = { id: 'tl-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: cleanName, code, createdAt: Date.now() };
+  settings.touchLayoutLibrary = [entry, ...settings.touchLayoutLibrary].slice(0, 50);
+  saveSettings();
+  return { ok: true, msg: `✅ 已将「${cleanName}」保存到键位码库`, entry };
+}
 
 // ---------------- 渲染器 ----------------
 const canvas = document.getElementById('game');
@@ -229,6 +268,8 @@ function exitLock() {
   if (document.pointerLockElement) document.exitPointerLock();
 }
 hud.onCloseKnives = () => { hud.toggleKnives(false); requestLock(); };
+hud.onCloseBuy = () => { hud.toggleBuy(false); requestLock(); };
+hud.onModalChange = () => syncTouchUI();
 
 // ---------------- iPad 触屏 + 陀螺仪 & 低延迟联机 & 自动热更新初始化 ----------------
 let renderLobbyIfOpen = null;
@@ -298,7 +339,10 @@ const netMgr = new MultiplayerManager({
   game,
   settings,
   isTablet: touchCtl.isTabletDevice,
-  onRoomUpdate: () => { renderLobbyIfOpen?.(); },
+  onRoomUpdate: () => {
+    if (menuTouchActive) { pendingLobbyDraw = true; return; }
+    renderLobbyIfOpen?.();
+  },
   onMatchStart: () => { enterPlayingUI(); },
   onMatchStop: (reason) => {
     if (state !== 'menu') {
@@ -421,6 +465,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Tab' || e.code === 'Escape') e.preventDefault();
   // 游戏内按键一律标记为已处理（不在输入框、非 ⌘ 快捷键），避免桌面版 WebView 把按键交还系统触发“咚”提示音
   if (!e.metaKey) e.preventDefault();
+  if (touchCtl.editing) { if (e.code === 'Escape') touchCtl.closeEditor(false); return; }
   if (state !== 'playing') { if (e.code === 'Escape' && state === 'paused') resume(); return; }
   const act = actionOf(e.code);
   const isMove = act === 'forward' || act === 'back' || act === 'left' || act === 'right';
@@ -533,6 +578,58 @@ function hfovToV(h) { return 2 * Math.atan(Math.tan(h * DEG / 2) * 0.75) / DEG; 
 
 // ---------------- 菜单 ----------------
 const menus = document.getElementById('menus');
+let menuTouchActive = false, menuTouchTimer = 0, pendingLobbyDraw = false;
+const endMenuTouch = () => {
+  clearTimeout(menuTouchTimer);
+  menuTouchActive = false;
+  if (pendingLobbyDraw) {
+    pendingLobbyDraw = false;
+    setTimeout(() => renderLobbyIfOpen?.(), 40);
+  }
+};
+menus.addEventListener('touchstart', () => {
+  menuTouchActive = true;
+  clearTimeout(menuTouchTimer);
+  menuTouchTimer = setTimeout(endMenuTouch, 700);
+}, { capture: true, passive: true });
+menus.addEventListener('touchend', () => { clearTimeout(menuTouchTimer); setTimeout(endMenuTouch, 50); }, { capture: true, passive: true });
+menus.addEventListener('touchcancel', endMenuTouch, { capture: true, passive: true });
+
+function syncTouchUI() {
+  const inMatch = state === 'playing' && !uiModalOpen() && !hud.mapOpen && game.phase !== 'gameover';
+  if (!inMatch) touchCtl.resetTransient();
+  touchCtl.syncVisibility(inMatch);
+}
+function bindBackTap(el, fn) {
+  if (!el) return;
+  let tx = 0, ty = 0, tid = null, moved = false, lastTap = 0;
+  const run = (e) => {
+    const now = performance.now();
+    if (now - lastTap < 400) return;
+    lastTap = now;
+    const activeEl = document.activeElement;
+    if (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) activeEl.blur();
+    fn(e);
+  };
+  el.addEventListener('touchstart', (e) => {
+    const t = e.changedTouches[0]; if (!t) return;
+    tid = t.identifier; tx = t.clientX; ty = t.clientY; moved = false;
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    for (const t of e.changedTouches) {
+      if (t.identifier === tid && Math.hypot(t.clientX - tx, t.clientY - ty) > 16) moved = true;
+    }
+  }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    for (const t of e.changedTouches) {
+      if (t.identifier === tid) {
+        tid = null;
+        if (!moved) { if (e.cancelable) e.preventDefault(); run(e); }
+      }
+    }
+  }, { passive: false });
+  el.addEventListener('click', (e) => { e.preventDefault(); run(e); });
+}
 function showMenu(html, cls = '') { menus.innerHTML = `<div class="menu ${cls}">${html}</div>`; return menus.firstChild; }
 function closeMenus() { menus.innerHTML = ''; }
 
@@ -544,10 +641,10 @@ function curKnifeText() {
 
 function mainMenu() {
   renderLobbyIfOpen = null;
+  pendingLobbyDraw = false;
   state = 'menu';
   if (netMgr.connected) netMgr.disconnect(true);
-  touchCtl.resetTransient();
-  touchCtl.syncVisibility(false);
+  syncTouchUI();
   exitLock();
   document.getElementById('hud').classList.add('hidden');
   hud.toggleBuy(false); hud.toggleKnives(false); hud.toggleMap(false);
@@ -628,10 +725,10 @@ function knivesMenu(back) {
     }
     const m = showMenu(`
       <div class="panel">
-        <h2>🔥 CS2 隐秘红皮 & ★ 名刀军械库</h2>
+        <div class="panel-head"><h2>🔥 CS2 隐秘红皮 & ★ 名刀军械库</h2><button type="button" class="btn btn-back-top" id="km-back-top">← 返回</button></div>
         ${tabs}
         ${body}
-        <div class="btns" style="width:220px;margin-top:18px"><button class="btn primary" id="km-back">保存并返回</button></div>
+        <div class="btns panel-foot" style="width:220px;margin-top:18px"><button type="button" class="btn primary" id="km-back">保存并返回</button></div>
       </div>`);
     m.querySelectorAll('.ktab').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
     m.querySelectorAll('.gpill').forEach(b => b.onclick = () => { selGun = b.dataset.gid; render(); });
@@ -663,7 +760,8 @@ function knivesMenu(back) {
       if (game.local) game.equipKnife(game.local, settings.knifeId, settings.knifeFinish);
       render();
     });
-    m.querySelector('#km-back').onclick = back;
+    bindBackTap(m.querySelector('#km-back'), back);
+    bindBackTap(m.querySelector('#km-back-top'), back);
   };
   render();
 }
@@ -677,7 +775,7 @@ function teamMenu() {
   const render = () => {
     const m = showMenu(`
       <div class="panel" style="width:min(820px,94vw)">
-        <h2>单机 / 自定义人机比赛</h2>
+        <div class="panel-head"><h2>单机 / 自定义人机比赛</h2><button type="button" class="btn btn-back-top" id="b-back-top">← 返回</button></div>
         <div class="sub">地图：沙城（A门 · A大坑 · A包斜坡 · A小高架桥 + 警家在桥下）· 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
         <div class="mp-modes" style="margin-top:14px">
           ${[
@@ -705,7 +803,7 @@ function teamMenu() {
           <div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
           <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
         </div>
-        <div class="btns" style="width:200px;margin-top:16px"><button class="btn" id="b-back">返回主菜单</button></div>
+        <div class="btns panel-foot" style="width:200px;margin-top:16px"><button type="button" class="btn" id="b-back">返回主菜单</button></div>
       </div>`);
 
     m.querySelectorAll('.mp-mode').forEach(b => b.onclick = () => {
@@ -739,7 +837,8 @@ function teamMenu() {
       };
       startGame(team, diff, customOpts);
     });
-    m.querySelector('#b-back').onclick = mainMenu;
+    bindBackTap(m.querySelector('#b-back'), mainMenu);
+    bindBackTap(m.querySelector('#b-back-top'), mainMenu);
   };
   render();
 }
@@ -762,8 +861,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
   let connErr = '', connErrDetail = '', connErrLanUrl = '';
   let manualOpen = false, manualCodeOut = '', manualStatus = '';
   let uiActionGen = 0;
-
-  const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let lastInActiveRoom = null;
 
   netMgr.fetchLanInfo().catch(() => { });
   netMgr.onProgress = (txt) => {
@@ -916,13 +1014,16 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
   };
 
   const drawUI = () => {
-    if (state !== 'menu') return;
+    if (state !== 'menu' || renderLobbyIfOpen !== drawUI) return;
+    const prevScroll = menus.querySelector('.mp-panel')?.scrollTop || 0;
     const prevFocusId = document.activeElement?.id || '';
     const prevSelStart = prevFocusId && document.activeElement?.tagName === 'INPUT' ? document.activeElement.selectionStart : null;
     const prevSelEnd = prevFocusId && document.activeElement?.tagName === 'INPUT' ? document.activeElement.selectionEnd : null;
 
     const rm = netMgr.room;
     const inActiveRoom = !!(netMgr.connected && rm);
+    const sameStage = lastInActiveRoom === inActiveRoom;
+    lastInActiveRoom = inActiveRoom;
     const isP2P = netMgr.transport !== 'ws';
 
     // ==================================================================
@@ -1081,7 +1182,8 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       const gpBtn = m.querySelector('#mp-gyro-perm');
       if (gpBtn) gpBtn.onclick = async () => { await touchCtl.handleGyroButtonTap(); drawUI(); };
 
-      m.querySelector('#mp-back').onclick = () => { uiActionGen++; renderLobbyIfOpen = null; netMgr.onProgress = null; netMgr.disconnect(true); mainMenu(); };
+      bindBackTap(m.querySelector('#mp-back'), () => { uiActionGen++; pendingLobbyDraw = false; renderLobbyIfOpen = null; netMgr.onProgress = null; netMgr.disconnect(true); mainMenu(); });
+      if (sameStage && prevScroll > 0) { const pEl = m.querySelector('.mp-panel'); if (pEl) pEl.scrollTop = prevScroll; }
 
       if (prevFocusId) {
         const f = m.querySelector('#' + prevFocusId);
@@ -1260,8 +1362,8 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       netMgr.disconnect(true);
       drawUI();
     };
-    m.querySelector('#mp-leave-room').onclick = leaveToChooser;
-    m.querySelector('#mp-switch-room').onclick = leaveToChooser;
+    bindBackTap(m.querySelector('#mp-leave-room'), leaveToChooser);
+    bindBackTap(m.querySelector('#mp-switch-room'), leaveToChooser);
 
     m.querySelectorAll('.mp-mode').forEach(b => b.onclick = () => netMgr.setConfig({ mode: b.dataset.mm }));
     m.querySelectorAll('.mp-tjoin').forEach(b => b.onclick = () => netMgr.setTeam(b.dataset.jt));
@@ -1296,7 +1398,8 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
 
     const stBtn = m.querySelector('#mp-start');
     if (stBtn) stBtn.onclick = () => netMgr.hostStartMatch();
-    m.querySelector('#mp-back').onclick = () => { uiActionGen++; renderLobbyIfOpen = null; netMgr.onProgress = null; netMgr.disconnect(true); mainMenu(); };
+    bindBackTap(m.querySelector('#mp-back'), () => { uiActionGen++; pendingLobbyDraw = false; renderLobbyIfOpen = null; netMgr.onProgress = null; netMgr.disconnect(true); mainMenu(); });
+    if (sameStage && prevScroll > 0) { const pEl = m.querySelector('.mp-panel'); if (pEl) pEl.scrollTop = prevScroll; }
 
     if (prevFocusId) {
       const f = m.querySelector('#' + prevFocusId);
@@ -1330,7 +1433,7 @@ function enterPlayingUI() {
   hud.toggleBoard(false);
   state = 'playing';
   menuCamera = false;
-  touchCtl.syncVisibility(true);
+  syncTouchUI();
   renderer.shadowMap.needsUpdate = true;
   restartLoop();
   requestLock();
@@ -1345,11 +1448,10 @@ function startGame(team, diff, customOpts = null) {
 }
 hud.onQuit = () => { hud.toggleBoard(false); hud.board.classList.remove('final'); exitLock(); mainMenu(); };
 
-function openPause() {
-  if (state === 'paused') return;
+function openPause(force = false) {
+  if (state === 'paused' && !force) return;
   state = 'paused';
-  touchCtl.resetTransient();
-  touchCtl.syncVisibility(false);
+  syncTouchUI();
   exitLock();
   const fsBtn = isNativeApp() ? `<button class="btn" id="p-fs">切换全屏</button>` : '';
   const mpLobbyBtn = netMgr.connected ? `<button class="btn" id="p-lobby">🌐 返回联机大厅</button>` : '';
@@ -1367,9 +1469,9 @@ function openPause() {
       </div>
     </div>`, 'pause');
   m.querySelector('#p-resume').onclick = resume;
-  m.querySelector('#p-knives').onclick = () => { closeMenus(); state = 'playing'; touchCtl.syncVisibility(true); hud.toggleKnives(true); };
-  m.querySelector('#p-settings').onclick = () => settingsMenu(openPause);
-  m.querySelector('#p-keys').onclick = () => keysMenu(openPause);
+  m.querySelector('#p-knives').onclick = () => { closeMenus(); state = 'playing'; hud.toggleKnives(true); syncTouchUI(); };
+  m.querySelector('#p-settings').onclick = () => settingsMenu(() => openPause(true));
+  m.querySelector('#p-keys').onclick = () => keysMenu(() => openPause(true));
   const plb = m.querySelector('#p-lobby');
   if (plb) plb.onclick = () => {
     if (netMgr.isHost()) netMgr.hostStopMatch();
@@ -1383,7 +1485,7 @@ function openPause() {
   const pfs = m.querySelector('#p-fs'); if (pfs) pfs.onclick = () => window.__nativeHost.toggleFullscreen?.();
   m.querySelector('#p-quit').onclick = () => { closeMenus(); mainMenu(); };
 }
-function resume() { closeMenus(); state = 'playing'; touchCtl.syncVisibility(true); requestLock(); }
+function resume() { closeMenus(); state = 'playing'; syncTouchUI(); requestLock(); }
 
 function keysMenu(back) {
   const kb = a => (settings.keys[a] || []).map(keyLabel).join(' / ') || '未绑定';
@@ -1396,17 +1498,22 @@ function keysMenu(back) {
     ['检视武器 / 转刀', kb('inspect')], ['CS2 刀具库', kb('armory')], ['购买菜单', kb('buy')], ['计分板 + 全图雷达', kb('scoreboard')],
     ['大地图', kb('map')], ['暂停', 'Esc'],
   ];
-  const m = showMenu(`<div class="panel"><h2>操作说明</h2>
+  const m = showMenu(`<div class="panel"><div class="panel-head"><h2>操作说明</h2><button type="button" class="btn btn-back-top" id="k-back-top">← 返回</button></div>
     <div class="sub">完全按 CS2 默认键位。按 <b>K</b> 可随时切换爪子刀、蝴蝶刀、M9 刺刀、刺刀、骷髅匕首、廓尔喀刀及 8 款经典涂装，按 <b>3</b> 切刀，按 <b>F</b> 触发专属转刀/甩刀检视动作。</div>
     <div class="keys">${k.map(([a, b]) => `<div><span>${a}</span><kbd>${b}</kbd></div>`).join('')}</div>
     <div class="sub" style="margin-top:14px">投掷物：左键 = 远投，右键 = 近抛，左右键同时 = 中距离。安放 C4：切换到 C4 后在包点内按住左键 3.2 秒。拆弹：对准炸弹按住 E（10 秒，拆弹器 5 秒）。</div>
-    <div class="btns" style="width:200px"><button class="btn" id="k-back">返回</button></div></div>`);
-  m.querySelector('#k-back').onclick = back;
+    <div class="btns panel-foot" style="width:200px"><button type="button" class="btn" id="k-back">返回</button></div></div>`);
+  bindBackTap(m.querySelector('#k-back'), back);
+  bindBackTap(m.querySelector('#k-back-top'), back);
 }
 
 function settingsMenu(back) {
   const s = settings, x = s.crosshair;
-  const m = showMenu(`<div class="panel"><h2>设置</h2>
+  const layNorm = normalizeTouchLayout(s.touchLayout);
+  const layCustomCount = Object.keys(layNorm.items).length;
+  const libTotal = BUILTIN_TOUCH_PRESETS.length + (s.touchLayoutLibrary?.length || 0);
+  const laySummary = `${layCustomCount > 0 ? '自定义布局' : '默认布局'} · ${layNorm.split ? '底栏已独立拆开' : '底栏合并'}`;
+  const m = showMenu(`<div class="panel"><div class="panel-head"><h2>设置</h2><button type="button" class="btn btn-back-top" id="s-back-top">← 保存并返回</button></div>
     <div class="row"><label>鼠标灵敏度</label><input type="range" id="s-sens" min="0.1" max="6" step="0.01" value="${s.sens}"><input type="number" id="s-sensn" step="0.01" value="${s.sens}"></div>
     <div class="row"><label>原始输入</label><input type="checkbox" id="s-raw" ${s.rawInput ? 'checked' : ''}> <span class="sub">与 CS2 灵敏度换算一致（0.022°/计数）</span></div>
     <div class="row"><label>滚轮跳跃</label><input type="checkbox" id="s-wheel" ${s.wheelJump ? 'checked' : ''}> <span class="sub">开启后滚轮=跳跃（连跳用）</span></div>
@@ -1447,6 +1554,16 @@ function settingsMenu(back) {
       <label style="width:auto;margin-left:14px"><input type="checkbox" id="s-ginvx" ${s.gyroInvertX ? 'checked' : ''}> 水平反转</label>
       <label style="width:auto;margin-left:10px"><input type="checkbox" id="s-ginvy" ${s.gyroInvertY ? 'checked' : ''}> 垂直反转</label>
     </div>
+    <div class="row"><label>触屏键位布局</label>
+      <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+        <div class="sub">当前：<b style="color:#ffd978">${laySummary}</b>（支持自由拖动含最底部栏在内的全部按键、单独拆开底栏、分享与导入键位码）</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="bknife-btn primary" id="s-touch-edit">🎛 自定义按键位置 / 拆开底栏</button>
+          <button type="button" class="bknife-btn" id="s-touch-lib">📚 键位码库 (${libTotal})</button>
+          <button type="button" class="bknife-btn" id="s-touch-copy">📋 复制当前键位码</button>
+        </div>
+      </div>
+    </div>
     <h2 style="font-size:18px;margin-top:18px">准星</h2>
     <div style="display:flex;gap:24px"><div style="flex:1">
       <div class="row"><label>颜色</label><input type="color" id="x-color" value="${x.color}"></div>
@@ -1455,7 +1572,7 @@ function settingsMenu(back) {
       <div class="row"><label>粗细</label><input type="range" id="x-th" min="1" max="5" step="1" value="${x.thickness}"></div>
       <div class="row"><label>描边 / 中心点 / T 型 / 动态</label><input type="checkbox" id="x-out" ${x.outline ? 'checked' : ''}><input type="checkbox" id="x-dot" ${x.dot ? 'checked' : ''}><input type="checkbox" id="x-t" ${x.tStyle ? 'checked' : ''}><input type="checkbox" id="x-dyn" ${x.dynamic ? 'checked' : ''}></div>
     </div><canvas class="xhair-prev" id="x-prev" width="80" height="80"></canvas></div>
-    <div class="btns" style="width:420px;flex-direction:row"><button class="btn primary" id="s-back">保存并返回</button><button class="btn" id="s-keys">⌨ 自定义按键</button></div></div>`);
+    <div class="btns panel-foot" style="width:420px;flex-direction:row"><button type="button" class="btn primary" id="s-back">保存并返回</button><button type="button" class="btn" id="s-keys">⌨ 自定义按键</button></div></div>`);
   const $ = id => m.querySelector(id);
   const prev = () => {
     const c = $('#x-prev'), ctx = c.getContext('2d'); ctx.clearRect(0, 0, 80, 80);
@@ -1500,7 +1617,7 @@ function settingsMenu(back) {
   m.querySelectorAll('#s-touch button').forEach(b => b.onclick = () => {
     s.touchMode = b.dataset.tm;
     m.querySelectorAll('#s-touch button').forEach(x => x.classList.toggle('on', x === b));
-    touchCtl.syncVisibility(state === 'playing');
+    syncTouchUI();
     saveSettings();
   });
   m.querySelectorAll('#s-gyro button').forEach(b => b.onclick = () => {
@@ -1511,9 +1628,157 @@ function settingsMenu(back) {
   });
   const gpB = $('#s-gyro-perm');
   if (gpB) gpB.onclick = async () => { await touchCtl.handleGyroButtonTap(); };
+  $('#s-touch-edit').onclick = () => { upd(); saveSettings(); openTouchEditor(back); };
+  $('#s-touch-lib').onclick = () => { upd(); saveSettings(); touchLayoutLibraryMenu(() => settingsMenu(back), back); };
+  $('#s-touch-copy').onclick = async () => {
+    const ok = await copyText(encodeTouchLayout(s.touchLayout));
+    const btn = $('#s-touch-copy');
+    if (btn) {
+      btn.textContent = ok ? '✅ 已复制当前键位码！' : '⚠ 请点「键位码库」手动复制';
+      setTimeout(() => { if (btn.isConnected) btn.textContent = '📋 复制当前键位码'; }, 1800);
+    }
+  };
   prev();
-  $('#s-back').onclick = () => { upd(); saveSettings(); back(); };
+  const doBack = () => {
+    try { upd(); saveSettings(); } catch (err) { console.warn('[DEFUSAL] settings back error:', err); }
+    finally { back(); }
+  };
+  bindBackTap($('#s-back'), doBack);
+  bindBackTap($('#s-back-top'), doBack);
   $('#s-keys').onclick = () => { upd(); saveSettings(); keybindMenu(() => settingsMenu(back)); };
+}
+
+function openTouchEditor(back) {
+  closeMenus();
+  touchCtl.openEditor({
+    onSave: (draft) => {
+      settings.touchLayout = normalizeTouchLayout(draft);
+      saveSettings();
+      touchCtl.applyLayout(settings.touchLayout);
+      settingsMenu(back);
+    },
+    onSaveToLibrary: (name, draft) => saveLayoutToLibrary(name, draft),
+    onCancel: () => {
+      settingsMenu(back);
+    },
+  });
+}
+
+function touchLayoutLibraryMenu(back, rootBack = back) {
+  const render = (msg = '') => {
+    const curCode = encodeTouchLayout(settings.touchLayout);
+    const curSplit = normalizeTouchLayout(settings.touchLayout).split;
+    const myList = settings.touchLayoutLibrary || [];
+
+    const renderCard = (entry, isBuiltin) => {
+      const dec = entry.layout || decodeTouchLayout(entry.code);
+      const spTxt = dec?.split ? '拆开底栏' : '合并底栏';
+      const isActive = entry.code === curCode;
+      return `
+        <div class="tl-card ${isActive ? 'active' : ''}">
+          <div class="tl-info">
+            <div class="tl-name">
+              <span class="tl-badge ${isBuiltin ? 'off' : 'usr'}">${isBuiltin ? '官方' : '自存'}</span>
+              <b>${escHtml(entry.name)}</b>
+              <span class="tl-badge">${spTxt}</span>
+              ${isActive ? '<span class="tl-badge cur">当前使用</span>' : ''}
+            </div>
+            ${entry.desc ? `<div class="tl-desc">${escHtml(entry.desc)}</div>` : ''}
+            <div class="tl-code">${escHtml(entry.code)}</div>
+          </div>
+          <div class="tl-acts">
+            <button type="button" class="bknife-btn primary" data-tl-apply="${escHtml(entry.id)}" data-builtin="${isBuiltin ? '1' : '0'}">应用</button>
+            <button type="button" class="bknife-btn" data-tl-copy="${escHtml(entry.code)}">复制码</button>
+            ${isBuiltin ? '' : `<button type="button" class="bknife-btn" data-tl-del="${escHtml(entry.id)}" style="color:#ff8a80;border-color:rgba(255,100,90,0.45)">删除</button>`}
+          </div>
+        </div>`;
+    };
+
+    const m = showMenu(`
+      <div class="panel" style="width:min(860px,95vw)">
+        <div class="panel-head"><h2>📚 触屏键位码库</h2><button type="button" class="btn btn-back-top" id="tl-back-top">← 返回设置</button></div>
+        <div class="sub">保存、分享或导入 iPad 触屏键位码（以 <code>DF1-</code> 开头），支持一键切换官方四指/陀螺仪狙击与自定义拆键方案。</div>
+
+        <div class="row" style="margin-top:12px">
+          <label>当前键位码</label>
+          <input type="text" id="tl-cur-code" readonly value="${escHtml(curCode)}" style="flex:1;font-family:monospace;font-size:12px;color:#8ee07a">
+          <button type="button" class="bknife-btn" id="tl-copy-cur">📋 复制 (${curSplit ? '已拆底栏' : '合并底栏'})</button>
+        </div>
+
+        <div class="row">
+          <label>保存当前到库</label>
+          <input type="text" id="tl-name" maxlength="24" placeholder="输入方案名称，如 我的四指AWP" style="flex:1">
+          <button type="button" class="bknife-btn primary" id="tl-save-cur">💾 保存当前到库</button>
+        </div>
+
+        <div class="row">
+          <label>导入键位码</label>
+          <input type="text" id="tl-code" placeholder="粘贴 DF1-... 键位码" style="flex:1;font-family:monospace;font-size:12px">
+          <button type="button" class="bknife-btn primary" id="tl-apply-code">⚡ 立即应用</button>
+          <button type="button" class="bknife-btn" id="tl-imp-lib">➕ 导入并存到库</button>
+        </div>
+
+        <div class="kb-msg" id="tl-msg">${escHtml(msg)}</div>
+
+        <div class="ksec-lbl" style="margin-top:10px">我的键位码库 (${myList.length})</div>
+        <div class="tl-list">${myList.length ? myList.map(e => renderCard(e, false)).join('') : '<div style="color:#777;font-size:12px;padding:8px 0">暂无自存方案，可在上方点「保存当前到库」或从布局编辑器保存。</div>'}</div>
+
+        <div class="ksec-lbl" style="margin-top:14px">官方推荐键位码库 (${BUILTIN_TOUCH_PRESETS.length})</div>
+        <div class="tl-list">${BUILTIN_TOUCH_PRESETS.map(e => renderCard(e, true)).join('')}</div>
+
+        <div class="btns panel-foot" style="width:420px;flex-direction:row;margin-top:16px">
+          <button type="button" class="btn primary" id="tl-back">返回设置</button>
+          <button type="button" class="btn" id="tl-open-edit">🎛 打开布局编辑器</button>
+        </div>
+      </div>`);
+
+    const $ = id => m.querySelector(id);
+    $('#tl-copy-cur').onclick = async () => {
+      const ok = await copyText(curCode);
+      render(ok ? '✅ 已复制当前键位码' : '⚠ 复制失败，请在左侧输入框长按全选复制');
+    };
+    $('#tl-save-cur').onclick = () => {
+      const res = saveLayoutToLibrary($('#tl-name').value, settings.touchLayout);
+      render(res.msg);
+    };
+    $('#tl-apply-code').onclick = () => {
+      const dec = decodeTouchLayout($('#tl-code').value);
+      if (!dec) { render('⚠ 键位码无效，请完整复制 DF1-... 内容'); return; }
+      settings.touchLayout = dec;
+      saveSettings();
+      touchCtl.applyLayout(settings.touchLayout);
+      render('✅ 已应用导入的键位码！');
+    };
+    $('#tl-imp-lib').onclick = () => {
+      const res = saveLayoutToLibrary($('#tl-name').value || '导入方案', $('#tl-code').value);
+      if (!res.ok) { render('⚠ 键位码无效，请完整复制 DF1-... 内容'); return; }
+      render(res.msg);
+    };
+    m.querySelectorAll('[data-tl-apply]').forEach(btn => btn.onclick = () => {
+      const id = btn.dataset.tlApply, isB = btn.dataset.builtin === '1';
+      const entry = isB ? BUILTIN_TOUCH_PRESETS.find(x => x.id === id) : settings.touchLayoutLibrary.find(x => x.id === id);
+      const dec = entry ? decodeTouchLayout(entry.code) : null;
+      if (!dec) { render('⚠ 方案解析失败'); return; }
+      settings.touchLayout = dec;
+      saveSettings();
+      touchCtl.applyLayout(settings.touchLayout);
+      render(`✅ 已应用方案「${entry.name}」`);
+    });
+    m.querySelectorAll('[data-tl-copy]').forEach(btn => btn.onclick = async () => {
+      const ok = await copyText(btn.dataset.tlCopy);
+      render(ok ? '✅ 已复制该方案键位码' : '⚠ 浏览器未授予剪贴板权限');
+    });
+    m.querySelectorAll('[data-tl-del]').forEach(btn => btn.onclick = () => {
+      const id = btn.dataset.tlDel;
+      settings.touchLayoutLibrary = settings.touchLayoutLibrary.filter(x => x.id !== id);
+      saveSettings();
+      render('已删除该自存方案');
+    });
+    $('#tl-open-edit').onclick = () => openTouchEditor(rootBack);
+    bindBackTap($('#tl-back'), back);
+    bindBackTap($('#tl-back-top'), back);
+  };
+  render();
 }
 
 // 自定义按键：每个动作可绑定主/副两个按键；点击后按下新键，Esc 取消，Backspace/Delete 清空；重复绑定会自动从旧动作移除
@@ -1523,11 +1788,11 @@ function keybindMenu(back) {
       const b = settings.keys[a] || [];
       return `<div class="kb-row"><span>${label}</span>${[0, 1].map(i => `<button class="kb-btn${b[i] ? '' : ' empty'}" data-a="${a}" data-i="${i}">${keyLabel(b[i])}</button>`).join('')}</div>`;
     }).join('');
-    const m = showMenu(`<div class="panel" style="width:min(820px,94vw)"><h2>自定义按键</h2>
+    const m = showMenu(`<div class="panel" style="width:min(820px,94vw)"><div class="panel-head"><h2>自定义按键</h2><button type="button" class="btn btn-back-top" id="kb-back-top">← 返回</button></div>
       <div class="sub">点击按钮后按下新按键 · <b>Esc</b> 取消 · <b>Backspace / Delete</b> 清空 · 开火/开镜固定为鼠标左/右键，Esc 固定为暂停</div>
       <div class="kb-msg">${msg}</div>
       <div class="kb-grid">${'<div class="kb-row kb-head"><span>动作</span><span>主按键</span><span>副按键</span></div>'.repeat(2)}${rows}</div>
-      <div class="btns" style="width:420px;flex-direction:row;margin-top:18px"><button class="btn primary" id="kb-back">保存并返回</button><button class="btn" id="kb-reset">恢复默认</button></div></div>`);
+      <div class="btns panel-foot" style="width:420px;flex-direction:row;margin-top:18px"><button type="button" class="btn primary" id="kb-back">保存并返回</button><button type="button" class="btn" id="kb-reset">恢复默认</button></div></div>`);
     m.querySelectorAll('.kb-btn').forEach(btn => btn.onclick = () => {
       const a = btn.dataset.a, i = +btn.dataset.i;
       btn.textContent = '按下新按键…'; btn.classList.add('wait');
@@ -1549,7 +1814,9 @@ function keybindMenu(back) {
         render(`「${KEY_ACTIONS.find(x => x[0] === a)[1]}」→ ${keyLabel(code)} ${moved}`);
       };
     });
-    m.querySelector('#kb-back').onclick = () => { keyCapture = null; saveSettings(); back(); };
+    const doKbBack = () => { keyCapture = null; saveSettings(); back(); };
+    bindBackTap(m.querySelector('#kb-back'), doKbBack);
+    bindBackTap(m.querySelector('#kb-back-top'), doKbBack);
     m.querySelector('#kb-reset').onclick = () => { settings.keys = JSON.parse(JSON.stringify(DEFAULT_KEYS)); saveSettings(); render('已恢复默认按键'); };
   };
   render();
@@ -1788,7 +2055,10 @@ function renderStep(now) {
       view.yaw = game.local.yaw; view.pitch = 0; view.spectating = null; game.spectating = null;
       vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
     }
-    if (game.phase === 'gameover' && locked) exitLock();
+    if (game.phase === 'gameover') {
+      if (locked) exitLock();
+      if (!touchCtl.editing && !touchCtl.root.classList.contains('hidden')) syncTouchUI();
+    }
     const c = buildCmd(dt);
     // 60Hz/120Hz 全程恒定单步积分（避免 15.6ms 边界处在 1 步与 2 步间往复抖动），仅在 <45FPS 大帧间隔下启用安全子步进
     const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 45))));
@@ -2012,6 +2282,7 @@ restartLoop();
 window.__game = game;
 window.__net = netMgr;
 window.__view = view;
+window.__touch = touchCtl;
 window.__perf = () => ({
   avgWorkMs: +avgWorkMs.toFixed(2), drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
   resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,

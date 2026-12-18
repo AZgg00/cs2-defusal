@@ -122,14 +122,14 @@ export function updateWeapon(game, p, cmd, dt) {
     }
     p.reloadUntil = 0;
   }
-  // 大狙 (AWP) 严禁跳着开镜：起跳或腾空时立即退镜，且空中禁止开镜与自动重开镜（SSG08 鸟狙仍保留跳狙）
-  const awpAir = !!(w && w.id === 'awp' && (!p.onGround || p.jumped || (!game.freeze && cmd.jump)));
-  if (awpAir) {
+  // 狙击枪（AWP / SSG 08 等所有带镜武器）严禁跳着开镜：起跳或腾空时立即取消开镜，且空中禁止开镜与自动重开镜
+  const sniperAir = !!(w && w.scoped && (!p.onGround || p.jumped || (!game.freeze && cmd.jump)));
+  if (sniperAir) {
     if (p.zoom > 0) p.zoom = 0;
     p.rezoom = 0;
   }
   // 自动重新开镜
-  if (p.rezoom && now >= p.nextFire && p.reloadUntil === 0 && !awpAir) { p.zoom = p.rezoom; p.rezoom = 0; }
+  if (p.rezoom && now >= p.nextFire && p.reloadUntil === 0 && !sniperAir) { p.zoom = p.rezoom; p.rezoom = 0; }
 
   // 后坐力恢复
   const rate = w?.rate || 0.1;
@@ -154,8 +154,8 @@ export function updateWeapon(game, p, cmd, dt) {
   p.attackHeld = cmd.attack; p.attack2Held = cmd.attack2;
   if (!w) return;
   if (now < p.drawUntil) return;
-  // CS2 规则：冻结时间（准备阶段）内可以开镜、换弹、检视，只是不能开火/挥刀/拔销；大狙跳起/空中禁止开镜
-  if (w.scoped && pressed2 && p.reloadUntil === 0 && !awpAir) {
+  // CS2 规则：冻结时间（准备阶段）内可以开镜、换弹、检视，只是不能开火/挥刀/拔销；狙击枪跳起/空中禁止开镜
+  if (w.scoped && pressed2 && p.reloadUntil === 0 && !sniperAir) {
     p.zoom = (p.zoom + 1) % 3; p.rezoom = 0; game.onZoom(p);
   }
 

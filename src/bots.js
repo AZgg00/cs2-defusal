@@ -312,8 +312,8 @@ export class BotBrain {
       this.desiredPitch = pitch + this.errPitch * DEG;
 
       const w = p.activeWeapon();
-      // 狙击开镜（大狙必须落地才能开镜）
-      if (w && w.scoped && p.zoom === 0 && !p.rezoom && g.time >= p.drawUntil && (w.id !== 'awp' || p.onGround)) {
+      // 狙击开镜（AWP / SSG 08 等均需落地才能开镜）
+      if (w && w.scoped && p.zoom === 0 && !p.rezoom && g.time >= p.drawUntil && p.onGround) {
         cmd.attack2 = true;
       }
       const aimErr = angDiff(p.yaw, yaw) ** 2 + (p.pitch - pitch) ** 2;
