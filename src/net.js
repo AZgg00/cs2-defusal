@@ -328,10 +328,11 @@ class SignalingBus {
         if (!resolved) { resolved = true; resolve(true); }
       };
 
-      // 1) 多路公共 MQTT-over-WSS 信令竞速（最快的一路 ~250ms 即刻激活，其余路做热备去重）
+      // 1) 多路公共 MQTT-over-WSS 信令竞速 + 443 端口 Ntfy 备份通道（最快的一路 ~250ms 即刻激活，其余路做热备去重）
       for (const b of PUBLIC_MQTT_BROKERS) {
         this._openMqttLeg(b.name, b.url, markReady);
       }
+      this._openNtfyLeg(markReady);
 
       // 2) 若当前在本地 App / 同局域网 / 自建节点环境，同时挂载 1ms 零延迟辅助信令腿
       if (localWsUrl) {
@@ -340,21 +341,21 @@ class SignalingBus {
 
       setTimeout(() => {
         if (!resolved) { resolved = true; resolve(this.legs.some(l => l.ready)); }
-      }, 4200);
+      }, 6500);
     });
   }
 
   _openMqttLeg(name, url, onReady) {
-    let ws;
-    try { ws = new WebSocket(url, 'mqtt'); } catch { return; }
-    ws.binaryType = 'arraybuffer';
     const leg = {
       name,
       ready: false,
-      ws,
+      ws: null,
       pingTimer: 0,
+      retryTimer: 0,
+      retries: 0,
       send: (env) => {
-        if (!leg.ready || ws.readyState !== WebSocket.OPEN) return;
+        const ws = leg.ws;
+        if (!leg.ready || !ws || ws.readyState !== WebSocket.OPEN) return;
         try {
           const payload = _enc.encode(JSON.stringify(env));
           ws.send(mqttPkt(0x30, mqttCat(mqttStr(this.topic), payload)));
@@ -363,73 +364,170 @@ class SignalingBus {
       close: () => {
         leg.ready = false;
         clearInterval(leg.pingTimer);
-        try { ws.close(); } catch { }
+        clearTimeout(leg.retryTimer);
+        leg.pingTimer = 0;
+        leg.retryTimer = 0;
+        try { leg.ws?.close(); } catch { }
       },
     };
     this.legs.push(leg);
 
-    let buf = new Uint8Array(0);
-    ws.onopen = () => {
-      if (this.closed) { leg.close(); return; }
-      const cid = `df_${this.myId}_${randId('', 5)}`;
-      try {
-        ws.send(mqttPkt(0x10, mqttCat(mqttStr('MQTT'), new Uint8Array([4, 2, 0, 25]), mqttStr(cid))));
-      } catch { }
-      leg.pingTimer = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          try { ws.send(new Uint8Array([0xc0, 0x00])); } catch { }
-        }
-      }, 18000);
-    };
+    const dial = () => {
+      if (this.closed) return;
+      let ws;
+      try { ws = new WebSocket(url, 'mqtt'); } catch { return; }
+      ws.binaryType = 'arraybuffer';
+      leg.ws = ws;
 
-    ws.onmessage = (ev) => {
-      if (this.closed || !(ev.data instanceof ArrayBuffer)) return;
-      const chunk = new Uint8Array(ev.data);
-      buf = buf.length ? mqttCat(buf, chunk) : chunk;
-      while (buf.length >= 2) {
-        let mul = 1, remLen = 0, idx = 1, b;
-        do {
-          if (idx >= buf.length) return;
-          b = buf[idx++];
-          remLen += (b & 127) * mul;
-          mul *= 128;
-          if (mul > 2097152) { leg.close(); return; }
-        } while (b & 128);
-        if (buf.length < idx + remLen) return;
-        const type = buf[0] & 0xf0;
-        const flags = buf[0] & 0x0f;
-        const body = buf.subarray(idx, idx + remLen);
-        buf = buf.subarray(idx + remLen);
-
-        if (type === 0x20) {
-          // CONNACK -> 订阅当前房间专属信令主题
-          if (body[1] === 0) {
-            try { ws.send(mqttPkt(0x82, mqttCat(new Uint8Array([0, 1]), mqttStr(this.topic), new Uint8Array([0])))); } catch { }
+      let buf = new Uint8Array(0);
+      ws.onopen = () => {
+        if (this.closed || leg.ws !== ws) { try { ws.close(); } catch { } return; }
+        leg.retries = 0;
+        const cid = `df_${this.myId}_${randId('', 5)}`;
+        try {
+          ws.send(mqttPkt(0x10, mqttCat(mqttStr('MQTT'), new Uint8Array([4, 2, 0, 25]), mqttStr(cid))));
+        } catch { }
+        clearInterval(leg.pingTimer);
+        leg.pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send(new Uint8Array([0xc0, 0x00])); } catch { }
           }
-        } else if (type === 0x90) {
-          // SUBACK -> 该信令通道就绪！
-          leg.ready = true;
-          onReady();
-        } else if (type === 0x30) {
-          // PUBLISH
-          const tLen = (body[0] << 8) | body[1];
-          let pOff = 2 + tLen;
-          if (((flags >> 1) & 3) > 0) pOff += 2;
-          try {
-            const env = JSON.parse(_dec.decode(body.subarray(pOff)));
-            this._deliver(env);
-          } catch { }
-        }
-      }
-    };
+        }, 18000);
+      };
 
-    ws.onclose = () => {
-      const wasReady = leg.ready;
-      leg.ready = false;
-      clearInterval(leg.pingTimer);
-      if (wasReady && !this.closed) this.onStatus?.(this.activeBrokerNames());
+      ws.onmessage = (ev) => {
+        if (this.closed || leg.ws !== ws || !(ev.data instanceof ArrayBuffer)) return;
+        const chunk = new Uint8Array(ev.data);
+        buf = buf.length ? mqttCat(buf, chunk) : chunk;
+        while (buf.length >= 2) {
+          let mul = 1, remLen = 0, idx = 1, b;
+          do {
+            if (idx >= buf.length) return;
+            b = buf[idx++];
+            remLen += (b & 127) * mul;
+            mul *= 128;
+            if (mul > 2097152) { try { ws.close(); } catch { } return; }
+          } while (b & 128);
+          if (buf.length < idx + remLen) return;
+          const type = buf[0] & 0xf0;
+          const flags = buf[0] & 0x0f;
+          const body = buf.subarray(idx, idx + remLen);
+          buf = buf.subarray(idx + remLen);
+
+          if (type === 0x20) {
+            // CONNACK -> 订阅当前房间专属信令主题
+            if (body[1] === 0) {
+              try { ws.send(mqttPkt(0x82, mqttCat(new Uint8Array([0, 1]), mqttStr(this.topic), new Uint8Array([0])))); } catch { }
+            }
+          } else if (type === 0x90) {
+            // SUBACK -> 该信令通道就绪！
+            leg.ready = true;
+            onReady();
+          } else if (type === 0x30) {
+            // PUBLISH
+            const tLen = (body[0] << 8) | body[1];
+            let pOff = 2 + tLen;
+            if (((flags >> 1) & 3) > 0) pOff += 2;
+            try {
+              const env = JSON.parse(_dec.decode(body.subarray(pOff)));
+              this._deliver(env);
+            } catch { }
+          }
+        }
+      };
+
+      ws.onclose = () => {
+        if (leg.ws !== ws) return;
+        const wasReady = leg.ready;
+        leg.ready = false;
+        clearInterval(leg.pingTimer);
+        leg.pingTimer = 0;
+        if (wasReady && !this.closed) this.onStatus?.(this.activeBrokerNames());
+        if (!this.closed && leg.retries < 5) {
+          const delay = Math.min(8000, 2000 * Math.pow(2, Math.min(2, leg.retries)));
+          leg.retries++;
+          clearTimeout(leg.retryTimer);
+          leg.retryTimer = setTimeout(dial, delay);
+        }
+      };
+      ws.onerror = () => { };
     };
-    ws.onerror = () => { };
+    dial();
+  }
+
+  _openNtfyLeg(onReady) {
+    const safeCode = this.roomCode.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase();
+    const ntfyTopic = `defusal_az_v3_${safeCode || '8866'}`;
+    const leg = {
+      name: 'Ntfy-443',
+      ready: false,
+      ws: null,
+      retryTimer: 0,
+      retries: 0,
+      lastWhoAt: 0,
+      iceSent: 0,
+      send: (env) => {
+        if (!leg.ready) return;
+        if (env.k === 'whoIsHost') {
+          const now = Date.now();
+          if (now - leg.lastWhoAt < 1200) return;
+          leg.lastWhoAt = now;
+        }
+        if (env.k === 'ice') {
+          if (leg.iceSent >= 20) return;
+          leg.iceSent++;
+        }
+        try {
+          fetch(`https://ntfy.sh/${ntfyTopic}`, { method: 'POST', body: JSON.stringify(env) }).catch(() => { });
+        } catch { }
+      },
+      close: () => {
+        leg.ready = false;
+        clearTimeout(leg.retryTimer);
+        leg.retryTimer = 0;
+        try { leg.ws?.close(); } catch { }
+      },
+    };
+    this.legs.push(leg);
+
+    const dial = () => {
+      if (this.closed) return;
+      let ws;
+      try { ws = new WebSocket(`wss://ntfy.sh/${ntfyTopic}/ws`); } catch { return; }
+      leg.ws = ws;
+      ws.onmessage = (ev) => {
+        if (this.closed || leg.ws !== ws) return;
+        for (const line of String(ev.data || '').split('\n')) {
+          if (!line.trim()) continue;
+          let frame;
+          try { frame = JSON.parse(line); } catch { continue; }
+          if (frame.event === 'open') {
+            leg.retries = 0;
+            leg.ready = true;
+            onReady();
+          } else if (frame.event === 'message' && frame.message) {
+            try {
+              const env = JSON.parse(frame.message);
+              this._deliver(env);
+            } catch { }
+          }
+        }
+      };
+      ws.onclose = () => {
+        if (leg.ws !== ws) return;
+        const wasReady = leg.ready;
+        leg.ready = false;
+        if (wasReady && !this.closed) this.onStatus?.(this.activeBrokerNames());
+        if (!this.closed && leg.retries < 5) {
+          const delay = Math.min(8000, 2000 * Math.pow(2, Math.min(2, leg.retries)));
+          leg.retries++;
+          clearTimeout(leg.retryTimer);
+          leg.retryTimer = setTimeout(dial, delay);
+        }
+      };
+      ws.onerror = () => { };
+    };
+    dial();
   }
 
   _openLocalWsLeg(wsUrl, onReady) {
@@ -514,7 +612,7 @@ class SignalingBus {
 //     · id=1 'udp'  : 纯原生非可靠无序 UDP 通道 (ordered: false, maxRetransmits: 0)
 // ----------------------------------------------------------------------
 class P2PPeerLink {
-  constructor({ peerId, isInitiator, onIce, onOpen, onClose, onMessage, onRoute }) {
+  constructor({ peerId, isInitiator, rtcConfig = RTC_CONFIG, onIce, onOpen, onClose, onMessage, onRoute }) {
     this.peerId = peerId;
     this.isInitiator = isInitiator;
     this.onIce = onIce;
@@ -523,7 +621,7 @@ class P2PPeerLink {
     this.onMessage = onMessage;
     this.onRoute = onRoute;
 
-    this.pc = new RTCPeerConnection(RTC_CONFIG);
+    this.pc = new RTCPeerConnection(rtcConfig || RTC_CONFIG);
     this.remoteDescSet = false;
     this.pendingIce = [];
     this.opened = false;
@@ -532,6 +630,13 @@ class P2PPeerLink {
     this.jitterMs = 1;
     this.routeDesc = 'UDP 打洞协商中…';
     this._statsTimer = 0;
+    this._staleTimer = 0;
+    this._predTimer = 0;
+    this._predScheduled = false;
+    this._remoteSrflx = [];
+    this._seenRemoteCands = new Set();
+    this.localCounts = { host: 0, srflx: 0, relay: 0 };
+    this.remoteCounts = { host: 0, srflx: 0, relay: 0 };
 
     // 预协商双通道（省去 DCEP 额外一轮 RTT 握手，双端对称即开！）
     this.ctrl = this.pc.createDataChannel('ctrl', { negotiated: true, id: 0, ordered: true });
@@ -566,9 +671,25 @@ class P2PPeerLink {
 
     this.pc.onicecandidate = (ev) => {
       if (ev.candidate && !this.closed) {
-        this.onIce?.(ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate);
+        const raw = ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate;
+        this._countCand(this.localCounts, raw?.candidate);
+        this.onIce?.(raw);
       }
     };
+  }
+
+  _countCand(bucket, candStr) {
+    if (!candStr || candStr.includes('PRED')) return;
+    const m = /\btyp (host|srflx|relay)\b/i.exec(candStr);
+    if (m) {
+      const k = m[1].toLowerCase();
+      if (k in bucket) bucket[k]++;
+    }
+  }
+
+  diagString() {
+    const l = this.localCounts, r = this.remoteCounts;
+    return `本地(h${l.host}/s${l.srflx}/r${l.relay}) 远端(h${r.host}/s${r.srflx}/r${r.relay}) ICE:${this.pc.iceConnectionState}`;
   }
 
   _handleRaw(data, isUdp) {
@@ -647,6 +768,18 @@ class P2PPeerLink {
 
   async addIce(cand) {
     if (!cand || this.closed) return;
+    const cs = String(cand.candidate || '');
+    if (cs) {
+      if (this._seenRemoteCands.has(cs)) return;
+      this._seenRemoteCands.add(cs);
+      this._countCand(this.remoteCounts, cs);
+      const m = /^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)\s+typ\s+srflx\b/i.exec(cs);
+      if (m) {
+        const ip = m[2], port = +m[3];
+        this._remoteSrflx.push({ ip, port, cand });
+        this._maybeScheduleNat4Predict(ip);
+      }
+    }
     if (!this.remoteDescSet) {
       this.pendingIce.push(cand);
       return;
@@ -659,6 +792,46 @@ class P2PPeerLink {
     for (const c of list) {
       try { await this.pc.addIceCandidate(c); } catch { }
     }
+  }
+
+  // 对有序递增端口分配的对称型 NAT (NAT4) 在打洞受阻 1.8s 后温和补充相邻端口预测候选
+  _maybeScheduleNat4Predict(ip) {
+    if (this._predScheduled || this.closed || this.opened) return;
+    const ports = [...new Set(this._remoteSrflx.filter(x => x.ip === ip).map(x => x.port))].sort((a, b) => a - b);
+    if (ports.length < 2) return;
+    let minStep = Infinity;
+    for (let i = 1; i < ports.length; i++) minStep = Math.min(minStep, ports[i] - ports[i - 1]);
+    if (minStep < 1 || minStep > 4) return;
+
+    this._predScheduled = true;
+    this._predTimer = setTimeout(async () => {
+      if (this.closed || this.opened || !this.remoteDescSet) return;
+      const st = this.pc.iceConnectionState;
+      if (st === 'connected' || st === 'completed') return;
+      const forIp = this._remoteSrflx.filter(x => x.ip === ip);
+      const curPorts = [...new Set(forIp.map(x => x.port))].sort((a, b) => a - b);
+      const tpl = forIp[forIp.length - 1]?.cand;
+      if (!tpl?.candidate || !curPorts.length) return;
+      const minP = curPorts[0], maxP = curPorts[curPorts.length - 1];
+      const known = new Set(curPorts);
+      const guesses = [];
+      for (let d = 1; d <= 12 && guesses.length < 16; d++) {
+        const p = maxP + d;
+        if (p >= 1024 && p <= 65534 && !known.has(p)) guesses.push(p);
+      }
+      for (let d = 1; d <= 4 && guesses.length < 16; d++) {
+        const p = minP - d;
+        if (p >= 1024 && p <= 65534 && !known.has(p)) guesses.push(p);
+      }
+      for (let i = 0; i < guesses.length; i++) {
+        if (this.closed || this.opened) break;
+        const p = guesses[i];
+        const s = tpl.candidate
+          .replace(/^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+\d+(\s+typ\s+srflx\b)/i,
+            `candidate:PRED${i} 1 udp 1000000 $2 ${p}$3`);
+        try { await this.pc.addIceCandidate({ ...tpl, candidate: s }); } catch { }
+      }
+    }, 1800);
   }
 
   async _inspectRoute() {
@@ -677,7 +850,8 @@ class P2PPeerLink {
       const addr = String(rem?.address || rem?.ip || loc?.address || '');
       const isV6 = addr.includes(':') && !addr.endsWith('.local');
       const rType = rem?.candidateType || loc?.candidateType || '';
-      if (rType === 'host') this.routeDesc = 'P2P 原生 UDP 直连 (同网零跳)';
+      if (rType === 'relay' || loc?.candidateType === 'relay') this.routeDesc = 'P2P 中继通道 (TURN)';
+      else if (rType === 'host') this.routeDesc = 'P2P 原生 UDP 直连 (同网零跳)';
       else if (isV6) this.routeDesc = 'P2P 原生 UDP 直连 (IPv6 端到端)';
       else if (rType === 'srflx' || rType === 'prflx') this.routeDesc = 'P2P 原生 UDP 直连 (NAT 打洞)';
       else this.routeDesc = 'P2P 原生 UDP 直连';
@@ -689,6 +863,8 @@ class P2PPeerLink {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this._statsTimer);
+    clearTimeout(this._staleTimer);
+    clearTimeout(this._predTimer);
     try { this.ctrl.close(); } catch { }
     try { this.udp.close(); } catch { }
     try { this.pc.close(); } catch { }
@@ -732,6 +908,12 @@ export class MultiplayerManager {
     this.room = null;
     this.lanInfo = null;
     this.customUrl = settings.serverAddr || '';
+    this.lastFailReason = '';
+    this.lastFailDiag = '';
+    this.lastHostHint = null;
+    this.hostLastEvent = '';
+    this.onProgress = null;
+    this._joinRoomResolver = null;
 
     this._pingTimer = 0;
     this._hostAnnounceTimer = 0;
@@ -834,13 +1016,83 @@ export class MultiplayerManager {
   // ======================================================================
   //  A. WebRTC P2P 跨网原生 UDP 直连模式（零服务器 · 120Hz 单 MTU 无队头阻塞）
   // ======================================================================
+  _buildRtcConfig() {
+    const iceServers = [...RTC_CONFIG.iceServers];
+    const tUrl = this.settings.turnUrl?.trim();
+    if (tUrl) {
+      const entry = { urls: tUrl };
+      if (this.settings.turnUser?.trim()) entry.username = this.settings.turnUser.trim();
+      if (this.settings.turnPass?.trim()) entry.credential = this.settings.turnPass.trim();
+      iceServers.push(entry);
+    }
+    return { ...RTC_CONFIG, iceServers };
+  }
+
+  _getKnownLocalIps() {
+    const raw = [];
+    if (typeof window !== 'undefined' && Array.isArray(window.__nativeHost?.localIps)) {
+      raw.push(...window.__nativeHost.localIps);
+    }
+    if (Array.isArray(this.lanInfo?.ips)) {
+      raw.push(...this.lanInfo.ips);
+    }
+    const out = [];
+    const ipv4Re = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+    for (const ip of raw) {
+      if (typeof ip !== 'string' || !ipv4Re.test(ip)) continue;
+      if (ip.startsWith('127.') || ip.startsWith('169.254.') || ip.startsWith('198.18.') || ip.startsWith('0.')) continue;
+      if (!out.includes(ip)) out.push(ip);
+    }
+    return out;
+  }
+
+  // 当 WebKit 隐藏真实内网 IP 为 mDNS `.local` 时，注入已知真实局域网 IPv4 候选以保证跨源/Mac↔iPad 零跳直连
+  _expandLocalIce(cand) {
+    if (!cand?.candidate) return [cand];
+    const cs = cand.candidate;
+    if (/\btyp host\b/i.test(cs) && /\b[a-z0-9-]+\.local\b/i.test(cs)) {
+      const ips = this._getKnownLocalIps();
+      if (ips.length) {
+        const list = [];
+        ips.forEach((ip, idx) => {
+          const rewritten = cs
+            .replace(/^candidate:(\S+)/i, `candidate:$1L${idx}`)
+            .replace(/\b[a-z0-9-]+\.local\b/i, ip);
+          list.push({ ...cand, candidate: rewritten });
+        });
+        list.push(cand);
+        return list;
+      }
+    }
+    return [cand];
+  }
+
+  _hostLanHint() {
+    const ips = this._getKnownLocalIps();
+    let lanHttpsUrl = this.lanInfo?.httpsUrl || '';
+    if (!lanHttpsUrl && ips[0] && typeof window !== 'undefined' && window.__nativeHost?.isNative) {
+      lanHttpsUrl = `https://${ips[0]}:5443`;
+    }
+    if (!/^https?:\/\/(\d{1,3}\.){3}\d{1,3}:\d{2,5}$/.test(lanHttpsUrl)) {
+      lanHttpsUrl = '';
+    }
+    return { lanIps: ips, lanHttpsUrl };
+  }
+
   async connectP2P(roomCode = '8866', rolePref = 'auto') {
     const gen = (this.connGen = (this.connGen || 0) + 1);
     this.disconnect(false);
     this.connGen = gen;
     this.transport = 'p2p';
+    this.lastFailReason = '';
+    this.lastFailDiag = '';
+    this.lastHostHint = null;
+    this.hostLastEvent = '';
     this.myId = this.myId || randId('u', 7);
     const code = String(roomCode || '8866').trim().toUpperCase().slice(0, 12) || '8866';
+
+    // 异步拉取真实局域网 IP（供浏览器托管的 Mac 房主同样能注入局域网候选与 1 键直连提示）
+    this.fetchLanInfo().catch(() => { });
 
     const bus = new SignalingBus(this.myId);
     this.sigBus = bus;
@@ -856,7 +1108,7 @@ export class MultiplayerManager {
           if (this.sigBus !== bus) return;
           this.activeBrokers = names;
           if (this.p2pRole === 'host' && this.hostRoom) {
-            bus.publish('hostHere', { hostId: this.myId });
+            bus.publish('hostHere', { hostId: this.myId, ...this._hostLanHint() });
           }
           this.onRoomUpdate?.(this.room);
         }
@@ -864,6 +1116,7 @@ export class MultiplayerManager {
       return true;
     }
 
+    this.onProgress?.('① 正在连接跨网信令服务器…');
     const sigOk = await bus.connect(
       code,
       this._optionalLocalSigWsUrl(),
@@ -871,23 +1124,52 @@ export class MultiplayerManager {
       (names) => {
         if (this.sigBus !== bus) return;
         this.activeBrokers = names;
+        if (this._hostProbeResolver && names.length) {
+          bus.publish('whoIsHost', {});
+        }
         this.onRoomUpdate?.(this.room);
       }
     );
 
     if (this.sigBus !== bus || this.connGen !== gen) return false; // 已被新连接取代
 
+    const brokers = bus.activeBrokerNames();
+    if (rolePref === 'client' && !brokers.length) {
+      this.lastFailReason = 'no_signal';
+      this.lastFailDiag = '4路公共信令(EMQX-CN/EMQX/HiveMQ/Ntfy-443)均未连通';
+      if (this.sigBus === bus) { bus.close(); this.sigBus = null; this.activeBrokers = []; }
+      this.p2pRole = '';
+      this.room = null;
+      this.hostRoom = null;
+      this.connected = false;
+      return false;
+    }
+
     // 2. 明确加入他人房间 或 自动探测房间是否已有房主
-    const probeMs = rolePref === 'client' ? 4500 : 720;
+    this.onProgress?.(`② 已连上信令 (${brokers.join('+') || '本地'})，正在呼叫房间 [${code}] 房主…`);
+    const probeMs = rolePref === 'client' ? 7000 : 720;
     const foundHostId = await this._probeExistingHost(probeMs);
-    if (this.sigBus !== bus) return false;
+    if (this.sigBus !== bus || this.connGen !== gen) return false;
 
     if (foundHostId) {
-      return await this._dialP2PHost(code, foundHostId);
+      this.onProgress?.(`③ 已找到房间 [${code}] 房主！正在建立 WebRTC 原生 UDP 直连…`);
+      const dialed = await this._dialP2PHost(code, foundHostId);
+      if (!dialed) {
+        if (!this.lastFailReason) this.lastFailReason = 'ice_failed';
+        if (this.sigBus === bus) { bus.close(); this.sigBus = null; this.activeBrokers = []; }
+        this.p2pRole = '';
+        this.room = null;
+        this.hostRoom = null;
+        this.connected = false;
+        return false;
+      }
+      return true;
     }
 
     if (rolePref === 'client') {
       // 未找到该房间号的在线房主：彻底清理本次信令连接，绝不残留假房主状态
+      this.lastFailReason = 'host_not_found';
+      this.lastFailDiag = `已连信令:${bus.activeBrokerNames().join('+') || '无'}，${Math.round(probeMs / 1000)}s 内未收到房主 [${code}] 响应`;
       if (this.sigBus === bus) { bus.close(); this.sigBus = null; this.activeBrokers = []; }
       this.p2pRole = '';
       this.room = null;
@@ -961,7 +1243,7 @@ export class MultiplayerManager {
     };
 
     this._syncP2PHostRoom();
-    this.sigBus?.publish('hostHere', { hostId: this.myId, name: mePeer.name });
+    this.sigBus?.publish('hostHere', { hostId: this.myId, name: mePeer.name, ...this._hostLanHint() });
 
     clearInterval(this._pingTimer);
     this._pingTimer = setInterval(() => {
@@ -992,23 +1274,33 @@ export class MultiplayerManager {
     this.p2pRole = 'client';
     return new Promise(async (resolve) => {
       let settled = false;
+      let joinWaitTimer = 0;
       const done = (ok) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearTimeout(joinWaitTimer);
+        this._joinRoomResolver = null;
         resolve(ok);
       };
       const timer = setTimeout(() => {
-        if (!this.connected) {
+        if (!settled) {
+          this.lastFailReason = this.lastFailReason || 'ice_failed';
+          this.lastFailDiag = `信令:${this.activeBrokers.join('+')} | ${link.diagString()}`;
           link.close(false);
           done(false);
         }
-      }, 6500);
+      }, 10000);
 
       const link = new P2PPeerLink({
         peerId: hostId,
         isInitiator: true,
-        onIce: (cand) => this.sigBus?.publish('ice', { cand }, hostId),
+        rtcConfig: this._buildRtcConfig(),
+        onIce: (cand) => {
+          for (const c of this._expandLocalIce(cand)) {
+            this.sigBus?.publish('ice', { cand: c }, hostId);
+          }
+        },
         onRoute: (desc) => { this.routeLabel = desc; this.onRoomUpdate?.(this.room); },
         onOpen: () => {
           this.connected = true;
@@ -1025,9 +1317,15 @@ export class MultiplayerManager {
             knifeFinish: this.settings.knifeFinish,
             weaponSkins: this.settings.weaponSkins,
           });
-          done(true);
+          this.onProgress?.('④ UDP 通道已打通，正在同步房间信息…');
+          this._joinRoomResolver = () => done(true);
+          joinWaitTimer = setTimeout(() => done(true), 3000);
         },
         onClose: () => {
+          if (!settled) {
+            this.lastFailReason = this.lastFailReason || 'ice_failed';
+            this.lastFailDiag = `信令:${this.activeBrokers.join('+')} | ${link.diagString()}`;
+          }
           done(false);
           const wasInMatch = this.game.netRole === 'client';
           this._cleanupSocket();
@@ -1055,7 +1353,9 @@ export class MultiplayerManager {
       try {
         const offer = await link.createOffer();
         this.sigBus?.publish('offer', { sdp: offer }, hostId);
-      } catch {
+      } catch (err) {
+        this.lastFailReason = 'offer_error';
+        this.lastFailDiag = String(err?.message || err || 'createOffer failed');
         link.close(false);
         done(false);
       }
@@ -1067,6 +1367,12 @@ export class MultiplayerManager {
 
     // 探测响应
     if (k === 'hostHere' && this._hostProbeResolver) {
+      if (d && (d.lanHttpsUrl || d.lanIps)) {
+        this.lastHostHint = {
+          lanHttpsUrl: String(d.lanHttpsUrl || ''),
+          lanIps: Array.isArray(d.lanIps) ? d.lanIps : [],
+        };
+      }
       this._hostProbeResolver(from);
       return;
     }
@@ -1078,6 +1384,7 @@ export class MultiplayerManager {
           hostId: this.myId,
           inMatch: this.hostRoom.inMatch,
           players: this.hostRoom.peers.size,
+          ...this._hostLanHint(),
         }, from);
         return;
       }
@@ -1089,9 +1396,17 @@ export class MultiplayerManager {
         const link = new P2PPeerLink({
           peerId: from,
           isInitiator: false,
-          onIce: (cand) => this.sigBus?.publish('ice', { cand }, from),
+          rtcConfig: this._buildRtcConfig(),
+          onIce: (cand) => {
+            for (const c of this._expandLocalIce(cand)) {
+              this.sigBus?.publish('ice', { cand: c }, from);
+            }
+          },
           onRoute: (desc) => { this.routeLabel = desc; this.onRoomUpdate?.(this.room); },
           onOpen: () => {
+            clearTimeout(link._staleTimer);
+            link._staleTimer = 0;
+            this.hostLastEvent = '';
             this.routeLabel = link.routeDesc;
             link.sendCtrl({ t: 'welcome', id: from });
             link.sendProbe();
@@ -1113,6 +1428,14 @@ export class MultiplayerManager {
             this._p2pHostHandlePeerMsg(from, link, msg);
           },
         });
+        link._staleTimer = setTimeout(() => {
+          if (!link.opened && !link.closed && this.hostPeers.get(from) === link) {
+            this.hostLastEvent = `有玩家尝试加入但打洞超时 (${link.diagString()})`;
+            link.close(false);
+            this.hostPeers.delete(from);
+            this.onRoomUpdate?.(this.room);
+          }
+        }, 15000);
         this.hostPeers.set(from, link);
         try {
           const answer = await link.acceptOfferAndCreateAnswer(d.sdp);
@@ -1154,7 +1477,10 @@ export class MultiplayerManager {
     const link = new P2PPeerLink({
       peerId: guestId,
       isInitiator: true,
-      onIce: (c) => cands.push(c),
+      rtcConfig: this._buildRtcConfig(),
+      onIce: (c) => {
+        for (const item of this._expandLocalIce(c)) cands.push(item);
+      },
       onRoute: (desc) => { this.routeLabel = desc; this.onRoomUpdate?.(this.room); },
       onOpen: () => {
         this._manualPendingLink = null;
@@ -1186,7 +1512,7 @@ export class MultiplayerManager {
       h: this.myId,
       g: guestId,
       s: link.pc.localDescription || offer,
-      c: cands.slice(0, 10),
+      c: cands.slice(0, 16),
     }))));
   }
 
@@ -1200,7 +1526,10 @@ export class MultiplayerManager {
     const link = new P2PPeerLink({
       peerId: raw.h,
       isInitiator: false,
-      onIce: (c) => cands.push(c),
+      rtcConfig: this._buildRtcConfig(),
+      onIce: (c) => {
+        for (const item of this._expandLocalIce(c)) cands.push(item);
+      },
       onRoute: (desc) => { this.routeLabel = desc; this.onRoomUpdate?.(this.room); },
       onOpen: () => {
         this.connected = true;
@@ -1238,7 +1567,7 @@ export class MultiplayerManager {
     await new Promise(r => setTimeout(r, 850));
     return btoa(unescape(encodeURIComponent(JSON.stringify({
       s: link.pc.localDescription || answer,
-      c: cands.slice(0, 10),
+      c: cands.slice(0, 16),
     }))));
   }
 
@@ -1466,6 +1795,7 @@ export class MultiplayerManager {
     if (this.sigBus) { this.sigBus.close(); this.sigBus = null; }
     this.activeBrokers = [];
     this._hostProbeResolver = null;
+    this._joinRoomResolver = null;
     this._cleanupSocket();
     this.room = null;
     this.hostRoom = null;
@@ -1692,6 +2022,11 @@ export class MultiplayerManager {
 
       case 'room': {
         this.room = msg.room;
+        if (this._joinRoomResolver) {
+          const r = this._joinRoomResolver;
+          this._joinRoomResolver = null;
+          r();
+        }
         if (this.room?.peers) {
           for (const rp of this.room.peers) {
             const gp = this.game.players.find(x => x.peerId === rp.id);

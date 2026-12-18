@@ -759,8 +759,18 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
   let srvDraft = settings.serverAddr || '';
   let connecting = false;
   let connectingMsg = '';
-  let connErr = '', manualOpen = false, manualCodeOut = '', manualStatus = '';
+  let connErr = '', connErrDetail = '', connErrLanUrl = '';
+  let manualOpen = false, manualCodeOut = '', manualStatus = '';
   let uiActionGen = 0;
+
+  const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  netMgr.fetchLanInfo().catch(() => { });
+  netMgr.onProgress = (txt) => {
+    connectingMsg = txt || '';
+    const el = menus.querySelector('#mp-conn-msg');
+    if (el) el.textContent = connectingMsg;
+  };
 
   const commitName = (val) => {
     const clean = (val ?? draftName).trim().slice(0, 12);
@@ -819,6 +829,15 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       }
       drawUI();
     };
+    const saveTurnBtn = m.querySelector('#mp-save-turn');
+    if (saveTurnBtn) saveTurnBtn.onclick = () => {
+      settings.turnUrl = m.querySelector('#mp-turn-url')?.value.trim() || '';
+      settings.turnUser = m.querySelector('#mp-turn-user')?.value.trim() || '';
+      settings.turnPass = m.querySelector('#mp-turn-pass')?.value.trim() || '';
+      saveSettings();
+      manualStatus = settings.turnUrl ? '✅ 已保存自定义 TURN 中继服务器配置' : '已清空自定义 TURN 中继配置';
+      drawUI();
+    };
   };
 
   const doCreateHostRoom = async (rawCode) => {
@@ -827,7 +846,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     hostDraftCode = code;
     settings.lastRoom = code;
     saveSettings();
-    connErr = '';
+    connErr = ''; connErrDetail = ''; connErrLanUrl = '';
     if (netMgr.transport === 'ws') {
       settings.serverAddr = srvDraft.trim();
       netMgr.customUrl = settings.serverAddr;
@@ -851,12 +870,13 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     const code = (rawCode || '').trim().toUpperCase().slice(0, 10);
     if (!code) {
       connErr = '请先在右侧「加入房间」输入或点按房主的房间号！';
+      connErrDetail = ''; connErrLanUrl = '';
       drawUI();
       return;
     }
     const g = ++uiActionGen;
     joinDraftCode = code;
-    connErr = '';
+    connErr = ''; connErrDetail = ''; connErrLanUrl = '';
     connecting = true;
     connectingMsg = `⚡ 正在跨网连接房间 [${code}] 的房主…`;
     drawUI();
@@ -874,9 +894,23 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     if (g !== uiActionGen) return;
     connecting = false;
     if (!ok) {
-      connErr = netMgr.transport === 'p2p'
-        ? `未找到房间 [${code}] 的在线房主：请确认房主已点「立即创建房间」，且双方房间号一致。`
-        : `连接服务器或加入房间 [${code}] 失败。`;
+      if (netMgr.transport === 'p2p') {
+        const reason = netMgr.lastFailReason;
+        if (reason === 'no_signal') {
+          connErr = '连接跨网信令失败：请检查网络，或尝试关闭 VPN 后重试（也可使用下方免信令离线直连码）。';
+        } else if (reason === 'ice_failed' || reason === 'offer_error') {
+          connErr = `已找到房间 [${code}] 房主，但 P2P 打洞被当前网络或 VPN 拦截。建议：1) 双方在同一 Wi-Fi 时请关闭 VPN 或点下方「同 Wi-Fi 局域网直连」；2) 异地跨网时若双方均为对称型 NAT 或开启了 VPN，请关闭 VPN 重试，或在下方高级设置填入 TURN 中继服务器。`;
+        } else {
+          connErr = `未找到房间 [${code}] 的在线房主：请确认房主页面仍停留在房间大厅、房间号一致，且房主端已显示公网信令就绪。`;
+        }
+        connErrDetail = netMgr.lastFailDiag || '';
+        const lanUrl = netMgr.lastHostHint?.lanHttpsUrl || '';
+        if (reason === 'ice_failed' && /^https?:\/\/(\d{1,3}\.){3}\d{1,3}:\d{2,5}$/.test(lanUrl)) {
+          connErrLanUrl = `${lanUrl}/?room=${encodeURIComponent(code)}&proto=ws`;
+        }
+      } else {
+        connErr = `连接服务器或加入房间 [${code}] 失败。`;
+      }
     }
     drawUI();
   };
@@ -904,7 +938,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span style="font-size:13px;color:#bbb">我的昵称</span>
-              <input type="text" id="mp-gate-name" value="${draftName}" maxlength="12" style="width:124px;padding:7px 10px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.25);color:#fff;border-radius:4px;font-size:15px;font-weight:700">
+              <input type="text" id="mp-gate-name" value="${escHtml(draftName)}" maxlength="12" style="width:124px;padding:7px 10px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.25);color:#fff;border-radius:4px;font-size:15px;font-weight:700">
               <div class="seg" id="mp-proto">
                 <button type="button" data-pt="p2p" class="${isP2P ? 'on' : ''}">⚡ 跨网 P2P 原生 UDP</button>
                 <button type="button" data-pt="ws" class="${!isP2P ? 'on' : ''}">🏠 局域网 WS</button>
@@ -912,8 +946,8 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             </div>
           </div>
 
-          ${connErr ? `<div style="margin-top:10px;padding:9px 13px;background:rgba(220,55,45,0.22);border:1px solid #ff6659;font-size:13px;border-radius:5px;color:#ffd6d2">${connErr}</div>` : ''}
-          ${connecting ? `<div style="margin-top:10px;padding:10px 14px;background:rgba(34,112,185,0.24);border:1px solid #7cc4ff;font-size:14px;border-radius:5px;display:flex;justify-content:space-between;align-items:center"><span>${connectingMsg}</span><button type="button" class="kb-btn" id="mp-cancel-conn" style="padding:5px 12px">取消</button></div>` : ''}
+          ${connErr ? `<div style="margin-top:10px;padding:9px 13px;background:rgba(220,55,45,0.22);border:1px solid #ff6659;font-size:13px;border-radius:5px;color:#ffd6d2"><div>${escHtml(connErr)}</div>${connErrDetail ? `<div style="margin-top:4px;font-size:11px;color:#ffb4ad;font-family:monospace">${escHtml(connErrDetail)}</div>` : ''}${connErrLanUrl ? `<a href="${escHtml(connErrLanUrl)}" class="kb-btn" style="display:inline-block;margin-top:6px;padding:5px 10px;text-decoration:none;color:#8ee07a;border-color:#8ee07a">🏠 同 Wi-Fi 备用：直连房主局域网地址 →</a>` : ''}</div>` : ''}
+          ${connecting ? `<div style="margin-top:10px;padding:10px 14px;background:rgba(34,112,185,0.24);border:1px solid #7cc4ff;font-size:14px;border-radius:5px;display:flex;justify-content:space-between;align-items:center"><span id="mp-conn-msg">${escHtml(connectingMsg)}</span><button type="button" class="kb-btn" id="mp-cancel-conn" style="padding:5px 12px">取消</button></div>` : ''}
 
           ${!isP2P ? `
           <div class="row" style="margin-top:10px;background:rgba(255,255,255,0.04);padding:8px 12px;border-radius:5px">
@@ -958,15 +992,22 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
               <button type="button" class="kb-btn" id="mp-acc-inv" style="padding:5px 10px">② 加入者粘贴生成应答码</button>
               <button type="button" class="kb-btn" id="mp-fin-ans" style="padding:5px 10px">③ 房主粘贴应答完成</button>
             </div>
-            <input type="text" id="mp-man-in" value="${manualCodeOut}" placeholder="在此粘贴对方发来的直连码…">
-            ${manualStatus ? `<div style="color:#8ee07a;margin-top:4px">${manualStatus}</div>` : ''}
+            <input type="text" id="mp-man-in" value="${escHtml(manualCodeOut)}" placeholder="在此粘贴对方发来的直连码…">
+            <div style="display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap">
+              <span style="color:#9ad7ff">可选 TURN 中继(双对称NAT兜底):</span>
+              <input type="text" id="mp-turn-url" value="${escHtml(settings.turnUrl || '')}" placeholder="turn:域名:端口?transport=tcp" style="flex:1.4;min-width:160px;margin-top:0">
+              <input type="text" id="mp-turn-user" value="${escHtml(settings.turnUser || '')}" placeholder="用户名" style="flex:0.7;min-width:70px;margin-top:0">
+              <input type="text" id="mp-turn-pass" value="${escHtml(settings.turnPass || '')}" placeholder="密码" style="flex:0.7;min-width:70px;margin-top:0">
+              <button type="button" class="kb-btn" id="mp-save-turn" style="padding:5px 9px">保存 TURN</button>
+            </div>
+            ${manualStatus ? `<div style="color:#8ee07a;margin-top:4px">${escHtml(manualStatus)}</div>` : ''}
           </div>` : ''}
 
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px;flex-wrap:wrap">
             <button type="button" class="btn" id="mp-back" style="width:180px">← 返回主菜单</button>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               ${touchCtl.isTabletDevice ? `<button type="button" class="bknife-btn primary" id="mp-gyro-perm">🎯 iPad 陀螺仪：${touchCtl.gyroGranted ? '已开启' : '点此一键授权'}</button>` : ''}
-              ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:7px 12px">🛡 校园网免信令直连码</button>` : ''}
+              ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:7px 12px">🛡 高级 / 免信令直连码</button>` : ''}
             </div>
           </div>
         </div>`);
@@ -1040,7 +1081,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       const gpBtn = m.querySelector('#mp-gyro-perm');
       if (gpBtn) gpBtn.onclick = async () => { await touchCtl.handleGyroButtonTap(); drawUI(); };
 
-      m.querySelector('#mp-back').onclick = () => { uiActionGen++; renderLobbyIfOpen = null; netMgr.disconnect(true); mainMenu(); };
+      m.querySelector('#mp-back').onclick = () => { uiActionGen++; renderLobbyIfOpen = null; netMgr.onProgress = null; netMgr.disconnect(true); mainMenu(); };
 
       if (prevFocusId) {
         const f = m.querySelector('#' + prevFocusId);
@@ -1149,9 +1190,11 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             <h3><span>2. 邀请朋友加入此房间</span><small style="color:#8ee07a">${isP2P ? '免服务器跨网 UDP' : 'WebSocket 模式'}</small></h3>
 
             <div class="mp-netbar">
-              <span>链路：<b>${netMgr.routeLabel}</b></span>
-              ${isP2P ? `<span style="color:#9ad7ff">信令：${brokersTxt}</span>` : ''}
+              <span>链路：<b>${escHtml(netMgr.routeLabel)}</b></span>
+              ${isP2P ? `<span style="color:#9ad7ff">信令：${escHtml(brokersTxt)}</span>` : ''}
             </div>
+            ${isP2P && isHost && !netMgr.activeBrokers.some(b => b !== 'Local-Fast') ? `<div style="margin:-4px 0 8px;padding:5px 9px;background:rgba(255,180,50,0.14);border:1px solid rgba(255,180,50,0.4);border-radius:4px;font-size:11px;color:#ffd26a">⚠ 正在连接公网信令… 仅本地信令就绪时 iPad/异地玩家暂无法搜到房间</div>` : ''}
+            ${isP2P && isHost && netMgr.hostLastEvent ? `<div style="margin:-4px 0 8px;padding:5px 9px;background:rgba(255,180,50,0.14);border:1px solid rgba(255,180,50,0.4);border-radius:4px;font-size:11px;color:#ffd26a">⚠ ${escHtml(netMgr.hostLastEvent)}</div>` : ''}
 
             <div style="background:rgba(240,184,74,0.1);border:1px solid rgba(240,184,74,0.38);border-radius:6px;padding:10px 12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center">
               <span style="font-size:13px;color:#ddd">朋友点<b>「我是加入者」</b>输入房间号：</span>
@@ -1253,7 +1296,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
 
     const stBtn = m.querySelector('#mp-start');
     if (stBtn) stBtn.onclick = () => netMgr.hostStartMatch();
-    m.querySelector('#mp-back').onclick = () => { uiActionGen++; renderLobbyIfOpen = null; netMgr.disconnect(true); mainMenu(); };
+    m.querySelector('#mp-back').onclick = () => { uiActionGen++; renderLobbyIfOpen = null; netMgr.onProgress = null; netMgr.disconnect(true); mainMenu(); };
 
     if (prevFocusId) {
       const f = m.querySelector('#' + prevFocusId);
@@ -1277,6 +1320,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
 
 function enterPlayingUI() {
   renderLobbyIfOpen = null;
+  netMgr.onProgress = null;
   closeMenus();
   hud.toggleMap(false);
   view.yaw = game.local.yaw; view.pitch = 0; view.spectating = null;
@@ -1955,7 +1999,10 @@ audio.setVolume(settings.volume);
 mainMenu();
 // 若通过带 ?room=XXXX 的跨网链接或扫码进入，自动作为加入者连接该房间，并清除地址栏残留参数以免后续刷新被锁死在旧房间号
 {
-  const urlRoom = new URLSearchParams(location.search || '').get('room');
+  const params = new URLSearchParams(location.search || '');
+  const urlRoom = params.get('room');
+  const urlProto = params.get('proto');
+  if (urlProto === 'ws') netMgr.setTransportMode('ws');
   if (urlRoom && urlRoom.trim()) {
     try { history.replaceState(null, '', location.pathname); } catch { }
     multiplayerMenu(urlRoom.trim().toUpperCase(), 'client');

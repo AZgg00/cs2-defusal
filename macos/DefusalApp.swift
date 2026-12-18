@@ -2,6 +2,7 @@ import Cocoa
 import WebKit
 import CoreGraphics
 import QuartzCore
+import Darwin
 
 // 抑制 macOS 系统提示音：WKWebView 会把网页未消费的按键（WASD/数字/B 等）沿响应链交还给窗口，
 // 到链尾无人处理时系统会播放“咚”的警告音（按住 W 时随键盘重复连续“咚咚咚”）。游戏窗口吞掉这些按键事件。
@@ -49,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         highRefreshUnlocked = Self.unlockWebKitHighRefreshRate(config.preferences)
 
         let maxHz = NSScreen.main?.maximumFramesPerSecond ?? 120
+        let localIps = Self.getLocalIPv4s()
+        let localIpsJS = "[" + localIps.map { "'\($0)'" }.joined(separator: ",") + "]"
         let userContent = WKUserContentController()
         userContent.add(self, name: "nativeHost")
 
@@ -59,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           platform: 'macos-arm64',
           highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
           displayMaxHz: \(maxHz),
+          localIps: \(localIpsJS),
           setLock(on) {
             window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'lock', value: !!on });
           },
@@ -181,6 +185,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         }
         return unlocked
+    }
+
+    // 读取真实局域网 IPv4（过滤 utun VPN 与虚拟机网桥），用于绕过 WebKit mDNS .local 限制实现同网零跳 UDP 直连
+    private static func getLocalIPv4s() -> [String] {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+
+        var primary: [String] = []
+        var secondary: [String] = []
+        let skipPrefixes = ["utun", "tun", "tap", "lo", "awdl", "llw", "anpi", "gif", "stf", "bridge1"]
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let cur = ptr {
+            defer { ptr = cur.pointee.ifa_next }
+            let flags = UInt32(cur.pointee.ifa_flags)
+            guard (flags & UInt32(IFF_UP)) != 0,
+                  (flags & UInt32(IFF_LOOPBACK)) == 0,
+                  let sa = cur.pointee.ifa_addr,
+                  sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+
+            let name = String(cString: cur.pointee.ifa_name)
+            let lower = name.lowercased()
+            if skipPrefixes.contains(where: { lower.hasPrefix($0) }) { continue }
+
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: host)
+                if ip.hasPrefix("198.18.") || ip.hasPrefix("169.254.") || ip.hasPrefix("127.") || ip.hasPrefix("0.") { continue }
+                if lower.hasPrefix("en") && !ip.hasPrefix("10.211.55.") && !ip.hasPrefix("10.37.129.") {
+                    primary.append(ip)
+                } else {
+                    secondary.append(ip)
+                }
+            }
+        }
+        var seen = Set<String>()
+        return (primary + secondary).filter { seen.insert($0).inserted }
     }
 
     private func setupMainMenu() {
