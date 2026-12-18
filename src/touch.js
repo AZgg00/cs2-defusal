@@ -243,6 +243,8 @@ export class TouchGyroController {
     this.reloadPulse = 0;
     this.useHeld = false;
     this.plantHeld = false;
+    this.specUp = false;
+    this.specDown = false;
     this.touchDX = 0;
     this.touchDY = 0;
 
@@ -268,6 +270,7 @@ export class TouchGyroController {
     this._gyroHasGrav = false;
     this._lastLandscapeAng = 0;
     this._gyroDiag = null;
+    this._gyroCalState = null;
     this.editing = false;
     this._lastInMatch = false;
     this._joyRest = null;
@@ -306,6 +309,7 @@ export class TouchGyroController {
     this.moveX = 0; this.moveY = 0; this.joyWalk = false;
     this.fireRight = false; this.fireLeft = false; this.altHeld = false;
     this.useHeld = false; this.plantHeld = false;
+    this.specUp = false; this.specDown = false;
     this.touchDX = 0; this.touchDY = 0;
     this.gyroDX = 0; this.gyroDY = 0;
     this._gyroVelX = 0; this._gyroVelY = 0;
@@ -313,6 +317,7 @@ export class TouchGyroController {
     if (this._grav) { this._grav.x = 0; this._grav.y = 0; this._grav.z = 0; }
     this._gyroHasGrav = false;
     this._lastLandscapeAng = 0;
+    this._gyroCalState = null;
     this._joyTouchId = null; this._lookTouchId = null; this._fireTouchId = null;
     if (this.joyKnob) this.joyKnob.style.transform = 'translate(-50%, -50%)';
     if (this.joyBase) {
@@ -372,6 +377,16 @@ export class TouchGyroController {
         <button type="button" class="tw-act" id="tb-drop">丢枪</button>
         <button type="button" class="tw-act" id="tb-insp">检视</button>
       </div>
+
+      <!-- 观战控制条（阵亡或自由观战时显示） -->
+      <div class="t-spec-bar" id="t-spec-bar">
+        <button type="button" id="ts-prev">◀ 上一位</button>
+        <button type="button" id="ts-mode">👁 第一视角</button>
+        <button type="button" id="ts-next">下一位 ▶</button>
+        <button type="button" id="ts-xray" class="hidden">透视</button>
+        <button type="button" id="ts-up" class="ts-fly hidden">↑ 上升</button>
+        <button type="button" id="ts-down" class="ts-fly hidden">↓ 下降</button>
+      </div>
     `;
     document.body.appendChild(root);
     this.root = root;
@@ -406,6 +421,12 @@ export class TouchGyroController {
       fire: root.querySelector('#tn-fire'),
       drop: root.querySelector('#tb-drop'),
       insp: root.querySelector('#tb-insp'),
+      tsPrev: root.querySelector('#ts-prev'),
+      tsMode: root.querySelector('#ts-mode'),
+      tsNext: root.querySelector('#ts-next'),
+      tsXray: root.querySelector('#ts-xray'),
+      tsUp: root.querySelector('#ts-up'),
+      tsDown: root.querySelector('#ts-down'),
     };
     this.el.scopeSpan = this.el.scope.querySelector('span');
     this.slotBtns = [...root.querySelectorAll('.tw-slot')];
@@ -632,6 +653,14 @@ export class TouchGyroController {
     bindTap(E.map, () => this.onAction('map'));
     bindHold(E.tab, on => this.onAction('scoreboard', on));
     bindTap(E.pause, () => this.onAction('pause'));
+
+    // 观战栏
+    bindTap(E.tsPrev, () => this.onAction('specPrev'));
+    bindTap(E.tsMode, () => this.onAction('specMode'));
+    bindTap(E.tsNext, () => this.onAction('specNext'));
+    bindTap(E.tsXray, () => this.onAction('specXray'));
+    bindHold(E.tsUp, on => { this.specUp = on; });
+    bindHold(E.tsDown, on => { this.specDown = on; });
   }
 
   // ---------------- 自定义键位布局应用与可视化拖拽编辑器 ----------------
@@ -1089,45 +1118,69 @@ export class TouchGyroController {
         }
       }
 
-      // 将物理三轴角速度 ω=(beta, gamma, alpha) 与世界向上向量 g 统一投影到当前屏幕坐标系 (X_s 右, Y_s 上, Z_s 屏幕外)
-      const bx = rr.beta || 0;   // deg/s around +X_dev
-      const gy = rr.gamma || 0;  // deg/s around +Y_dev
-      const az = rr.alpha || 0;  // deg/s around +Z_dev
+      // W3C 现行规范与 WebKit/Blink/Gecko 实现一致：rotationRate.{beta,gamma,alpha} 依次对应物理 (X_dev, Y_dev, Z_dev) 轴角速度 (deg/s)
+      const rx = rr.beta || 0;   // 绕 +X_dev 轴（设备水平轴，俯仰）
+      const ry = rr.gamma || 0;  // 绕 +Y_dev 轴（设备垂直轴，翻滚）
+      const rz = rr.alpha || 0;  // 绕 +Z_dev 轴（垂直屏幕轴，偏航）
       const ang = this._screenAngleDeg();
       const { x: gx, y: gyv, z: gz } = this._grav;
-      let wx = bx, wy = gy, wz = az;
+      let wx = rx, wy = ry, wz = rz;
       let ux = gx, uy = gyv, uz = gz;
       if (ang === 90) {
         // landscape-primary（逆时针横屏: +X_s = -Y_dev, +Y_s = +X_dev）
-        wx = -gy; wy = bx; wz = az;
+        wx = -ry; wy = rx; wz = rz;
         ux = -gyv; uy = gx; uz = gz;
       } else if (ang === 270 || ang === -90) {
         // landscape-secondary（顺时针横屏: +X_s = +Y_dev, +Y_s = -X_dev）
-        wx = gy; wy = -bx; wz = az;
+        wx = ry; wy = -rx; wz = rz;
         ux = gyv; uy = -gx; uz = gz;
       } else if (ang === 180 || ang === -180) {
-        wx = -bx; wy = -gy; wz = az;
+        wx = -rx; wy = -ry; wz = rz;
         ux = -gx; uy = -gyv; uz = gz;
       }
 
-      // Jibb Smart Player Space：垂直保持屏幕局部俯仰（排除手腕微倾造成的左右串扰），水平绕重力竖直轴旋转（倾斜/平放都能精准左右转）
+      if (this._gyroCalState) this._stepGyroCal(wx, wy, wz, sampleDt);
+
+      // Jibb Smart Player Space：垂直保持屏幕局部俯仰，水平绕重力竖直轴旋转（竖持/斜持/平放都准；仰卧举在头顶朝下时平滑切回屏幕轴）
+      const cal = this.settings.gyroCal;
+      const hasCal = !!(
+        cal &&
+        (cal.yawAxis === 0 || cal.yawAxis === 1 || cal.yawAxis === 2) &&
+        (cal.pitchAxis === 0 || cal.pitchAxis === 1 || cal.pitchAxis === 2) &&
+        cal.yawAxis !== cal.pitchAxis &&
+        (cal.yawSign === 1 || cal.yawSign === -1) &&
+        (cal.pitchSign === 1 || cal.pitchSign === -1)
+      );
       const space = this.settings.gyroSpace === 'local' ? 'local' : 'player';
-      const dUp = wx;
-      let dRight;
-      if (space === 'player' && this._gyroHasGrav) {
-        const worldYaw = -(wy * uy + wz * uz);
-        const mag = Math.hypot(wy, wz);
-        dRight = clamp(worldYaw * 1.41, -mag, mag);
+      let dRight, dUp;
+      if (hasCal) {
+        const sv = [wx, wy, wz];
+        dRight = sv[cal.yawAxis] * cal.yawSign;
+        dUp = sv[cal.pitchAxis] * cal.pitchSign;
       } else {
-        dRight = -wy;
+        dUp = wx;
+        if (space === 'player' && this._gyroHasGrav) {
+          const overheadBlend = uz < -0.35 ? clamp((-0.35 - uz) / 0.35, 0, 1) : 0;
+          const worldYaw = -(wy * uy + wz * uz);
+          const mag = Math.hypot(wy, wz);
+          const playerYaw = clamp(worldYaw * 1.41, -mag, mag);
+          dRight = playerYaw * (1 - overheadBlend) + (-wy) * overheadBlend;
+        } else {
+          dRight = -wy;
+        }
       }
-      this._gyroDiag = { ang, space, hasGrav: this._gyroHasGrav, ux, uy, uz, wx, wy, wz, dRight, dUp };
+      this._gyroDiag = { ang, space, hasGrav: this._gyroHasGrav, ux, uy, uz, rx, ry, rz, wx, wy, wz, dRight, dUp, cal: hasCal };
 
       const fx = this._gyroFiltX.filter(dRight, sampleDt);
       const fy = this._gyroFiltY.filter(dUp, sampleDt);
       this._gyroVelX = softDeadzone(fx, 0.14);
       this._gyroVelY = softDeadzone(fy, 0.14);
       this._gyroSampleAt = now;
+    }, { passive: true });
+
+    window.addEventListener('orientationchange', () => {
+      this._gyroFiltX.reset();
+      this._gyroFiltY.reset();
     }, { passive: true });
 
     // 备用兜底：若个别设备只派发 deviceorientation 无 rotationRate
@@ -1150,20 +1203,65 @@ export class TouchGyroController {
     }, { passive: true });
   }
 
+  startGyroCal(onUpdate) {
+    if (!this.gyroListening && typeof window !== 'undefined') this.startGyroListener();
+    this._gyroCalState = { step: 1, acc: [0, 0, 0], yaw: null, onUpdate };
+    onUpdate?.({ step: 1, text: '第 1/2 步：请平稳向右转动 iPad…' });
+  }
+
+  cancelGyroCal() {
+    this._gyroCalState = null;
+  }
+
+  _stepGyroCal(wx, wy, wz, dt) {
+    const st = this._gyroCalState;
+    if (!st) return;
+    if (Math.hypot(wx, wy, wz) < 8) return;
+    st.acc[0] += wx * dt;
+    st.acc[1] += wy * dt;
+    st.acc[2] += wz * dt;
+    let best = -1, bestAbs = 0;
+    for (let i = 0; i < 3; i++) {
+      if (st.step === 2 && st.yaw && i === st.yaw.axis) continue;
+      const a = Math.abs(st.acc[i]);
+      if (a > bestAbs) { bestAbs = a; best = i; }
+    }
+    if (best < 0 || bestAbs < 12) return;
+    const sign = st.acc[best] >= 0 ? 1 : -1;
+    if (st.step === 1) {
+      st.yaw = { axis: best, sign };
+      st.step = 2;
+      st.acc = [0, 0, 0];
+      st.onUpdate?.({ step: 2, text: '第 2/2 步：请平稳向上抬起 iPad…' });
+    } else {
+      const cal = { yawAxis: st.yaw.axis, yawSign: st.yaw.sign, pitchAxis: best, pitchSign: sign };
+      const cb = st.onUpdate;
+      this._gyroCalState = null;
+      this.settings.gyroCal = cal;
+      this._gyroFiltX.reset();
+      this._gyroFiltY.reset();
+      this.saveSettings?.();
+      cb?.({ done: true, cal, text: '✅ 校准完成，已保存' });
+    }
+  }
+
   _screenAngleDeg() {
     const norm = (a) => ((Math.round(a / 90) * 90) % 360 + 360) % 360;
     const winAng = typeof window.orientation === 'number' ? norm(window.orientation) : null;
     if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number') {
       const na = norm(screen.orientation.angle);
       if (na === 0 && innerWidth > innerHeight && this._isAppleMobile) {
-        if (winAng === 90 || winAng === 270) return winAng;
+        if (winAng === 90 || winAng === 270) { this._lastLandscapeAng = winAng; return winAng; }
         if (this._gyroHasGrav) {
           const { x, y } = this._grav;
           if (Math.abs(x) > Math.abs(y) + 0.15 && Math.abs(x) > 0.25) {
             this._lastLandscapeAng = x > 0 ? 90 : 270;
+          } else if (Math.abs(y) > Math.abs(x) + 0.35 && Math.abs(y) > 0.5) {
+            return y > 0 ? 0 : 180;
           }
           if (this._lastLandscapeAng) return this._lastLandscapeAng;
         }
+        return 90;
       }
       return na;
     }
@@ -1205,13 +1303,31 @@ export class TouchGyroController {
   }
 
   // 每帧由 main.js 调用：同步 HUD 武器/投掷物/拆下包状态（带脏检查缓存，稳态零 DOM 写入），并输出触控+陀螺仪输入增量
-  updateHUDState(game, dt) {
+  updateHUDState(game, dt, view = null, canXray = false) {
     if (this.jumpPulse > 0) this.jumpPulse = Math.max(0, this.jumpPulse - dt);
     if (this.reloadPulse > 0) this.reloadPulse = Math.max(0, this.reloadPulse - dt);
-    if (this.editing || !this.active || !game?.local) return;
+    if (this.editing) {
+      this._cls('isSpec', this.root, 'spectating', false);
+      this._cls('specFree', this.root, 'spec-free', false);
+      return;
+    }
+    if (!this.active || !game?.local) return;
 
     const me = game.local;
     const E = this.el;
+    const isSpec = !me.alive;
+    this._cls('isSpec', this.root, 'spectating', isSpec);
+    if (isSpec) {
+      const mode = view?.specMode || 'first';
+      this._cls('specFree', this.root, 'spec-free', mode === 'free');
+      this._txt('tsMode', E.tsMode, mode === 'free' ? '👁 自由视角' : mode === 'third' ? '👁 第三人称' : '👁 第一视角');
+      this._cls('tsXrayH', E.tsXray, 'hidden', !canXray);
+      this._cls('tsXrayOn', E.tsXray, 'on', !!view?.specXray);
+      this._cls('tsUpH', E.tsUp, 'hidden', mode !== 'free');
+      this._cls('tsDnH', E.tsDown, 'hidden', mode !== 'free');
+      return;
+    }
+    this._cls('specFree', this.root, 'spec-free', false);
 
     // 购买按钮高亮
     this._cls('buyReady', E.buy, 'ready', me.alive && game.canBuy(me));

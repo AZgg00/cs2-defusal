@@ -36,7 +36,7 @@ const DEFAULTS = {
   sens: 1.25, volume: 0.6, voice: true, rawInput: true, wheelJump: false, difficulty: 'normal',
   radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
   resScale: 1.0, autoDrs: false,
-  touchMode: 'auto', gyroMode: 'always', gyroSpace: 'player', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false,
+  touchMode: 'auto', gyroMode: 'always', gyroSpace: 'player', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false, gyroCal: null,
   touchLayout: null, touchLayoutLibrary: [],
   targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
   weaponSkins: { ...DEFAULT_WEAPON_SKINS },
@@ -263,7 +263,13 @@ document.getElementById('loading').remove();
 // ---------------- 输入 ----------------
 const keys = new Set();
 const mouse = { left: false, right: false, dx: 0, dy: 0 };
-let view = { yaw: 0, pitch: 0, spectating: null, specIdx: 0 };
+let view = {
+  yaw: 0, pitch: 0, spectating: null, specIdx: 0,
+  specMode: 'first', // 'first' | 'third' | 'free'
+  specXray: false,
+  chaseYaw: 0, chasePitch: -0.22, chaseDist: 108,
+  freePos: new THREE.Vector3(), freeYaw: 0, freePitch: -0.25,
+};
 let state = 'menu'; // menu | playing | paused
 let locked = false;
 const cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
@@ -309,7 +315,19 @@ const touchCtl = new TouchGyroController({
     switch (type) {
       case 'audioInit': audio.init(); break;
       case 'tapLook':
+        if (me && !me.alive && view.specMode === 'first') cycleSpectate(1);
+        break;
+      case 'specPrev':
+        if (me && !me.alive) cycleSpectate(-1);
+        break;
+      case 'specNext':
         if (me && !me.alive) cycleSpectate(1);
+        break;
+      case 'specMode':
+        if (me && !me.alive) cycleSpecMode();
+        break;
+      case 'specXray':
+        if (me && !me.alive) toggleSpecXray();
         break;
       case 'slot':
         if (me?.alive && (game.requestSlot ? game.requestSlot(me, payload) : switchSlot(game, me, payload))) hud.showSlots();
@@ -322,7 +340,7 @@ const touchCtl = new TouchGyroController({
         break;
       case 'inspect':
         if (me?.alive) { vm.inspect(); game.playKnifeInspect(me); }
-        else if (view.spectating) { vm.inspect(); game.playKnifeInspect(view.spectating); }
+        else if (view.specMode === 'first' && view.spectating) { vm.inspect(); game.playKnifeInspect(view.spectating); }
         break;
       case 'use':
         if (me?.alive) { if (game.requestUse) game.requestUse(me); else game.useKey(me); }
@@ -423,7 +441,7 @@ canvas.addEventListener('mousedown', e => {
   if (!locked) return;
   if (e.button === 0) mouse.left = true;
   if (e.button === 2) mouse.right = true;
-  if (!game.local.alive && (e.button === 0 || e.button === 2)) cycleSpectate(e.button === 0 ? 1 : -1);
+  if (!game.local.alive && view.specMode !== 'free' && (e.button === 0 || e.button === 2)) cycleSpectate(e.button === 0 ? 1 : -1);
 });
 addEventListener('mouseup', e => { if (e.button === 0) mouse.left = false; if (e.button === 2) mouse.right = false; });
 addEventListener('contextmenu', e => e.preventDefault());
@@ -433,6 +451,10 @@ addEventListener('mousemove', e => {
 });
 addEventListener('wheel', e => {
   if (!locked || state !== 'playing') return;
+  if (!game.local?.alive && view.specMode === 'third') {
+    view.chaseDist = Math.max(70, Math.min(190, view.chaseDist + Math.sign(e.deltaY) * 14));
+    return;
+  }
   if (settings.wheelJump) { wheelJumpT = 0.05; return; }
   cycleWeapon(e.deltaY > 0 ? 1 : -1);
 }, { passive: true });
@@ -521,9 +543,16 @@ addEventListener('keydown', e => {
   if (act === 'radarOut') { hud.adjustRadarZoom(-0.15); return; }
   if (act === 'radarIn') { hud.adjustRadarZoom(0.15); return; }
   if (!me.alive) {
-    if (act === 'jump' || act === 'right' || e.code === 'ArrowRight') cycleSpectate(1);
-    else if (act === 'left' || e.code === 'ArrowLeft') cycleSpectate(-1);
-    else if (act === 'inspect') { vm.inspect(); if (view.spectating) game.playKnifeInspect(view.spectating); }
+    if (e.code === 'Space') { cycleSpecMode(); return; }
+    if (e.code === 'KeyX') { toggleSpecXray(); return; }
+    if (/^Digit[0-9]$/.test(e.code)) {
+      const n = e.code === 'Digit0' ? 9 : (+e.code[5] - 1);
+      selectSpectateIndex(n);
+      return;
+    }
+    if (e.code === 'ArrowRight' || (view.specMode !== 'free' && act === 'right')) cycleSpectate(1);
+    else if (e.code === 'ArrowLeft' || (view.specMode !== 'free' && act === 'left')) cycleSpectate(-1);
+    else if (act === 'inspect' && view.specMode === 'first' && view.spectating) { vm.inspect(); game.playKnifeInspect(view.spectating); }
     return;
   }
   if (SLOT_OF[act]) { if (game.requestSlot ? game.requestSlot(me, SLOT_OF[act]) : switchSlot(game, me, SLOT_OF[act])) hud.showSlots(); }
@@ -549,15 +578,76 @@ function cycleWeapon(dir) {
   if (game.requestSlot ? game.requestSlot(me, order[i]) : switchSlot(game, me, order[i])) hud.showSlots();
 }
 
-function cycleSpectate(dir) {
+function canSpecEnemies() {
   const me = game.local;
-  let list = game.players.filter(p => p.alive && p.team === me.team);
-  if (!list.length) list = game.players.filter(p => p.alive);
-  if (!list.length) { view.spectating = null; game.spectating = null; return; }
-  view.specIdx = (view.specIdx + dir + list.length) % list.length;
+  return !!me && (me.team === 'SPEC' || game.netRole === 'offline');
+}
+
+function specList() {
+  const all = canSpecEnemies();
+  const myTeam = game.local?.team;
+  return game.players
+    .filter(p => p.alive && (p.team === 'CT' || p.team === 'T') && (all || p.team === myTeam))
+    .sort((a, b) => (a.team === b.team ? a.id - b.id : (a.team === 'CT' ? -1 : 1)));
+}
+
+function restoreLastSpecModel() {
+  if (_lastSpec && _lastSpec.model && _lastSpec.alive) _lastSpec.model.root.visible = true;
+  _lastSpec = null;
+}
+
+function cycleSpectate(dir) {
+  const list = specList();
+  if (!list.length) { restoreLastSpecModel(); view.spectating = null; game.spectating = null; return; }
+  if (view.specMode === 'free') { view.specMode = 'first'; game.specMode = 'first'; }
+  const curIdx = view.spectating ? list.indexOf(view.spectating) : -1;
+  view.specIdx = curIdx >= 0 ? (curIdx + dir + list.length) % list.length : 0;
   view.spectating = list[view.specIdx];
   game.spectating = view.spectating;
+  view.chaseYaw = view.spectating.yaw;
   hud.showSlots();
+}
+
+function selectSpectateIndex(idx) {
+  const list = specList();
+  if (!list[idx]) return;
+  if (view.specMode === 'free') { view.specMode = 'first'; game.specMode = 'first'; }
+  view.specIdx = idx;
+  view.spectating = list[idx];
+  game.spectating = list[idx];
+  view.chaseYaw = list[idx].yaw;
+  hud.showSlots();
+}
+
+function cycleSpecMode() {
+  const list = specList();
+  const order = ['first', 'third', 'free'];
+  let next = order[(order.indexOf(view.specMode) + 1) % order.length];
+  if (!list.length) next = 'free';
+  if (next !== 'first') restoreLastSpecModel();
+  if (next === 'third') {
+    const t = view.spectating || list[0];
+    if (t) {
+      view.spectating = t;
+      game.spectating = t;
+      view.chaseYaw = _specYaw || t.yaw;
+      view.chasePitch = -0.22;
+    }
+  } else if (next === 'free') {
+    view.freePos.copy(camera.position);
+    view.freeYaw = camera.rotation.y;
+    view.freePitch = Math.max(-85 * DEG, Math.min(85 * DEG, camera.rotation.x));
+  } else if (next === 'first' && (!view.spectating || !view.spectating.alive)) {
+    cycleSpectate(1);
+  }
+  view.specMode = next;
+  game.specMode = next;
+}
+
+function toggleSpecXray() {
+  if (!canSpecEnemies() || game.local?.alive) return;
+  view.specXray = !view.specXray;
+  hud.message(view.specXray ? '透视标识：开' : '透视标识：关', 1.2);
 }
 
 function buildCmd(dt) {
@@ -569,16 +659,48 @@ function buildCmd(dt) {
   const lookDX = mouse.dx + tdx;
   const lookDY = mouse.dy + tdy;
 
+  const isTouch = touchCtl.active;
+  if (isTouch && state === 'playing' && !uiModalOpen()) locked = true;
+  const blocked = uiModalOpen() || (!locked && !isTouch);
+
+  if (game.local && !game.local.alive) {
+    if (!blocked && (lookDX || lookDY || gdxDeg || gdyDeg)) {
+      if (view.specMode === 'third') {
+        view.chaseYaw -= lookDX * k + gdxDeg * DEG;
+        view.chasePitch = Math.max(-1.15, Math.min(0.85, view.chasePitch - lookDY * k - gdyDeg * DEG));
+      } else if (view.specMode === 'free') {
+        view.freeYaw -= lookDX * k + gdxDeg * DEG;
+        view.freePitch = Math.max(-89 * DEG, Math.min(89 * DEG, view.freePitch - lookDY * k - gdyDeg * DEG));
+      }
+    }
+    if (!blocked && view.specMode === 'free') {
+      const kbF = (held('forward') ? 1 : 0) - (held('back') ? 1 : 0);
+      const kbS = (held('right') ? 1 : 0) - (held('left') ? 1 : 0);
+      const f = Math.max(-1, Math.min(1, kbF + touchCtl.moveY));
+      const s = Math.max(-1, Math.min(1, kbS + touchCtl.moveX));
+      const up = (keys.has('KeyE') || touchCtl.specUp ? 1 : 0) - (keys.has('KeyQ') || touchCtl.specDown ? 1 : 0);
+      const spd = held('walk') ? 190 : 520;
+      const cp = Math.cos(view.freePitch), sy = Math.sin(view.freeYaw), cy = Math.cos(view.freeYaw);
+      const fx = -sy * cp, fy = Math.sin(view.freePitch), fz = -cy * cp;
+      const rx = cy, rz = -sy;
+      view.freePos.x = Math.max(-200, Math.min(4800, view.freePos.x + (fx * f + rx * s) * spd * dt));
+      view.freePos.y = Math.max(-80, Math.min(1500, view.freePos.y + (fy * f + up) * spd * dt));
+      view.freePos.z = Math.max(-200, Math.min(4800, view.freePos.z + (fz * f + rz * s) * spd * dt));
+    }
+    mouse.dx = 0; mouse.dy = 0;
+    vm._mdx = 0; vm._mdy = 0;
+    cmd.forward = 0; cmd.side = 0; cmd.jump = false; cmd.duck = false; cmd.walk = false;
+    cmd.attack = false; cmd.attack2 = false; cmd.reload = false; cmd.use = false;
+    cmd.yaw = view.yaw; cmd.pitch = view.pitch;
+    return cmd;
+  }
+
   view.yaw -= lookDX * k + gdxDeg * DEG * zoomK;
   view.pitch -= lookDY * k + gdyDeg * DEG * zoomK;
   view.pitch = Math.max(-89 * DEG, Math.min(89 * DEG, view.pitch));
   vm._mdx = lookDX + gdxDeg * 16;
   vm._mdy = lookDY + gdyDeg * 16;
   mouse.dx = 0; mouse.dy = 0;
-
-  const isTouch = touchCtl.active;
-  if (isTouch && state === 'playing' && !uiModalOpen()) locked = true;
-  const blocked = uiModalOpen() || (!locked && !isTouch);
 
   const kbF = (held('forward') ? 1 : 0) - (held('back') ? 1 : 0);
   const kbS = (held('right') ? 1 : 0) - (held('left') ? 1 : 0);
@@ -629,7 +751,7 @@ function syncTouchUI() {
 }
 function bindBackTap(el, fn) {
   if (!el) return;
-  let tx = 0, ty = 0, tid = null, moved = false, lastTap = 0;
+  let lastTap = 0;
   const run = (e) => {
     const now = performance.now();
     if (now - lastTap < 400) return;
@@ -638,23 +760,6 @@ function bindBackTap(el, fn) {
     if (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) activeEl.blur();
     fn(e);
   };
-  el.addEventListener('touchstart', (e) => {
-    const t = e.changedTouches[0]; if (!t) return;
-    tid = t.identifier; tx = t.clientX; ty = t.clientY; moved = false;
-  }, { passive: true });
-  el.addEventListener('touchmove', (e) => {
-    for (const t of e.changedTouches) {
-      if (t.identifier === tid && Math.hypot(t.clientX - tx, t.clientY - ty) > 16) moved = true;
-    }
-  }, { passive: true });
-  el.addEventListener('touchend', (e) => {
-    for (const t of e.changedTouches) {
-      if (t.identifier === tid) {
-        tid = null;
-        if (!moved) { if (e.cancelable) e.preventDefault(); run(e); }
-      }
-    }
-  }, { passive: false });
   el.addEventListener('click', (e) => { e.preventDefault(); run(e); });
 }
 function showMenu(html, cls = '') { menus.innerHTML = `<div class="menu ${cls}">${html}</div>`; return menus.firstChild; }
@@ -680,16 +785,16 @@ function mainMenu() {
         <button class="btn" id="b-quit-app">退出桌面游戏 <small style="color:#999;font-size:11px;margin-left:6px">⌘Q</small></button>` : '';
   const m = showMenu(`
     <div class="panel">
-      <div class="logo">爆破<span>行动</span><small>DEFUSAL · MAC & IPAD 120HZ</small></div>
+      <div class="logo">爆破<span>行动</span><small>DEFUSAL · 战术爆破</small></div>
       <div class="btns" style="width:348px">
         <button class="btn primary" id="b-play">开始单机 / 自定义人机赛</button>
-        <button class="btn" id="b-mp" style="border-color:rgba(142,224,122,0.55)">⚡ 跨网原生 UDP 低延迟联机 (Mac + iPad) <small style="display:block;font-size:11px;color:#8ee07a;font-weight:600;margin-top:2px">WebRTC P2P 原生 UDP 免服异地直连 · 120Tick &lt;50ms · 1v1 / 1v多 / 自定义人机</small></button>
+        <button class="btn" id="b-mp" style="border-color:rgba(142,224,122,0.55)">⚡ 在线联机对战 (Mac + iPad) <small style="display:block;font-size:11px;color:#8ee07a;font-weight:600;margin-top:2px">跨网 / 同网好友开黑 · 低延迟 · 1v1 / 1v多 / 5v5 / 自定义人机 / 观战</small></button>
         <button class="btn" id="b-knives">🔥 武器红皮与刀具库 <small style="display:block;font-size:11px;color:#ff7b7b;font-weight:500;margin-top:2px">隐秘红皮已装备 · ${curKnifeText()}</small></button>
         <button class="btn" id="b-settings">设置${touchCtl.active ? '（含陀螺仪）' : ''}</button>
         <button class="btn" id="b-keys">操作说明</button>${nativeBtns}
       </div>
     </div>
-    <div class="foot">120Hz 原生高刷 · WebRTC 原生 UDP 跨网直连 · iPad 陀螺仪瞄准 · 深度还原「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)${isNativeApp() && window.__nativeHost.appVersion ? ` · 内核 ${escHtml(String(window.__nativeHost.appVersion).slice(0, 7))}` : ''}</div>`, 'main');
+    <div class="foot">120Hz 高刷 · 好友跨网联机 · 陀螺仪瞄准 · 经典地图「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)${isNativeApp() && window.__nativeHost.appVersion ? ` · 版本 ${escHtml(String(window.__nativeHost.appVersion).slice(0, 7))}` : ''}</div>`, 'main');
   m.querySelector('#b-play').onclick = teamMenu;
   m.querySelector('#b-mp').onclick = () => {
     if (touchCtl.active && touchCtl.gyroNeedsPerm && !touchCtl.gyroGranted && window.isSecureContext && (settings.gyroMode || 'always') !== 'off') {
@@ -829,6 +934,7 @@ function teamMenu() {
         <div class="teams" style="margin-top:16px">
           <div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
           <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
+          <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>
         </div>
         <div class="btns panel-foot" style="width:200px;margin-top:16px"><button type="button" class="btn" id="b-back">返回主菜单</button></div>
       </div>`);
@@ -856,12 +962,19 @@ function teamMenu() {
       settings.difficulty = diff;
       settings.name = m.querySelector('#pname').value.trim() || '你';
       saveSettings();
-      const customOpts = {
-        botsCT: team === 'CT' ? myBots : enemyBots,
-        botsT: team === 'T' ? myBots : enemyBots,
-        startMoney,
-        winRounds,
-      };
+      const customOpts = team === 'SPEC'
+        ? {
+            botsCT: preset === '5v5' ? 5 : (preset === '1v1' || preset === '1vN') ? 1 : Math.max(0, myBots),
+            botsT: preset === '5v5' ? 5 : preset === '1v1' ? 1 : preset === '1vN' ? 5 : Math.max(0, enemyBots),
+            startMoney,
+            winRounds,
+          }
+        : {
+            botsCT: team === 'CT' ? myBots : enemyBots,
+            botsT: team === 'T' ? myBots : enemyBots,
+            startMoney,
+            winRounds,
+          };
       startGame(team, diff, customOpts);
     });
     bindBackTap(m.querySelector('#b-back'), mainMenu);
@@ -920,10 +1033,10 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     if (mkInv) mkInv.onclick = async () => {
       commitName(m.querySelector('#mp-gate-name, #mp-name')?.value);
       const code = (roomForInvite() || genRoomCode()).toUpperCase();
-      manualStatus = '正在收集本地与 STUN UDP 打洞端口 (约0.8秒)…'; drawUI();
+      manualStatus = '正在生成房间邀请码…'; drawUI();
       manualCodeOut = await netMgr.createManualHostInvite(code);
       try { await navigator.clipboard.writeText(manualCodeOut); } catch { }
-      manualStatus = '✅ 已生成并复制房主邀请码！发给朋友粘贴后点 ②，再把朋友的应答码粘回来点 ③';
+      manualStatus = '✅ 已生成并复制房主邀请码！发给朋友粘贴后点 ②，再把朋友的确认码粘回来点 ③';
       drawUI();
     };
     const accInv = m.querySelector('#mp-acc-inv');
@@ -932,10 +1045,10 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       const val = m.querySelector('#mp-man-in')?.value.trim() || '';
       if (!val) { manualStatus = '⚠ 请先在输入框粘贴房主发来的邀请码'; drawUI(); return; }
       try {
-        manualStatus = '正在打洞并生成客机应答码…'; drawUI();
+        manualStatus = '正在生成确认码…'; drawUI();
         manualCodeOut = await netMgr.acceptManualHostInvite(val);
         try { await navigator.clipboard.writeText(manualCodeOut); } catch { }
-        manualStatus = '✅ 已生成并复制应答码！发回给房主粘贴点 ③ 即可立即打通 UDP！';
+        manualStatus = '✅ 已生成并复制确认码！发回给房主粘贴点 ③ 即可连接';
       } catch {
         manualStatus = '⚠ 邀请码格式无效，请完整复制';
       }
@@ -944,13 +1057,13 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     const finAns = m.querySelector('#mp-fin-ans');
     if (finAns) finAns.onclick = async () => {
       const val = m.querySelector('#mp-man-in')?.value.trim() || '';
-      if (!val) { manualStatus = '⚠ 请先粘贴客机发回的应答码'; drawUI(); return; }
+      if (!val) { manualStatus = '⚠ 请先粘贴朋友发回的确认码'; drawUI(); return; }
       try {
         await netMgr.finalizeManualGuestAnswer(val);
         manualCodeOut = '';
-        manualStatus = '🎉 正在完成最终 UDP 握手…';
+        manualStatus = '🎉 正在完成连接…';
       } catch {
-        manualStatus = '⚠ 应答码格式无效';
+        manualStatus = '⚠ 确认码格式无效';
       }
       drawUI();
     };
@@ -960,7 +1073,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       settings.turnUser = m.querySelector('#mp-turn-user')?.value.trim() || '';
       settings.turnPass = m.querySelector('#mp-turn-pass')?.value.trim() || '';
       saveSettings();
-      manualStatus = settings.turnUrl ? '✅ 已保存自定义 TURN 中继服务器配置' : '已清空自定义 TURN 中继配置';
+      manualStatus = settings.turnUrl ? '✅ 已保存备用中转配置' : '已清空备用中转配置';
       drawUI();
     };
   };
@@ -981,7 +1094,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       const ok = await netMgr.connectWS(code);
       if (g !== uiActionGen) return;
       connecting = false;
-      if (!ok) connErr = '连接 WebSocket 服务器失败，建议切换到「⚡ 跨网 P2P 原生 UDP」免服建房。';
+      if (!ok) connErr = '无法连接同网房间，建议切换到「⚡ 跨网联机」建房。';
       drawUI();
       return;
     }
@@ -1022,11 +1135,11 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       if (netMgr.transport === 'p2p') {
         const reason = netMgr.lastFailReason;
         if (reason === 'no_signal') {
-          connErr = '连接跨网信令失败：请检查网络，或尝试关闭 VPN 后重试（也可使用下方免信令离线直连码）。';
+          connErr = '暂时连不上联机服务，请检查网络或关闭代理后重试（也可使用下方备用邀请码）。';
         } else if (reason === 'ice_failed' || reason === 'offer_error') {
-          connErr = `已找到房间 [${code}] 房主，但 P2P 打洞被当前网络或 VPN 拦截。建议：1) 双方在同一 Wi-Fi 时请关闭 VPN 或点下方「同 Wi-Fi 局域网直连」；2) 异地跨网时若双方均为对称型 NAT 或开启了 VPN，请关闭 VPN 重试，或在下方高级设置填入 TURN 中继服务器。`;
+          connErr = `已找到房间 [${code}] 房主，但直连被当前网络拦截。建议：1) 双方在同一 Wi-Fi 时请关闭代理或点下方「同 Wi-Fi 快捷连接」；2) 异地联机若双方都开启了代理，请关闭后重试。`;
         } else {
-          connErr = `未找到房间 [${code}] 的在线房主：请确认房主页面仍停留在房间大厅、房间号一致，且房主端已显示公网信令就绪。`;
+          connErr = `未找到房间 [${code}] 的在线房主：请确认房主页面仍停留在房间大厅且房间号一致。`;
         }
         connErrDetail = netMgr.lastFailDiag || '';
         const lanUrl = netMgr.lastHostHint?.lanHttpsUrl || '';
@@ -1061,26 +1174,26 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
         <div class="panel mp-panel">
           <div class="mp-top">
             <div>
-              <h2 style="margin:0">⚡ 跨网原生 UDP 低延迟联机</h2>
-              <div class="sub">请先选择 <b>创建新房间（当房主）</b> 或 <b>输入朋友的房间号加入</b> · 支持不同 Wi-Fi / 5G 异地直连</div>
+              <h2 style="margin:0">⚡ 好友联机对战</h2>
+              <div class="sub">请选择 <b>创建房间（当房主）</b> 或 <b>输入朋友的房间号加入</b> · 支持不同 Wi-Fi / 5G 联机</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span style="font-size:13px;color:#bbb">我的昵称</span>
               <input type="text" id="mp-gate-name" value="${escHtml(draftName)}" maxlength="12" style="width:124px;padding:7px 10px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.25);color:#fff;border-radius:4px;font-size:15px;font-weight:700">
               <div class="seg" id="mp-proto">
-                <button type="button" data-pt="p2p" class="${isP2P ? 'on' : ''}">⚡ 跨网 P2P 原生 UDP</button>
-                <button type="button" data-pt="ws" class="${!isP2P ? 'on' : ''}">🏠 局域网 WS</button>
+                <button type="button" data-pt="p2p" class="${isP2P ? 'on' : ''}">⚡ 跨网联机</button>
+                <button type="button" data-pt="ws" class="${!isP2P ? 'on' : ''}">🏠 同网联机</button>
               </div>
             </div>
           </div>
 
-          ${connErr ? `<div style="margin-top:10px;padding:9px 13px;background:rgba(220,55,45,0.22);border:1px solid #ff6659;font-size:13px;border-radius:5px;color:#ffd6d2"><div>${escHtml(connErr)}</div>${connErrDetail ? `<div style="margin-top:4px;font-size:11px;color:#ffb4ad;font-family:monospace">${escHtml(connErrDetail)}</div>` : ''}${connErrLanUrl ? `<a href="${escHtml(connErrLanUrl)}" class="kb-btn" style="display:inline-block;margin-top:6px;padding:5px 10px;text-decoration:none;color:#8ee07a;border-color:#8ee07a">🏠 同 Wi-Fi 备用：直连房主局域网地址 →</a>` : ''}</div>` : ''}
+          ${connErr ? `<div style="margin-top:10px;padding:9px 13px;background:rgba(220,55,45,0.22);border:1px solid #ff6659;font-size:13px;border-radius:5px;color:#ffd6d2"><div>${escHtml(connErr)}</div>${connErrDetail ? `<details style="margin-top:4px;font-size:11px;color:#ffb4ad"><summary style="cursor:pointer">查看详情</summary><div style="font-family:monospace;margin-top:2px">${escHtml(connErrDetail)}</div></details>` : ''}${connErrLanUrl ? `<a href="${escHtml(connErrLanUrl)}" class="kb-btn" style="display:inline-block;margin-top:6px;padding:5px 10px;text-decoration:none;color:#8ee07a;border-color:#8ee07a">🏠 同 Wi-Fi 快捷连接 →</a>` : ''}</div>` : ''}
           ${connecting ? `<div style="margin-top:10px;padding:10px 14px;background:rgba(34,112,185,0.24);border:1px solid #7cc4ff;font-size:14px;border-radius:5px;display:flex;justify-content:space-between;align-items:center"><span id="mp-conn-msg">${escHtml(connectingMsg)}</span><button type="button" class="kb-btn" id="mp-cancel-conn" style="padding:5px 12px">取消</button></div>` : ''}
 
           ${!isP2P ? `
           <div class="row" style="margin-top:10px;background:rgba(255,255,255,0.04);padding:8px 12px;border-radius:5px">
-            <label style="width:110px">WS 服务器地址</label>
-            <input type="text" id="mp-srv" value="${srvDraft}" placeholder="留空默认连当前服务器，跨网可填 IP:5443 或 wss://域名" style="flex:1;font-size:15px">
+            <label style="width:110px">房间地址</label>
+            <input type="text" id="mp-srv" value="${srvDraft}" placeholder="留空默认搜索当前网络，或手动填房主地址" style="flex:1;font-size:15px">
           </div>` : ''}
 
           <div class="mp-gate-grid">
@@ -1102,7 +1215,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             <div class="mp-gate-card join">
               <div>
                 <h3 style="font-size:19px;color:#8ee07a;margin:0 0 6px">🚀 我是加入者 · 输号加入</h3>
-                <div style="font-size:12px;color:#b8c0cc;line-height:1.5;margin-bottom:10px">输入朋友（房主）创建的房间号，直接点按下方数字键或用键盘输入，自动跨网建立原生 UDP 直连。</div>
+                <div style="font-size:12px;color:#b8c0cc;line-height:1.5;margin-bottom:10px">输入朋友（房主）创建的房间号，直接点按下方数字键或用键盘输入即可加入。</div>
                 <div class="mp-code-display">
                   <input type="text" inputmode="numeric" class="mp-code-inp" id="mp-join-code" value="${joinDraftCode}" maxlength="8" placeholder="点数字或键盘输入房号">
                 </div>
@@ -1114,19 +1227,19 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
 
           ${isP2P && manualOpen ? `
           <div class="mp-manual">
-            <div><b>🛡 免信令离线直连码</b>（仅当双方处于严格校园网屏蔽外部端口时使用）：① 房主点「生成邀请码」发给朋友 → ② 朋友粘贴点「生成应答码」发回房主 → ③ 房主粘贴点「完成直连」</div>
+            <div><b>🛡 备用邀请码</b>（仅当正常进房连不上时使用）：① 房主点「生成邀请码」发给朋友 → ② 朋友粘贴点「生成确认码」发回房主 → ③ 房主粘贴点「完成连接」</div>
             <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
-              <button type="button" class="kb-btn" id="mp-mk-inv" style="padding:5px 10px">① 房主生成邀请码</button>
-              <button type="button" class="kb-btn" id="mp-acc-inv" style="padding:5px 10px">② 加入者粘贴生成应答码</button>
-              <button type="button" class="kb-btn" id="mp-fin-ans" style="padding:5px 10px">③ 房主粘贴应答完成</button>
+              <button type="button" class="kb-btn" id="mp-mk-inv" style="padding:5px 10px">① 生成邀请码</button>
+              <button type="button" class="kb-btn" id="mp-acc-inv" style="padding:5px 10px">② 粘贴生成确认码</button>
+              <button type="button" class="kb-btn" id="mp-fin-ans" style="padding:5px 10px">③ 粘贴完成连接</button>
             </div>
-            <input type="text" id="mp-man-in" value="${escHtml(manualCodeOut)}" placeholder="在此粘贴对方发来的直连码…">
+            <input type="text" id="mp-man-in" value="${escHtml(manualCodeOut)}" placeholder="在此粘贴对方发来的邀请码或确认码…">
             <div style="display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap">
-              <span style="color:#9ad7ff">可选 TURN 中继(双对称NAT兜底):</span>
-              <input type="text" id="mp-turn-url" value="${escHtml(settings.turnUrl || '')}" placeholder="turn:域名:端口?transport=tcp" style="flex:1.4;min-width:160px;margin-top:0">
+              <span style="color:#9ad7ff">备用中转（可选）:</span>
+              <input type="text" id="mp-turn-url" value="${escHtml(settings.turnUrl || '')}" placeholder="中转地址（一般留空）" style="flex:1.4;min-width:160px;margin-top:0">
               <input type="text" id="mp-turn-user" value="${escHtml(settings.turnUser || '')}" placeholder="用户名" style="flex:0.7;min-width:70px;margin-top:0">
               <input type="text" id="mp-turn-pass" value="${escHtml(settings.turnPass || '')}" placeholder="密码" style="flex:0.7;min-width:70px;margin-top:0">
-              <button type="button" class="kb-btn" id="mp-save-turn" style="padding:5px 9px">保存 TURN</button>
+              <button type="button" class="kb-btn" id="mp-save-turn" style="padding:5px 9px">保存</button>
             </div>
             ${manualStatus ? `<div style="color:#8ee07a;margin-top:4px">${escHtml(manualStatus)}</div>` : ''}
           </div>` : ''}
@@ -1134,8 +1247,8 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px;flex-wrap:wrap">
             <button type="button" class="btn" id="mp-back" style="width:180px">← 返回主菜单</button>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              ${touchCtl.isTabletDevice ? `<button type="button" class="bknife-btn primary" id="mp-gyro-perm">🎯 iPad 陀螺仪：${touchCtl.gyroGranted ? '已开启' : '点此一键授权'}</button>` : ''}
-              ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:7px 12px">🛡 高级 / 免信令直连码</button>` : ''}
+              ${touchCtl.isTabletDevice ? `<button type="button" class="bknife-btn primary" id="mp-gyro-perm">🎯 陀螺仪瞄准：${touchCtl.gyroGranted ? '已开启' : '点此开启'}</button>` : ''}
+              ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:7px 12px">🛡 备用邀请码</button>` : ''}
             </div>
           </div>
         </div>`);
@@ -1230,16 +1343,16 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     const peers = rm.peers || [];
     const ctPeers = peers.filter(p => p.team === 'CT');
     const tPeers = peers.filter(p => p.team === 'T');
+    const specPeers = peers.filter(p => p.team === 'SPEC');
     const shareUrl = netMgr.shareableRoomUrl(rm.code);
     const pingGood = netMgr.pingMs < 50;
-    const brokersTxt = netMgr.activeBrokers?.length ? netMgr.activeBrokers.join(' + ') : '握手中…';
 
     let pingBadge;
     if (isP2P && isHost && peers.length <= 1) {
-      pingBadge = `⚡ P2P 原生 UDP 房主就绪 · 等待朋友输号 [${rm.code}] 加入`;
+      pingBadge = `⚡ 房间已就绪 · 等待朋友输入 [${rm.code}] 加入`;
     } else {
       const jit = netMgr.jitterMs > 0 ? ` (±${netMgr.jitterMs}ms)` : '';
-      pingBadge = `⚡ ${isP2P ? '原生 UDP' : 'WS'} ${netMgr.pingMs} ms${jit} · 120Tick ${pingGood ? '极速' : ''}`;
+      pingBadge = `⚡ 延迟 ${netMgr.pingMs}ms${jit}${pingGood ? ' · 流畅' : ''}`;
     }
 
     const renderTeamBox = (team, label, hList, botN) => {
@@ -1298,6 +1411,10 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
               ${renderTeamBox('CT', '反恐精英 CT', ctPeers, cfg.botsCT || 0)}
               ${renderTeamBox('T', '恐怖分子 T', tPeers, cfg.botsT || 0)}
             </div>
+            <div class="mp-specbox">
+              <span>👁 观战席 (${specPeers.length}人)：${specPeers.length ? specPeers.map(p => `<b${p.id === netMgr.myId ? ' style="color:#8ee07a"' : ''}>${escHtml(p.name)}</b>`).join(' · ') : '<small style="color:#777">暂无</small>'}</span>
+              <button type="button" class="mp-tjoin" data-jt="SPEC">👁 进入观战</button>
+            </div>
 
             <div class="row" style="margin-top:12px"><label style="width:92px">人机难度</label>
               <div class="seg" id="mp-diff">
@@ -1314,15 +1431,14 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             </div>
           </div>
 
-          <!-- 右栏：邀请朋友跨网进房 + 网络诊断 -->
+          <!-- 右栏：邀请朋友跨网进房 -->
           <div class="mp-card">
-            <h3><span>2. 邀请朋友加入此房间</span><small style="color:#8ee07a">${isP2P ? '免服务器跨网 UDP' : 'WebSocket 模式'}</small></h3>
+            <h3><span>2. 邀请朋友加入此房间</span><small style="color:#8ee07a">${isP2P ? '跨网直连' : '同网直连'}</small></h3>
 
             <div class="mp-netbar">
-              <span>链路：<b>${escHtml(netMgr.routeLabel)}</b></span>
-              ${isP2P ? `<span style="color:#9ad7ff">信令：${escHtml(brokersTxt)}</span>` : ''}
+              <span>状态：<b>${escHtml(netMgr.routeLabel)}</b></span>
             </div>
-            ${isP2P && isHost && !netMgr.activeBrokers.some(b => b !== 'Local-Fast') ? `<div style="margin:-4px 0 8px;padding:5px 9px;background:rgba(255,180,50,0.14);border:1px solid rgba(255,180,50,0.4);border-radius:4px;font-size:11px;color:#ffd26a">⚠ 正在连接公网信令… 仅本地信令就绪时 iPad/异地玩家暂无法搜到房间</div>` : ''}
+            ${isP2P && isHost && !netMgr.activeBrokers.some(b => b !== 'Local-Fast') ? `<div style="margin:-4px 0 8px;padding:5px 9px;background:rgba(255,180,50,0.14);border:1px solid rgba(255,180,50,0.4);border-radius:4px;font-size:11px;color:#ffd26a">⚠ 正在准备跨网房间… 请稍等 1–2 秒后再让朋友输入房号加入</div>` : ''}
             ${isP2P && isHost && netMgr.hostLastEvent ? `<div style="margin:-4px 0 8px;padding:5px 9px;background:rgba(255,180,50,0.14);border:1px solid rgba(255,180,50,0.4);border-radius:4px;font-size:11px;color:#ffd26a">⚠ ${escHtml(netMgr.hostLastEvent)}</div>` : ''}
 
             <div style="background:rgba(240,184,74,0.1);border:1px solid rgba(240,184,74,0.38);border-radius:6px;padding:10px 12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center">
@@ -1341,28 +1457,28 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
                 <div>或让朋友直接用 <b>iPad / 手机相机扫码</b>（免输房号直进）：</div>
                 <div class="mp-url">${shareUrl}</div>
                 <div style="display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap">
-                  <button type="button" class="kb-btn" id="mp-copyurl" style="padding:5px 10px;font-size:11px">📋 复制跨网房间链接</button>
-                  ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:5px 10px;font-size:11px">🛡 免信令离线直连码</button>` : ''}
+                  <button type="button" class="kb-btn" id="mp-copyurl" style="padding:5px 10px;font-size:11px">📋 复制房间链接</button>
+                  ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:5px 10px;font-size:11px">🛡 备用邀请码</button>` : ''}
                 </div>
               </div>
             </div>
 
             ${isP2P && manualOpen ? `
             <div class="mp-manual">
-              <div><b>🛡 免信令直连码</b>：① 房主点「生成邀请码」发给朋友 → ② 朋友粘贴点「生成应答码」发回房主 → ③ 房主粘贴点「完成直连」</div>
+              <div><b>🛡 备用邀请码</b>：① 房主点「生成邀请码」发给朋友 → ② 朋友粘贴点「生成确认码」发回房主 → ③ 房主粘贴点「完成连接」</div>
               <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
-                <button type="button" class="kb-btn" id="mp-mk-inv" style="padding:4px 8px">① 房主生成邀请码</button>
-                <button type="button" class="kb-btn" id="mp-acc-inv" style="padding:4px 8px">② 加入者粘贴生成应答码</button>
-                <button type="button" class="kb-btn" id="mp-fin-ans" style="padding:4px 8px">③ 房主粘贴应答完成</button>
+                <button type="button" class="kb-btn" id="mp-mk-inv" style="padding:4px 8px">① 生成邀请码</button>
+                <button type="button" class="kb-btn" id="mp-acc-inv" style="padding:4px 8px">② 粘贴生成确认码</button>
+                <button type="button" class="kb-btn" id="mp-fin-ans" style="padding:4px 8px">③ 粘贴完成连接</button>
               </div>
-              <input type="text" id="mp-man-in" value="${manualCodeOut}" placeholder="在此粘贴对方发来的直连码…">
+              <input type="text" id="mp-man-in" value="${manualCodeOut}" placeholder="在此粘贴对方发来的邀请码或确认码…">
               ${manualStatus ? `<div style="color:#8ee07a;margin-top:4px">${manualStatus}</div>` : ''}
             </div>` : ''}
 
             ${touchCtl.isTabletDevice ? `
             <div class="row" style="margin-top:10px;background:rgba(34,112,185,0.18);padding:8px 10px;border-radius:5px">
-              <span style="flex:1;font-size:12px;color:#bfe3ff">🎯 iPad 物理陀螺仪状态：<b>${touchCtl.gyroGranted ? '已就绪' : '待点击授权'}</b></span>
-              <button type="button" class="bknife-btn primary" id="mp-gyro-perm">一键授权陀螺仪</button>
+              <span style="flex:1;font-size:12px;color:#bfe3ff">🎯 陀螺仪瞄准：<b>${touchCtl.gyroGranted ? '已开启' : '未开启'}</b></span>
+              <button type="button" class="bknife-btn primary" id="mp-gyro-perm">一键开启陀螺仪</button>
             </div>` : ''}
           </div>
         </div>
@@ -1370,11 +1486,11 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:12px;flex-wrap:wrap">
           <div style="display:flex;gap:10px">
             <button type="button" class="btn" id="mp-back" style="width:160px">退出回主菜单</button>
-            <button type="button" class="btn" id="mp-switch-room" style="width:190px">${isHost ? '🔄 换房号 / 改加入' : '🚪 退出并换房间'}</button>
+            <button type="button" class="btn" id="mp-switch-room" style="width:auto;min-width:190px;white-space:nowrap">${isHost ? '🔄 换房号 / 改加入' : '🚪 退出并换房间'}</button>
           </div>
           ${isHost
             ? `<button type="button" class="btn primary" id="mp-start" style="width:280px;text-align:center">${rm.inMatch ? '重新开始联机比赛' : '🚀 开始联机比赛'}</button>`
-            : `<div style="color:#8ee07a;font-size:15px;font-weight:700">${rm.inMatch ? '正在同步进入战局…' : '⚡ P2P 原生 UDP 已直连！等待房主开始比赛…'}</div>`}
+            : `<div style="color:#8ee07a;font-size:15px;font-weight:700">${rm.inMatch ? '正在进入战局…' : '✅ 已进入房间，等待房主开始比赛…'}</div>`}
         </div>
       </div>`);
 
@@ -1414,7 +1530,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
       try {
         await navigator.clipboard.writeText(shareUrl);
         copyBtn.textContent = '✅ 已复制链接！';
-        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '📋 复制跨网房间链接'; }, 1800);
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '📋 复制房间链接'; }, 1800);
       } catch { }
     };
 
@@ -1453,8 +1569,13 @@ function enterPlayingUI() {
   netMgr.onProgress = null;
   closeMenus();
   hud.toggleMap(false);
-  view.yaw = game.local.yaw; view.pitch = 0; view.spectating = null;
-  vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
+  view.yaw = game.local.yaw; view.pitch = 0; view.spectating = null; game.spectating = null;
+  view.specMode = 'first'; game.specMode = 'first'; view.specXray = false;
+  view.freePos.set(CENTER.x, 420, CENTER.z + 400);
+  view.freeYaw = 0; view.freePitch = -0.35;
+  if (game.local.team !== 'SPEC') {
+    vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
+  }
   document.getElementById('hud').classList.remove('hidden');
   hud.board.classList.remove('final');
   hud.toggleBoard(false);
@@ -1480,6 +1601,7 @@ function openPause(force = false) {
   state = 'paused';
   syncTouchUI();
   exitLock();
+  const curT = game.local?.team || 'CT';
   const fsBtn = isNativeApp() ? `<button class="btn" id="p-fs">切换全屏</button>` : '';
   const mpLobbyBtn = netMgr.connected ? `<button class="btn" id="p-lobby">🌐 返回联机大厅</button>` : '';
   const m = showMenu(`
@@ -1487,6 +1609,11 @@ function openPause(force = false) {
       <h2>${touchCtl.active ? '设置' : '已暂停'} ${netMgr.connected ? `<small style="font-size:13px;color:#8ee07a">(${netMgr.pingMs}ms)</small>` : ''}</h2>
       <div class="btns" style="width:100%">
         <button class="btn primary" id="p-resume">继续游戏</button>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">
+          <button type="button" class="kb-btn" data-sw="CT" ${curT === 'CT' ? 'style="border-color:#5aa9ff;color:#8fb5ec"' : ''}>切到 CT</button>
+          <button type="button" class="kb-btn" data-sw="T" ${curT === 'T' ? 'style="border-color:#f0b84a;color:#ffd978"' : ''}>切到 T</button>
+          <button type="button" class="kb-btn" data-sw="SPEC" ${curT === 'SPEC' ? 'style="border-color:#9b88ff;color:#d6ccff"' : ''}>👁 观战</button>
+        </div>
         <button class="btn" id="p-knives">🔥 更换武器红皮与刀具</button>
         <button class="btn" id="p-settings">${touchCtl.active ? '参数设置（灵敏度/陀螺仪/键位）' : '设置（含陀螺仪/雷达）'}</button>
         <button class="btn" id="p-keys">操作说明</button>
@@ -1496,6 +1623,22 @@ function openPause(force = false) {
       </div>
     </div>`, 'pause');
   m.querySelector('#p-resume').onclick = resume;
+  m.querySelectorAll('[data-sw]').forEach(b => b.onclick = () => {
+    const t = b.dataset.sw;
+    if (netMgr.connected) {
+      netMgr.setTeam(t);
+    } else if (game.switchLocalTeam(t)) {
+      lastRoundSeen = -1;
+      if (t !== 'SPEC') vm.setTeam(t);
+    }
+    restoreLastSpecModel();
+    view.specMode = 'first';
+    game.specMode = 'first';
+    view.spectating = null;
+    game.spectating = null;
+    if (t === 'SPEC') { hud.toggleBuy(false); hud.toggleKnives(false); }
+    resume();
+  });
   m.querySelector('#p-knives').onclick = () => { closeMenus(); state = 'playing'; hud.toggleKnives(true); syncTouchUI(); };
   m.querySelector('#p-settings').onclick = () => settingsMenu(() => openPause(true));
   m.querySelector('#p-keys').onclick = () => keysMenu(() => openPause(true));
@@ -1523,7 +1666,7 @@ function keysMenu(back) {
     ['高爆手雷 / 闪光弹', `${kb('nadeHe')} / ${kb('nadeFlash')}`], ['烟雾弹 / 燃烧瓶·弹', `${kb('nadeSmoke')} / ${kb('nadeFire')}`],
     ['上一把武器 / 丢弃', `${kb('lastWeapon')} / ${kb('drop')}`], ['雷达缩小 / 放大', `${kb('radarOut')} / ${kb('radarIn')}`],
     ['检视武器 / 转刀', kb('inspect')], ['CS2 刀具库', kb('armory')], ['购买菜单', kb('buy')], ['计分板 + 全图雷达', kb('scoreboard')],
-    ['大地图', kb('map')], ['暂停', 'Esc'],
+    ['大地图', kb('map')], ['观战切换玩家', '左键 / 右键 / 1-9'], ['观战切视角 / 透视', '空格 / X（自由视角 E/Q 升降）'], ['暂停', 'Esc'],
   ];
   const m = showMenu(`<div class="panel"><div class="panel-head"><h2>操作说明</h2><button type="button" class="btn btn-back-top" id="k-back-top">← 返回</button></div>
     <div class="sub">完全按 CS2 默认键位。按 <b>K</b> 可随时切换爪子刀、蝴蝶刀、M9 刺刀、刺刀、骷髅匕首、廓尔喀刀及 8 款经典涂装，按 <b>3</b> 切刀，按 <b>F</b> 触发专属转刀/甩刀检视动作。</div>
@@ -1576,7 +1719,7 @@ function settingsMenu(back) {
       <button type="button" class="bknife-btn" id="s-gyro-perm" style="margin-left:8px">授权 iPad 陀螺仪</button>
     </div>
     <div class="row"><label>陀螺仪空间</label>
-      <div class="seg" id="s-gspace">${[['player', '自然空间（推荐，倾斜/平放都准）'], ['local', '屏幕空间（仅屏幕轴，适合躺玩）']].map(([k, l]) => `<button data-gs="${k}" class="${(s.gyroSpace || 'player') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg" id="s-gspace">${[['player', '自然空间（推荐，竖持/斜持/平放通用）'], ['local', '屏幕空间（仅跟屏幕，适合躺玩）']].map(([k, l]) => `<button data-gs="${k}" class="${(s.gyroSpace || 'player') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     </div>
     <div class="row"><label>水平灵敏度 (左右)</label>
       <input type="range" id="s-gsensx" min="0.1" max="5" step="0.05" value="${s.gyroSensX ?? s.gyroSens ?? 1.35}">
@@ -1588,7 +1731,19 @@ function settingsMenu(back) {
       <b id="s-gsensylbl" style="color:#7cc4ff;font-size:12px;min-width:44px">${(+(s.gyroSensY ?? s.gyroSens ?? 1.35)).toFixed(2)}×</b>
       <label style="width:auto;margin-left:14px"><input type="checkbox" id="s-ginvy" ${s.gyroInvertY ? 'checked' : ''}> 垂直反转</label>
     </div>
-    ${isIOSAltBrowser ? `<div class="sub" id="s-120hz-tip" style="margin:-2px 0 10px;padding:8px 10px;border-left:3px solid #f0b84a;background:rgba(240,184,74,0.08);border-radius:4px;color:#f3ddb0">⚠️ <b>当前正在使用 ${isIOSChrome ? 'iPad Chrome' : 'iPad 第三方浏览器'}</b>：受苹果系统限制，Chrome 等第三方浏览器强制套用 <code>WKWebView</code>，<b>没有</b>「高级 / Feature Flags」开关，系统锁死 60Hz。<br>要开启原生 120Hz，请用 <b>Safari 浏览器标签页</b>（不要用桌面快捷方式，需 ProMotion 120Hz 机型如 iPad Pro），再到系统「设置 → App → Safari 浏览器 → 高级 → Feature Flags」关闭 <code>Prefer Page Rendering Updates near 60fps</code>，然后<b>上滑彻底划掉 Safari 后重开</b>。<br><button type="button" class="bknife-btn" id="s-copy-url" style="margin-top:6px">📋 复制网址去 Safari 打开</button></div>`
+    <div class="row"><label>方向测试与校准</label>
+      <div style="display:flex;align-items:center;gap:10px;flex:1;flex-wrap:wrap">
+        <canvas id="s-gyro-pad" width="112" height="58" style="background:rgba(0,0,0,0.45);border:1px solid rgba(255,255,255,0.16);border-radius:6px;flex-shrink:0"></canvas>
+        <div style="flex:1;min-width:190px;display:flex;flex-direction:column;gap:4px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="bknife-btn" id="s-gyro-cal">🎯 一键校准方向</button>
+            <button type="button" class="bknife-btn${s.gyroCal ? '' : ' hidden'}" id="s-gyro-cal-reset">恢复默认</button>
+          </div>
+          <div class="sub" id="s-gyro-cal-msg">${s.gyroCal ? '已使用自定义方向校准，晃动设备可实时预览' : '晃动 iPad 观察绿点：向右转→点右移，向上抬→点上移'}</div>
+        </div>
+      </div>
+    </div>
+    ${isIOSAltBrowser ? `<div class="sub" id="s-120hz-tip" style="margin:-2px 0 10px;padding:8px 10px;border-left:3px solid #f0b84a;background:rgba(240,184,74,0.08);border-radius:4px;color:#f3ddb0">⚠️ <b>当前正在使用 ${isIOSChrome ? 'iPad Chrome' : 'iPad 第三方浏览器'}</b>：受苹果系统限制，Chrome 等第三方浏览器<b>没有</b>「高级 / Feature Flags」开关，系统锁死 60Hz。<br>要开启原生 120Hz，请用 <b>Safari 浏览器标签页</b>（不要用桌面快捷方式，需 ProMotion 120Hz 机型如 iPad Pro），再到系统「设置 → App → Safari 浏览器 → 高级 → Feature Flags」关闭 <code>Prefer Page Rendering Updates near 60fps</code>，然后<b>上滑彻底划掉 Safari 后重开</b>。<br><button type="button" class="bknife-btn" id="s-copy-url" style="margin-top:6px">📋 复制网址去 Safari 打开</button></div>`
       : `<div class="sub" id="s-120hz-tip" style="margin:-4px 0 8px">💡 iPad Safari 默认锁定 60Hz：请直接用 <b>Safari 标签页</b>打开（Chrome 无「高级」设置会锁 60Hz），并在系统「设置 → App → Safari 浏览器 → 高级 → Feature Flags」关闭 <code>Prefer Page Rendering Updates near 60fps</code> 后<b>上滑彻底重开 Safari</b> 解锁原生 120Hz。${isStandalonePWA && isTabletDevice ? ' 若从主屏幕快捷方式打开仍锁 60Hz，请改用 Safari 浏览器标签页直接打开。' : ''}</div>`}
     <div class="row"><label>触屏键位布局</label>
       <div style="flex:1;display:flex;flex-direction:column;gap:6px">
@@ -1685,6 +1840,84 @@ function settingsMenu(back) {
   };
   const gpB = $('#s-gyro-perm');
   if (gpB) gpB.onclick = async () => { await touchCtl.handleGyroButtonTap(); };
+  const gPad = $('#s-gyro-pad');
+  const gCalBtn = $('#s-gyro-cal');
+  const gCalReset = $('#s-gyro-cal-reset');
+  const gCalMsg = $('#s-gyro-cal-msg');
+  let dotX = 0, dotY = 0, calFailTimer = null;
+  const gyroPrevTimer = setInterval(() => {
+    if (!m.isConnected) {
+      clearInterval(gyroPrevTimer);
+      if (calFailTimer) { clearTimeout(calFailTimer); calFailTimer = null; }
+      touchCtl.cancelGyroCal();
+      return;
+    }
+    if (!gPad) return;
+    const invX = s.gyroInvertX ? -1 : 1;
+    const invY = s.gyroInvertY ? -1 : 1;
+    const stale = !touchCtl._gyroSampleAt || (performance.now() - touchCtl._gyroSampleAt) > 120;
+    const vx = stale ? 0 : (touchCtl._gyroVelX || 0) * invX;
+    const vy = stale ? 0 : -(touchCtl._gyroVelY || 0) * invY;
+    dotX = Math.max(-44, Math.min(44, dotX * 0.72 + vx * 0.28));
+    dotY = Math.max(-21, Math.min(21, dotY * 0.72 + vy * 0.28));
+    const ctx = gPad.getContext('2d');
+    const w = gPad.width, h = gPad.height, cx = w * 0.5, cy = h * 0.5;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cx, 4); ctx.lineTo(cx, h - 4); ctx.moveTo(4, cy); ctx.lineTo(w - 4, cy); ctx.stroke();
+    ctx.fillStyle = '#4dff7a';
+    ctx.beginPath(); ctx.arc(cx + dotX, cy + dotY, 4.5, 0, Math.PI * 2); ctx.fill();
+  }, 33);
+  if (gCalBtn) gCalBtn.onclick = async () => {
+    if (touchCtl._gyroCalState) {
+      touchCtl.cancelGyroCal();
+      if (calFailTimer) { clearTimeout(calFailTimer); calFailTimer = null; }
+      gCalBtn.textContent = '🎯 一键校准方向';
+      if (gCalMsg) gCalMsg.textContent = '已取消校准';
+      return;
+    }
+    if ((s.gyroMode || 'always') === 'off') {
+      if (gCalMsg) gCalMsg.textContent = '请先在上方将陀螺仪模式设为「全程开启」或「仅开镜开启」';
+      return;
+    }
+    if (touchCtl.gyroNeedsPerm && !touchCtl.gyroGranted) {
+      const ok = await touchCtl.requestGyroPermission();
+      if (!ok) {
+        if (gCalMsg) gCalMsg.textContent = '请先在系统弹窗中允许访问动作与方向传感器';
+        return;
+      }
+    }
+    if (calFailTimer) clearTimeout(calFailTimer);
+    gCalBtn.textContent = '取消校准';
+    touchCtl.startGyroCal((info) => {
+      if (!m.isConnected) return;
+      if (gCalMsg && info?.text) gCalMsg.textContent = info.text;
+      if (info?.done) {
+        if (calFailTimer) { clearTimeout(calFailTimer); calFailTimer = null; }
+        gCalBtn.textContent = '🎯 一键校准方向';
+        if (gCalReset) gCalReset.classList.remove('hidden');
+        saveSettings();
+      }
+    });
+    calFailTimer = setTimeout(() => {
+      calFailTimer = null;
+      if (!m.isConnected || !touchCtl._gyroCalState) return;
+      touchCtl.cancelGyroCal();
+      gCalBtn.textContent = '🎯 一键校准方向';
+      if (gCalMsg) gCalMsg.textContent = '未检测到明显转动，请授权后重试';
+    }, 10000);
+  };
+  if (gCalReset) gCalReset.onclick = () => {
+    s.gyroCal = null;
+    touchCtl.cancelGyroCal();
+    touchCtl.resetTransient();
+    if (calFailTimer) { clearTimeout(calFailTimer); calFailTimer = null; }
+    if (gCalBtn) gCalBtn.textContent = '🎯 一键校准方向';
+    gCalReset.classList.add('hidden');
+    if (gCalMsg) gCalMsg.textContent = '已恢复默认方向';
+    saveSettings();
+  };
   $('#s-touch-edit').onclick = () => { upd(); saveSettings(); openTouchEditor(back); };
   $('#s-touch-lib').onclick = () => { upd(); saveSettings(); touchLayoutLibraryMenu(() => settingsMenu(back), back); };
   $('#s-touch-copy').onclick = async () => {
@@ -1899,6 +2132,7 @@ function updateAllyMarkers(dt) {
   allyLayer.style.display = show ? '' : 'none';
   if (!show) return;
   const fp = game.fpPlayer();
+  const xrayOn = !me.alive && view.specXray && canSpecEnemies();
   const W2 = innerWidth / 2, H2 = innerHeight / 2;
   allyLosT -= dt;
   const doLos = allyLosT <= 0;
@@ -1906,7 +2140,7 @@ function updateAllyMarkers(dt) {
   camera.getWorldPosition(_amEye);
   for (const p of game.players) {
     let el = allyEls.get(p.id);
-    const want = p.team === me.team && p.alive && p !== fp;
+    const want = p.alive && p !== fp && (xrayOn || p.team === me.team);
     if (!want) { if (el && el._vis) { el.style.display = 'none'; el._vis = false; } continue; }
     if (!el) {
       el = document.createElement('div');
@@ -1922,14 +2156,16 @@ function updateAllyMarkers(dt) {
       if (el._vis) { el.style.display = 'none'; el._vis = false; }
       continue;
     }
-    if (doLos) {
+    if (xrayOn) {
+      el._los = true;
+    } else if (doLos) {
       const dx = p.pos.x - _amEye.x, dy = p.pos.y + p.eye - _amEye.y, dz = p.pos.z - _amEye.z;
       const dl = Math.hypot(dx, dy, dz) || 1;
       el._los = !world.raycast(_amEye.x, _amEye.y, _amEye.z, dx / dl, dy / dl, dz / dl, dl) && !game.smokeBlocks(_amEye, _sTp.set(p.pos.x, p.pos.y + p.eye, p.pos.z));
     }
-    const cls = `ally-mk ${p.team.toLowerCase()}${el._los && dist < 2200 ? ' named' : ''}${p.inv.c4 ? ' c4' : ''}`;
+    const cls = `ally-mk ${p.team.toLowerCase()}${xrayOn ? ' named xray' : (el._los && dist < 2200 ? ' named' : '')}${p.inv.c4 ? ' c4' : ''}`;
     if (cls !== el._cls) { el._cls = cls; el.className = cls; }
-    const label = p.name + (p.inv.c4 ? ' · C4' : '');
+    const label = xrayOn ? `${p.name} · ${p.health}HP${p.inv.c4 ? ' · C4' : ''}` : (p.name + (p.inv.c4 ? ' · C4' : ''));
     if (el._name.textContent !== label) el._name.textContent = label;
     const sc = Math.max(0.62, Math.min(1, 900 / Math.max(1, dist)));
     el.style.transform = `translate(${(_amk.x * W2 + W2).toFixed(1)}px,${(-_amk.y * H2 + H2).toFixed(1)}px) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
@@ -1970,12 +2206,14 @@ function updateCamera(dt) {
   let fov = BASE_VFOV;
   if (me.alive) {
     if (_lastSpec) {
-      if (_lastSpec.model && _lastSpec.alive) _lastSpec.model.root.visible = true;
-      _lastSpec = null;
+      restoreLastSpecModel();
       vm.setTeam(me.team); vm.id = null; vm.setWeapon(me.activeId(), false, me.activeFinish());
     }
     view.spectating = null;
     game.spectating = null;
+    view.specMode = 'first';
+    game.specMode = 'first';
+    view.specXray = false;
     if (me.model) me.model.root.visible = false;
     const eye = me.pos.y + me.eye + (me.stepSmooth || 0);
     camera.position.set(me.pos.x, eye, me.pos.z);
@@ -1990,14 +2228,51 @@ function updateCamera(dt) {
     const r = me.flashUntil - game.time;
     const op = r > 0 ? String(+Math.min(1, r / Math.max(0.6, me.flashDur * 0.55)).toFixed(3)) : '0';
     if (op !== _flashOp) { _flashOp = op; flashEl.style.opacity = op; }
+  } else if (view.specMode === 'free') {
+    restoreLastSpecModel();
+    game.spectating = null;
+    game.specMode = 'free';
+    if (me.model && me.team !== 'SPEC') me.model.root.visible = true;
+    camera.position.copy(view.freePos);
+    camera.rotation.set(view.freePitch, view.freeYaw, 0);
+    if (_scopeVis) { _scopeVis = false; scopeEl.classList.add('hidden'); }
+    vm.visible = false;
+    if (_flashOp !== '0') { _flashOp = '0'; flashEl.style.opacity = '0'; }
   } else {
-    // CS2 第一视角死亡观战：绑定被观战队友双眼、手部红皮枪模、开镜、后坐力与闪光白屏
+    // CS2 第一视角 / 第三人称跟随观战
+    const allowEnemy = canSpecEnemies();
     let t = view.spectating;
-    if (!t || !t.alive) { view.spectating = null; cycleSpectate(1); t = view.spectating; }
+    if (!t || !t.alive || (!allowEnemy && t.team !== me.team)) {
+      view.spectating = null;
+      cycleSpectate(1);
+      t = view.spectating;
+    }
     game.spectating = t;
-    if (t) {
+    game.specMode = view.specMode;
+    if (!t) {
+      restoreLastSpecModel();
+      if (_scopeVis) { _scopeVis = false; scopeEl.classList.add('hidden'); }
+      vm.visible = false;
+      if (_flashOp !== '0') { _flashOp = '0'; flashEl.style.opacity = '0'; }
+    } else if (view.specMode === 'third') {
+      restoreLastSpecModel();
+      if (t.model) t.model.root.visible = true;
+      if (me.model && me.team !== 'SPEC') me.model.root.visible = true;
+      const px = t.pos.x, py = t.pos.y + t.eye + 8, pz = t.pos.z;
+      const cp = Math.cos(view.chasePitch);
+      const dx = Math.sin(view.chaseYaw) * cp;
+      const dy = -Math.sin(view.chasePitch);
+      const dz = Math.cos(view.chaseYaw) * cp;
+      const hit = world.raycast(px, py, pz, dx, dy, dz, view.chaseDist);
+      const dist = hit ? Math.max(18, hit.t - 10) : view.chaseDist;
+      camera.position.set(px + dx * dist, py + dy * dist, pz + dz * dist);
+      camera.lookAt(px, py, pz);
+      if (_scopeVis) { _scopeVis = false; scopeEl.classList.add('hidden'); }
+      vm.visible = false;
+      if (_flashOp !== '0') { _flashOp = '0'; flashEl.style.opacity = '0'; }
+    } else {
       if (t !== _lastSpec) {
-        if (_lastSpec && _lastSpec.model && _lastSpec.alive) _lastSpec.model.root.visible = true;
+        restoreLastSpecModel();
         _lastSpec = t;
         _specYaw = t.yaw;
         _specPitch = t.pitch;
@@ -2028,7 +2303,7 @@ function updateCamera(dt) {
       }
       // 立即隐藏被观战者自身第三人称头部/身体，防止遮挡第一人称镜头，同时显示本地玩家阵亡遗体
       if (t.model) t.model.root.visible = false;
-      if (me.model) me.model.root.visible = true;
+      if (me.model && me.team !== 'SPEC') me.model.root.visible = true;
 
       const eye = t.pos.y + t.eye + (t.stepSmooth || 0);
       camera.position.set(t.pos.x, eye, t.pos.z);
@@ -2045,10 +2320,6 @@ function updateCamera(dt) {
       const r = t.flashUntil - game.time;
       const op = r > 0 ? String(+Math.min(1, r / Math.max(0.6, t.flashDur * 0.55)).toFixed(3)) : '0';
       if (op !== _flashOp) { _flashOp = op; flashEl.style.opacity = op; }
-    } else {
-      if (_scopeVis) { _scopeVis = false; scopeEl.classList.add('hidden'); }
-      vm.visible = false;
-      if (_flashOp !== '0') { _flashOp = '0'; flashEl.style.opacity = '0'; }
     }
   }
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
@@ -2117,7 +2388,12 @@ function renderStep(now) {
       lastRoundSeen = game.round;
       _lastSpec = null;
       view.yaw = game.local.yaw; view.pitch = 0; view.spectating = null; game.spectating = null;
-      vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
+      if (game.local.team !== 'SPEC') {
+        view.specMode = 'first'; game.specMode = 'first'; view.specXray = false;
+        vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
+      } else if (view.specMode !== 'free') {
+        view.specMode = 'first'; game.specMode = 'first';
+      }
     }
     if (game.phase === 'gameover') {
       if (locked) exitLock();
@@ -2152,8 +2428,18 @@ function renderStep(now) {
       vm.update(dt, { speed: fp.speed2D(), onGround: fp.onGround, vy: fp.vel.y, mouseDX: mdx, mouseDY: mdy, duck: fp.duck, pinPulled: fp.pinPulled });
     }
     vm._mdx = 0; vm._mdy = 0; _specMdx = 0; _specMdy = 0;
-    hud.update(dt, { spectating: view.spectating, spread: fp && fp.alive ? inaccuracy(fp, fp.activeWeapon()) : 0, targetId });
-    touchCtl.updateHUDState(game, dt);
+    hud.update(dt, {
+      spectating: view.spectating,
+      specMode: view.specMode,
+      specXray: view.specXray,
+      canSeeAll: canSpecEnemies(),
+      freePos: view.freePos,
+      freeYaw: view.freeYaw,
+      hideCross: !me.alive && (view.specMode !== 'first' || !view.spectating),
+      spread: fp && fp.alive ? inaccuracy(fp, fp.activeWeapon()) : 0,
+      targetId,
+    });
+    touchCtl.updateHUDState(game, dt, view, canSpecEnemies());
   }
   if (settings.shadows && (frameCount % shadowInterval === 0)) renderer.shadowMap.needsUpdate = true;
   renderer.clear();

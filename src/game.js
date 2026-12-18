@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { WEAPONS, GEAR, ROUND, ECON, GRENADE_LIMIT, BOT_NAMES, MOVE, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, GUN_AUDIO } from './config.js';
 import { Player, makeItem } from './entities.js';
-import { playerMove, separatePlayers } from './physics.js';
+import { playerMove, resolvePlayerCollisions } from './physics.js';
 import { updateWeapon, switchSlot, switchGrenade } from './weapons.js';
 import { CharacterModel } from './characters.js';
 import { BotBrain, TeamAI, botBuy } from './bots.js';
@@ -35,15 +35,16 @@ export class Game {
     this.bomb = { state: 'none', pos: new THREE.Vector3(), carrier: null, site: null, timer: 0, mesh: null };
     this.vm = null;
     this.spectating = null;
+    this.specMode = 'first';
     this.shakeAmt = 0;
     this.radioCooldown = 0;
     this.characterStyle = 'realistic';
   }
 
-  // 当前第一视角主体：自己存活时为自己，死亡观战时为被观战的存活玩家
+  // 当前第一视角主体：自己存活时为自己，第一视角观战时为被观战的存活玩家
   fpPlayer() {
     if (this.local && this.local.alive) return this.local;
-    if (this.spectating && this.spectating.alive) return this.spectating;
+    if (this.specMode === 'first' && this.spectating && this.spectating.alive) return this.spectating;
     return null;
   }
 
@@ -135,6 +136,10 @@ export class Game {
   }
 
   makeModel(p) {
+    if (p.team === 'SPEC') {
+      if (p.model) { this.scene.remove(p.model.root); p.model.dispose?.(); p.model = null; }
+      return;
+    }
     const prevDeathT = p.model ? p.model.deathT : -1;
     const prevDeathDir = p.model ? p.model.deathDir : 1;
     if (p.model) { this.scene.remove(p.model.root); p.model.dispose?.(); }
@@ -173,8 +178,16 @@ export class Game {
     const spawnIdx = { T: 0, CT: 0 };
     const spawns = { T: [...this.map.spawns.T].sort(() => Math.random() - 0.5), CT: [...this.map.spawns.CT].sort(() => Math.random() - 0.5) };
     for (const p of this.players) {
+      if (p.team === 'SPEC') {
+        p.alive = false; p.health = 0; p.inv.c4 = false;
+        p.standingOn = null; p.stackDepth = 0;
+        if (p.model) p.model.root.visible = false;
+        continue;
+      }
       if (!p.alive || p.forceReset) {
         p.resetInventory(); p.armor = 0; p.helmet = false; p.defuser = false; p.forceReset = false;
+      } else {
+        p.refillAmmo();
       }
       p.inv.c4 = false;
       const sp = spawns[p.team][spawnIdx[p.team]++ % 5].clone();
@@ -212,6 +225,7 @@ export class Game {
 
   swapSides() {
     for (const p of this.players) {
+      if (p.team === 'SPEC') continue;
       p.team = other(p.team);
       p.money = this.startMoney; p.forceReset = true; p.alive = false;
       this.makeModel(p);
@@ -219,6 +233,31 @@ export class Game {
     this.scores = { T: this.scores.CT, CT: this.scores.T };
     this.lossStreak = { T: 0, CT: 0 };
     this.hud?.message('交换场地', 3);
+  }
+
+  switchLocalTeam(team) {
+    if (team !== 'CT' && team !== 'T' && team !== 'SPEC') return false;
+    const p = this.local;
+    if (!p || p.team === team) return false;
+    if (p.inv.c4) this.dropBomb(p);
+    p.team = team;
+    p.standingOn = null; p.stackDepth = 0;
+    this.makeModel(p);
+    if (team === 'SPEC') {
+      p.alive = false; p.health = 0;
+    } else {
+      p.resetInventory();
+      if (this.phase === 'freeze') {
+        const sp = this.map.spawns[team][this.players.filter(x => x.team === team && x !== p).length % 5].clone();
+        p.spawn(sp, team === 'T' ? 0 : Math.PI);
+        if (p.model) { p.model.resetPose ? p.model.resetPose() : (p.model.deathT = -1); p.model.root.visible = false; }
+        this.onSwitch(p);
+      } else {
+        p.alive = false; p.health = 0;
+      }
+    }
+    this.checkRoundEnd();
+    return true;
   }
 
   // ------------------------------------------------------------------
@@ -238,7 +277,9 @@ export class Game {
       if (this.phaseT <= 0) {
         this.phase = 'live'; this.freeze = false;
         this.audio.play('roundStart', { vol: 0.5 });
-        this.radio(this.players.find(p => p.team === this.local.team && p.isBot), this.local.team === 'CT' ? "Let's move out." : 'Go, go, go!');
+        if (this.local?.team === 'CT' || this.local?.team === 'T') {
+          this.radio(this.players.find(p => p.team === this.local.team && p.isBot), this.local.team === 'CT' ? "Let's move out." : 'Go, go, go!');
+        }
         if (this.netRole === 'host') this.net?.emitEvent({ kind: 'roundLive' });
       }
     } else if (this.phase === 'live') {
@@ -259,9 +300,15 @@ export class Game {
     if (this.phase === 'gameover') return;
 
     // ---------- 玩家 ----------
+    // Pass 1：移动（先记录上一刻位置与支撑关系，供双人架人与防三架物理判定使用）
     for (const p of this.players) {
       if (!p.alive) continue;
+      p._prevX = p.pos.x; p._prevY = p.pos.y; p._prevZ = p.pos.z;
+      p._prevH = p.height;
+      p._wasStandingOn = p.standingOn;
+      p._wasOnGround = p.onGround;
       const cmd = p.isBot ? p.brain.update(dt) : p.isRemote ? this.net?.consumeRemoteCmd(p) : localCmd;
+      p._tickCmd = cmd || null;
       if (!cmd) continue;
       if (!p.isBot) { p.yaw = cmd.yaw; p.pitch = cmd.pitch; }
       else { cmd.yaw = p.yaw; }
@@ -270,7 +317,16 @@ export class Game {
       // 被击中减速恢复
       if (p.tagMul < 1) p.tagMul = Math.min(1, p.tagMul + dt * 1.4);
       p.landed = false; p.jumped = false;
-      playerMove(p, mc, dt, this.world);
+      playerMove(p, mc, dt, this.world, this.players);
+    }
+    // Pass 2：CS2 实体碰撞盒与双架/携带/禁三架解算（在武器与脚步之前执行，确保架人站稳后狙击不开镜取消）
+    resolvePlayerCollisions(this.players, this.world, dt);
+    // Pass 3：武器、拆弹/安包、脚步声与边界检查
+    for (const p of this.players) {
+      if (!p.alive) { p._tickCmd = null; continue; }
+      const cmd = p._tickCmd;
+      p._tickCmd = null;
+      if (!cmd) continue;
       updateWeapon(this, p, cmd, dt);
       this.bombActions(p, cmd, dt);
       this.footsteps(p, dt);
@@ -282,7 +338,6 @@ export class Game {
       if (p.slot === 'grenade' && !p.inv.grenades.length && !p.switchBackAt) switchSlot(this, p, p.bestSlot());
       if (p.pos.y < -500) this.applyDamage(p, null, 1000, 'chest', 'world', {});
     }
-    separatePlayers(this.players, this.world);
     if (this.netRole === 'host') {
       const nowT = this.time;
       for (const p of this.players) {
@@ -312,25 +367,57 @@ export class Game {
     else if (this.phase === 'live' && this.bomb.state !== 'planted') this.roundClock = Math.max(0, this.roundClock - dt);
 
     const me = this.local;
+    // 远端玩家与人机先插值并记录前一帧位置，以便本地玩家碰撞及站在移动队友头顶时精准跟随
+    const kPos = Math.min(1, 1 - Math.exp(-dt * 24));
+    const kAng = Math.min(1, 1 - Math.exp(-dt * 28));
+    for (const p of this.players) {
+      if (p === me || !p.alive) continue;
+      p._prevX = p.pos.x; p._prevY = p.pos.y; p._prevZ = p.pos.z; p._prevH = p.height;
+      if (p._authPos) {
+        p._predPos = (p._predPos || p.pos.clone());
+        p._predPos.copy(p._authPos).addScaledVector(p.vel, Math.min(0.05, p._snapAge || 0));
+        p._snapAge = (p._snapAge || 0) + dt;
+        if (p.pos.distanceTo(p._predPos) > 220) p.pos.copy(p._authPos);
+        else p.pos.lerp(p._predPos, kPos);
+      }
+      if (typeof p._authYaw === 'number') {
+        let dy = (p._authYaw - p.yaw) % (Math.PI * 2);
+        if (dy > Math.PI) dy -= Math.PI * 2; else if (dy < -Math.PI) dy += Math.PI * 2;
+        p.yaw += dy * kAng;
+      }
+      if (typeof p._authPitch === 'number') p.pitch += (p._authPitch - p.pitch) * kAng;
+      p.fireKick = Math.max(0, p.fireKick - dt * 8);
+      this.footsteps(p, dt);
+    }
+
     if (me && me.alive && localCmd) {
+      me._prevX = me.pos.x; me._prevY = me.pos.y; me._prevZ = me.pos.z;
+      me._prevH = me.height;
+      me._wasStandingOn = me.standingOn;
+      me._wasOnGround = me.onGround;
       me.yaw = localCmd.yaw;
       me.pitch = localCmd.pitch;
       const locked = this.freeze || me.plantT > 0 || me.defuseT > 0;
       const mc = locked ? { ...localCmd, forward: 0, side: 0, jump: false } : localCmd;
       if (me.tagMul < 1) me.tagMul = Math.min(1, me.tagMul + dt * 1.4);
       me.landed = false; me.jumped = false;
-      playerMove(me, mc, dt, this.world);
-      // 与房主权威坐标柔和纠偏（大幅闪现如回合出生直接对齐，微小误差平滑收敛不抖画面）
+      playerMove(me, mc, dt, this.world, this.players);
+      resolvePlayerCollisions(this.players, this.world, dt, me);
+      // 与房主权威坐标柔和纠偏（大幅闪现如回合出生直接对齐，微小误差与双架高度同步平滑收敛不抖画面）
       if (me._authPos) {
         const err = me.pos.distanceTo(me._authPos);
         if (err > 150) me.pos.copy(me._authPos);
-        else if (err > 1.8) me.pos.lerp(me._authPos, Math.min(1, 1 - Math.exp(-dt * 15)));
+        else if (me.standingOn != null && Math.abs(me.pos.y - me._authPos.y) < 3 && err < 6) {
+          // 双人架人稳态下保留本地精确头部贴合
+        } else if (err > 1.8) {
+          me.pos.lerp(me._authPos, Math.min(1, 1 - Math.exp(-dt * 15)));
+        }
       }
       // 本地即时开镜、狙击枪禁跳镜与 0ms 客户端开火预测（消除跨网 1×RTT 开枪音画延迟）
       const w = me.activeWeapon();
       const it = me.activeItem();
       const sniperAir = !!(w && w.scoped && (!me.onGround || me.jumped || (!this.freeze && localCmd.jump)));
-      if (sniperAir) { me.zoom = 0; me.rezoom = 0; }
+      if (sniperAir) { if (me.zoom > 0) { me.zoom = 0; this.onZoom(me); } me.rezoom = 0; }
       const pressed1 = localCmd.attack && !me.attackHeld;
       const pressed2 = localCmd.attack2 && !me.attack2Held;
       me.attackHeld = localCmd.attack; me.attack2Held = localCmd.attack2;
@@ -363,28 +450,6 @@ export class Game {
       this.footsteps(me, dt);
     }
 
-    // 远端玩家与人机 120Hz 速度外推 + 角度插值
-    const kPos = Math.min(1, 1 - Math.exp(-dt * 24));
-    const kAng = Math.min(1, 1 - Math.exp(-dt * 28));
-    for (const p of this.players) {
-      if (p === me || !p.alive) continue;
-      if (p._authPos) {
-        p._predPos = (p._predPos || p.pos.clone());
-        p._predPos.copy(p._authPos).addScaledVector(p.vel, Math.min(0.05, p._snapAge || 0));
-        p._snapAge = (p._snapAge || 0) + dt;
-        if (p.pos.distanceTo(p._predPos) > 220) p.pos.copy(p._authPos);
-        else p.pos.lerp(p._predPos, kPos);
-      }
-      if (typeof p._authYaw === 'number') {
-        let dy = (p._authYaw - p.yaw) % (Math.PI * 2);
-        if (dy > Math.PI) dy -= Math.PI * 2; else if (dy < -Math.PI) dy += Math.PI * 2;
-        p.yaw += dy * kAng;
-      }
-      if (typeof p._authPitch === 'number') p.pitch += (p._authPitch - p.pitch) * kAng;
-      p.fireKick = Math.max(0, p.fireKick - dt * 8);
-      this.footsteps(p, dt);
-    }
-
     if (this.bomb.state === 'planted') {
       this.bomb.timer = Math.max(0, this.bomb.timer - dt);
       const frac = Math.max(0, this.bomb.timer / ROUND.bombTime);
@@ -410,7 +475,7 @@ export class Game {
     this.effects.bloodWall(this.world, dt);
     const fp = this.fpPlayer();
     for (const p of this.players) {
-      if (!p.model) continue;
+      if (!p.model || p.team === 'SPEC') continue;
       p.model.root.visible = !p.alive || p !== fp;
       p.model.update(dt, { pos: p.pos, yaw: p.yaw, pitch: p.pitch, speed: p.speed2D(), duck: p.duck, onGround: p.onGround, alive: p.alive, fireKick: p.fireKick });
       const wid = p.alive ? p.activeId() : null;
@@ -733,6 +798,7 @@ export class Game {
     const winAmt = reason === 'bomb' ? ECON.winBomb : reason === 'defused' ? ECON.winDefuse : reason === 'time' ? ECON.winTime : ECON.winElim;
     const lossAmt = ECON.lossBonus[Math.min(this.lossStreak[loser], 4)];
     for (const p of this.players) {
+      if (p.team !== 'CT' && p.team !== 'T') continue;
       if (p.team === winner) p.money += winAmt;
       else {
         let amt = lossAmt;
@@ -765,7 +831,7 @@ export class Game {
 
   // 下回合保底金钱（按 CS2 规则：输掉本回合时能拿到的最少收入；时间耗尽仍存活的 T 没有失败补偿）
   minNextMoney(p) {
-    if (!p) return 0;
+    if (!p || (p.team !== 'CT' && p.team !== 'T')) return 0;
     if (this.phase === 'over' || this.phase === 'gameover') return p.money;
     const streak = Math.min(this.lossStreak?.[p.team] || 0, 4);
     let loss = ECON.lossBonus[streak];
@@ -845,7 +911,7 @@ export class Game {
   //  购买
   // ------------------------------------------------------------------
   canBuy(p) {
-    return p.alive && (this.phase === 'freeze' || (this.phase === 'live' && this.time < this.buyUntil)) && this.map.inBuyZone(p.team, p.pos);
+    return !!p && p.alive && (p.team === 'CT' || p.team === 'T') && (this.phase === 'freeze' || (this.phase === 'live' && this.time < this.buyUntil)) && this.map.inBuyZone(p.team, p.pos);
   }
   canTakeGrenade(p, id) {
     const w = WEAPONS[id];
@@ -1219,7 +1285,7 @@ export class Game {
     this.audio.play('magIn', { ...o, delay: w.reload * 0.6 });
     this.audio.play('bolt', { ...o, delay: w.reload * 0.82 });
     if (isFP) this.vm?.reload(w.reload);
-    else if (Math.random() < 0.3 && p.team === this.local.team) this.radio(p, 'Reloading!');
+    else if (Math.random() < 0.3 && (this.local?.team === 'CT' || this.local?.team === 'T') && p.team === this.local.team) this.radio(p, 'Reloading!');
     if (this.netRole === 'host') this.net?.emitEvent({ kind: 'reload', pid: p.id, wid: w.id });
   }
   onZoom(p) {

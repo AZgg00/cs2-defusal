@@ -55,8 +55,8 @@ export const ECON = {
 export const HITGROUP = { HEAD: 'head', CHEST: 'chest', STOMACH: 'stomach', ARM: 'arm', LEG: 'leg' };
 export const HIT_MULT = { head: 4.0, chest: 1.0, stomach: 1.25, arm: 1.0, leg: 0.75 };
 
-export const TEAM_NAME = { CT: '反恐精英', T: '恐怖分子' };
-export const TEAM_COLOR = { CT: '#8fb5ec', T: '#e8c15a' };
+export const TEAM_NAME = { CT: '反恐精英', T: '恐怖分子', SPEC: '观战席' };
+export const TEAM_COLOR = { CT: '#8fb5ec', T: '#e8c15a', SPEC: '#9b88ff' };
 
 // ----------------------------------------------------------------------
 //  后坐力图案生成器：确定性（每次压枪都一样，可练习），先上扬后左右摆

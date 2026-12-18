@@ -17,6 +17,9 @@ export class Player {
     this.yaw = 0; this.pitch = 0;
     this.onGround = true; this.duck = 0; this.height = MOVE.standHeight; this.eye = MOVE.standEye;
     this.stamina = 0; this.tagMul = 1; this.tagT = 0; this.jumpHeld = false; this.stepSmooth = 0;
+    this.standingOn = null; this.stackDepth = 0;
+    this._prevX = this.pos.x; this._prevY = this.pos.y; this._prevZ = this.pos.z;
+    this._prevH = this.height; this._wasStandingOn = null; this._wasOnGround = false; this._tripleBlockedBy = null;
     this.alive = false; this.health = 100; this.armor = 0; this.helmet = false; this.defuser = false;
     this.money = 800;
     this.kills = 0; this.deaths = 0; this.assists = 0; this.mvps = 0; this.score = 0;
@@ -141,6 +144,9 @@ export class Player {
     this.pos.copy(pos); this.vel.set(0, 0, 0); this.yaw = yaw; this.pitch = 0;
     this.alive = true; this.health = 100; this.duck = 0; this.height = MOVE.standHeight; this.eye = MOVE.standEye;
     this.onGround = true; this.stamina = 0; this.tagMul = 1; this.flashUntil = 0; this.stepSmooth = 0;
+    this.standingOn = null; this.stackDepth = 0;
+    this._prevX = this.pos.x; this._prevY = this.pos.y; this._prevZ = this.pos.z;
+    this._prevH = this.height; this._wasStandingOn = null; this._wasOnGround = false; this._tripleBlockedBy = null;
     this.plantT = 0; this.defuseT = 0; this.roundKills = 0; this.roundDamage = 0; this.roundCards.length = 0; this.dmgFrom.clear();
     this.refillAmmo();
     this.resetWeaponState();

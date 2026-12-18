@@ -187,7 +187,24 @@ export function exitDistance(ox, oy, oz, dx, dy, dz, b) {
 // ======================================================================
 //  玩家移动 (Source PMove)
 // ======================================================================
-export function playerMove(p, cmd, dt, world) {
+function canExpandHeight(p, nh, world, players) {
+  const hw = MOVE.halfWidth;
+  if (!world.hullFits(p.pos.x, p.pos.y, p.pos.z, hw, nh)) return false;
+  if (players) {
+    const fullW = hw * 2;
+    for (let i = 0; i < players.length; i++) {
+      const q = players[i];
+      if (!q.alive || q === p) continue;
+      if (Math.abs(q.pos.x - p.pos.x) >= fullW - 0.1 || Math.abs(q.pos.z - p.pos.z) >= fullW - 0.1) continue;
+      if (q.pos.y >= p.pos.y + p.height - 2 && q.pos.y < p.pos.y + nh + 0.5) {
+        if (!world.hullFits(q.pos.x, p.pos.y + nh, q.pos.z, hw, q.height)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function playerMove(p, cmd, dt, world, players = null) {
   const hw = MOVE.halfWidth;
   if (p.stepSmooth) p.stepSmooth = Math.abs(p.stepSmooth) < 0.01 ? 0 : p.stepSmooth * Math.exp(-dt * 15);
 
@@ -204,14 +221,27 @@ export function playerMove(p, cmd, dt, world) {
   } else if (p.duck > 0) {
     if (!p.onGround) {
       const drop = MOVE.airDuckLift * p.duck;
-      if (world.hullFits(p.pos.x, p.pos.y - drop, p.pos.z, hw, MOVE.standHeight) && world.hullFits(p.pos.x, p.pos.y - drop, p.pos.z, hw, MOVE.standHeight)) {
+      let blockedByPlayer = false;
+      if (players) {
+        const fullW = hw * 2;
+        for (let i = 0; i < players.length; i++) {
+          const q = players[i];
+          if (!q.alive || q === p) continue;
+          if (Math.abs(q.pos.x - p.pos.x) >= fullW - 0.1 || Math.abs(q.pos.z - p.pos.z) >= fullW - 0.1) continue;
+          if (p.pos.y - drop < q.pos.y + q.height && p.pos.y - drop + MOVE.standHeight > q.pos.y) {
+            blockedByPlayer = true;
+            break;
+          }
+        }
+      }
+      if (!blockedByPlayer && world.hullFits(p.pos.x, p.pos.y - drop, p.pos.z, hw, MOVE.standHeight)) {
         const tr = world.traceHull(p.pos.x, p.pos.y, p.pos.z, p.pos.x, p.pos.y - drop, p.pos.z, hw, MOVE.duckHeight);
         p.pos.y = tr.y; p.duck = 0;
       }
     } else {
       const nd = Math.max(0, p.duck - dt / MOVE.duckTime);
       const nh = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * nd;
-      if (world.hullFits(p.pos.x, p.pos.y, p.pos.z, hw, nh)) p.duck = nd;
+      if (canExpandHeight(p, nh, world, players)) p.duck = nd;
     }
   }
   p.height = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * p.duck;
@@ -239,6 +269,8 @@ export function playerMove(p, cmd, dt, world) {
   if (cmd.jump && p.onGround && !p.jumpHeld) {
     p.vel.y = MOVE.jumpImpulse * (1 - p.stamina / 100 * 0.4);
     p.onGround = false;
+    p.standingOn = null;
+    p.stackDepth = 0;
     p.stamina = Math.min(100, p.stamina + 100 * MOVE.staminaJumpCost * 3);
     p.jumped = true;
   }
@@ -370,27 +402,260 @@ function categorize(p, world) {
   } else p.onGround = false;
 }
 
-// 玩家之间的推挤（不能穿人）
-export function separatePlayers(players, world) {
-  const hw = MOVE.halfWidth * 2;
+const _alive = [];
+const _riders = new Set();
+const _CARDINALS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+function findAliveById(id) {
+  for (let i = 0; i < _alive.length; i++) {
+    if (_alive[i].id === id) return _alive[i];
+  }
+  return null;
+}
+
+function ejectTripleBoost(a, b, world, dt, hw) {
+  const fullW = hw * 2;
+  a.standingOn = null;
+  a.stackDepth = 0;
+  a.onGround = false;
+  a._tripleBlockedBy = b;
+  const bTop = b.pos.y + b.height;
+  if (a.pos.y < bTop) {
+    const tu = world.traceHull(a.pos.x, a.pos.y, a.pos.z, a.pos.x, bTop, a.pos.z, hw, a.height);
+    a.pos.y = tu.y;
+  }
+  let dx = a.pos.x - b.pos.x;
+  let dz = a.pos.z - b.pos.z;
+  const dl = Math.hypot(dx, dz);
+  if (dl < 0.01) {
+    dx = (a.id & 1) ? 1 : -1;
+    dz = 0;
+  } else {
+    dx /= dl;
+    dz /= dl;
+  }
+  const sortedCard = _CARDINALS.slice().sort((c1, c2) => (c2[0] * dx + c2[1] * dz) - (c1[0] * dx + c1[1] * dz));
+  const cands = [[dx, dz], ...sortedCard];
+  let bestTr = null;
+  let bestU = cands[0];
+  for (let i = 0; i < cands.length; i++) {
+    const [ux, uz] = cands[i];
+    const remX = fullW - Math.abs(a.pos.x - b.pos.x) + 0.5;
+    const remZ = fullW - Math.abs(a.pos.z - b.pos.z) + 0.5;
+    const rem = Math.min(
+      Math.abs(ux) > 0.1 ? remX / Math.abs(ux) : 1e6,
+      Math.abs(uz) > 0.1 ? remZ / Math.abs(uz) : 1e6,
+    );
+    const step = Math.min(rem, Math.max(200 * dt, 3.0));
+    const tr = world.traceHull(a.pos.x, a.pos.y, a.pos.z, a.pos.x + ux * step, a.pos.y, a.pos.z + uz * step, hw, a.height);
+    if (!bestTr || tr.fraction > bestTr.fraction) {
+      bestTr = tr;
+      bestU = [ux, uz];
+    }
+    if (tr.fraction > 0.25) break;
+  }
+  if (bestTr) {
+    a.pos.x = bestTr.x;
+    a.pos.z = bestTr.z;
+  }
+  const [ux, uz] = bestU;
+  const proj = a.vel.x * ux + a.vel.z * uz;
+  if (proj < 230) {
+    a.vel.x += (230 - proj) * ux;
+    a.vel.z += (230 - proj) * uz;
+  }
+  if (Math.abs(a.pos.x - b.pos.x) < fullW - 0.05 && Math.abs(a.pos.z - b.pos.z) < fullW - 0.05 && a.vel.y < -20) {
+    a.vel.y = -20;
+  }
+}
+
+// CS2 实体碰撞盒 (32×32×72/54 HU)：支持双人架人、蹲起顶升、移动携带，并禁止三层叠罗汉
+export function resolvePlayerCollisions(players, world, dt = 1 / 60, onlyPlayer = null) {
+  const hw = MOVE.halfWidth;
+  const fullW = hw * 2;
+  const ovEps = 0.05;
+
+  _alive.length = 0;
   for (let i = 0; i < players.length; i++) {
-    const a = players[i]; if (!a.alive) continue;
-    for (let j = i + 1; j < players.length; j++) {
-      const b = players[j]; if (!b.alive) continue;
-      if (a.pos.y + a.height < b.pos.y || b.pos.y + b.height < a.pos.y) continue;
-      const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
-      const ox = hw - Math.abs(dx), oz = hw - Math.abs(dz);
-      if (ox <= 0 || oz <= 0) continue;
-      // 沿穿透更小的轴推开
-      if (ox < oz) {
-        const s = Math.sign(dx || (Math.random() - 0.5)) * ox * 0.5;
-        tryShift(a, -s, 0, world); tryShift(b, s, 0, world);
-      } else {
-        const s = Math.sign(dz || (Math.random() - 0.5)) * oz * 0.5;
-        tryShift(a, 0, -s, world); tryShift(b, 0, s, world);
+    const p = players[i];
+    if (p.alive) _alive.push(p);
+  }
+  if (_alive.length < 2) {
+    if (_alive.length === 1) {
+      _alive[0].standingOn = null;
+      _alive[0].stackDepth = 0;
+      _alive[0]._tripleBlockedBy = null;
+    }
+    return;
+  }
+  _alive.sort((a, b) => (a.pos.y - b.pos.y) || (a.id - b.id));
+
+  // 1. 携带：底下队友移动或站起时，上面的人随同平移与抬升
+  for (let i = 0; i < _alive.length; i++) {
+    const a = _alive[i];
+    if (a._wasStandingOn == null || a.jumped || a.vel.y > 0) continue;
+    if (onlyPlayer && a !== onlyPlayer) continue;
+    const b = findAliveById(a._wasStandingOn);
+    if (!b || b === a) continue;
+    if (Math.abs(a._prevX - b._prevX) < fullW && Math.abs(a._prevZ - b._prevZ) < fullW) {
+      const bdx = b.pos.x - b._prevX;
+      const bdz = b.pos.z - b._prevZ;
+      if (bdx || bdz) tryShift(a, bdx, bdz, world);
+      const bPrevTop = b._prevY + b._prevH;
+      const bTop = b.pos.y + b.height;
+      if (a.pos.y <= bPrevTop + 4 && Math.abs(a.pos.y - bTop) <= Math.max(22, Math.abs(bTop - bPrevTop) + 2)) {
+        const tr = world.traceHull(a.pos.x, a.pos.y, a.pos.z, a.pos.x, bTop, a.pos.z, hw, a.height);
+        a.pos.y = tr.y;
       }
     }
   }
+
+  _alive.sort((a, b) => (a.pos.y - b.pos.y) || (a.id - b.id));
+  for (let i = 0; i < _alive.length; i++) {
+    _alive[i]._tripleBlockedBy = null;
+    _alive[i].standingOn = null;
+    _alive[i].stackDepth = 0;
+  }
+
+  // 2. 垂直踩头判定（允许 2 层双架，3 层强制滑落）
+  for (let i = 0; i < _alive.length; i++) {
+    const a = _alive[i];
+    const isRemoteInPred = !!(onlyPlayer && a !== onlyPlayer);
+    if (!isRemoteInPred && (a.jumped || a.vel.y > 40)) continue;
+    let bestB = null;
+    let bestTop = -Infinity;
+    for (let j = 0; j < _alive.length; j++) {
+      const b = _alive[j];
+      if (b === a) continue;
+      if (Math.abs(a.pos.x - b.pos.x) >= fullW - ovEps || Math.abs(a.pos.z - b.pos.z) >= fullW - ovEps) continue;
+      const bTop = b.pos.y + b.height;
+      const bPrevTop = b._prevY + b._prevH;
+      const wasHoriz = Math.abs(a._prevX - b._prevX) < fullW - ovEps && Math.abs(a._prevZ - b._prevZ) < fullW - ovEps;
+      const wasAbove = (a._wasStandingOn === b.id) || (a._prevY >= bPrevTop - 2) || (wasHoriz && a._prevY >= bPrevTop - 8) || (isRemoteInPred && a.pos.y >= bTop - 4);
+      const nearTop = a.pos.y <= bTop + 2.5 && a.pos.y >= bTop - Math.max(12, Math.abs(a.vel.y * dt) + 8);
+      if (wasAbove && nearTop && bTop > bestTop) {
+        bestB = b;
+        bestTop = bTop;
+      }
+    }
+    if (!bestB) continue;
+    if (isRemoteInPred) {
+      a.standingOn = bestB.id;
+      a.stackDepth = bestB.stackDepth + 1;
+      continue;
+    }
+    if (bestB.stackDepth === 0) {
+      if (a.pos.y >= bestTop - 0.1 || world.hullFits(a.pos.x, bestTop, a.pos.z, hw, a.height)) {
+        a.pos.y = bestTop;
+        if (!a._wasOnGround && a._wasStandingOn !== bestB.id && a.vel.y < -180) {
+          a.landed = true;
+          a.landSpeed = -a.vel.y;
+          a.stamina = Math.min(100, a.stamina + 100 * MOVE.staminaLandCost * 2);
+        }
+        a.onGround = true;
+        if (a.vel.y < 0) a.vel.y = 0;
+        a.groundMat = 'sand';
+        a.standingOn = bestB.id;
+        a.stackDepth = 1;
+      }
+    } else {
+      ejectTripleBoost(a, bestB, world, dt, hw);
+    }
+  }
+
+  // 3. 链深度 / 成环 / 底部插队保护
+  for (let i = 0; i < _alive.length; i++) {
+    const a = _alive[i];
+    if (a.standingOn == null) continue;
+    let cur = a;
+    let depth = 0;
+    let cycle = false;
+    while (cur && cur.standingOn != null && depth < 4) {
+      const parent = findAliveById(cur.standingOn);
+      if (!parent || parent === a) {
+        if (parent === a) cycle = true;
+        break;
+      }
+      depth++;
+      cur = parent;
+    }
+    if (depth >= 2 || cycle) {
+      if (!onlyPlayer || a === onlyPlayer) {
+        const b = findAliveById(a.standingOn);
+        if (b) ejectTripleBoost(a, b, world, dt, hw);
+        else { a.standingOn = null; a.stackDepth = 0; a.onGround = false; }
+      } else {
+        a.stackDepth = Math.min(depth, 2);
+      }
+    } else {
+      a.stackDepth = depth;
+    }
+  }
+
+  // 4. 水平实体碰撞推挤（2 次迭代）+ 顶头碰撞
+  _riders.clear();
+  for (let i = 0; i < _alive.length; i++) {
+    if (_alive[i].standingOn != null) _riders.add(_alive[i].standingOn);
+  }
+  for (let iter = 0; iter < 2; iter++) {
+    for (let i = 0; i < _alive.length; i++) {
+      const a = _alive[i];
+      for (let j = i + 1; j < _alive.length; j++) {
+        const b = _alive[j];
+        if (a.standingOn === b.id || b.standingOn === a.id || a._tripleBlockedBy === b || b._tripleBlockedBy === a) continue;
+        const dx = b.pos.x - a.pos.x;
+        const dz = b.pos.z - a.pos.z;
+        const ox = fullW - Math.abs(dx);
+        const oz = fullW - Math.abs(dz);
+        if (ox <= 0 || oz <= 0) continue;
+
+        if (a.vel.y > 0 && a._prevY + a._prevH <= b._prevY + 8 && a.pos.y + a.height > b.pos.y && ox > 0.5 && oz > 0.5 && (!onlyPlayer || a === onlyPlayer)) {
+          a.pos.y = b.pos.y - a.height - EPS;
+          a.vel.y = 0;
+          continue;
+        }
+        if (b.vel.y > 0 && b._prevY + b._prevH <= a._prevY + 8 && b.pos.y + b.height > a.pos.y && ox > 0.5 && oz > 0.5 && (!onlyPlayer || b === onlyPlayer)) {
+          b.pos.y = a.pos.y - b.height - EPS;
+          b.vel.y = 0;
+          continue;
+        }
+
+        if (a.pos.y + a.height <= b.pos.y + 0.5 || b.pos.y + b.height <= a.pos.y + 0.5) continue;
+
+        let wA, wB;
+        if (onlyPlayer) {
+          wA = a === onlyPlayer ? 1 : 0;
+          wB = b === onlyPlayer ? 1 : 0;
+        } else {
+          const aSpd = Math.hypot(a.vel.x, a.vel.z);
+          const bSpd = Math.hypot(b.vel.x, b.vel.z);
+          if (aSpd > 10 && bSpd <= 5 && !_riders.has(a.id)) { wA = 1; wB = 0; }
+          else if (bSpd > 10 && aSpd <= 5 && !_riders.has(b.id)) { wA = 0; wB = 1; }
+          else if (_riders.has(b.id) && !_riders.has(a.id)) { wA = 0.85; wB = 0.15; }
+          else if (_riders.has(a.id) && !_riders.has(b.id)) { wA = 0.15; wB = 0.85; }
+          else { wA = 0.5; wB = 0.5; }
+        }
+
+        if (ox < oz) {
+          const sgn = dx !== 0 ? Math.sign(dx) : (a.id < b.id ? 1 : -1);
+          if (wA > 0) tryShift(a, -sgn * ox * wA, 0, world);
+          if (wB > 0) tryShift(b, sgn * ox * wB, 0, world);
+          if (wA > 0 && a.vel.x * sgn > 0) a.vel.x = 0;
+          if (wB > 0 && b.vel.x * sgn < 0) b.vel.x = 0;
+        } else {
+          const sgn = dz !== 0 ? Math.sign(dz) : (a.id < b.id ? 1 : -1);
+          if (wA > 0) tryShift(a, 0, -sgn * oz * wA, world);
+          if (wB > 0) tryShift(b, 0, sgn * oz * wB, world);
+          if (wA > 0 && a.vel.z * sgn > 0) a.vel.z = 0;
+          if (wB > 0 && b.vel.z * sgn < 0) b.vel.z = 0;
+        }
+      }
+    }
+  }
+}
+
+export function separatePlayers(players, world) {
+  resolvePlayerCollisions(players, world, 1 / 60);
 }
 function tryShift(p, dx, dz, world) {
   const tr = world.traceHull(p.pos.x, p.pos.y, p.pos.z, p.pos.x + dx, p.pos.y, p.pos.z + dz, MOVE.halfWidth, p.height);

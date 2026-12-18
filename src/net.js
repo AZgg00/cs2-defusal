@@ -10,7 +10,7 @@
 // ======================================================================
 import * as THREE from 'three';
 import { Player } from './entities.js';
-import { WEAPONS, DEFAULT_WEAPON_SKINS } from './config.js';
+import { WEAPONS, DEFAULT_WEAPON_SKINS, MOVE } from './config.js';
 import { switchSlot, switchGrenade } from './weapons.js';
 import { buildWorldGun } from './viewmodel.js';
 
@@ -244,7 +244,7 @@ export class AutoUpdater {
     }
   }
 
-  showToast(msg, auto, autoHideMs = 0, btnLabel = '立即热更', onClick = null) {
+  showToast(msg, auto, autoHideMs = 0, btnLabel = '立即更新', onClick = null) {
     if (this.banner) this.banner.remove();
     const el = document.createElement('div');
     el.className = 'upd-toast';
@@ -661,7 +661,7 @@ class P2PPeerLink {
     this.closed = false;
     this.pingMs = 8;
     this.jitterMs = 1;
-    this.routeDesc = 'UDP 打洞协商中…';
+    this.routeDesc = '正在连接…';
     this._statsTimer = 0;
     this._staleTimer = 0;
     this._predTimer = 0;
@@ -883,11 +883,11 @@ class P2PPeerLink {
       const addr = String(rem?.address || rem?.ip || loc?.address || '');
       const isV6 = addr.includes(':') && !addr.endsWith('.local');
       const rType = rem?.candidateType || loc?.candidateType || '';
-      if (rType === 'relay' || loc?.candidateType === 'relay') this.routeDesc = 'P2P 中继通道 (TURN)';
-      else if (rType === 'host') this.routeDesc = 'P2P 原生 UDP 直连 (同网零跳)';
-      else if (isV6) this.routeDesc = 'P2P 原生 UDP 直连 (IPv6 端到端)';
-      else if (rType === 'srflx' || rType === 'prflx') this.routeDesc = 'P2P 原生 UDP 直连 (NAT 打洞)';
-      else this.routeDesc = 'P2P 原生 UDP 直连';
+      if (rType === 'relay' || loc?.candidateType === 'relay') this.routeDesc = '中转连接';
+      else if (rType === 'host') this.routeDesc = '同网直连';
+      else if (isV6) this.routeDesc = '跨网直连';
+      else if (rType === 'srflx' || rType === 'prflx') this.routeDesc = '跨网直连';
+      else this.routeDesc = '跨网直连';
       this.onRoute?.(this.routeDesc);
     } catch { }
   }
@@ -936,7 +936,7 @@ export class MultiplayerManager {
     this.myId = randId('u', 7);
     this.pingMs = 1;
     this.jitterMs = 0;
-    this.routeLabel = 'WebRTC 原生 UDP';
+    this.routeLabel = '跨网直连';
     this.activeBrokers = [];
     this.room = null;
     this.lanInfo = null;
@@ -1149,7 +1149,7 @@ export class MultiplayerManager {
       return true;
     }
 
-    this.onProgress?.('① 正在连接跨网信令服务器…');
+    this.onProgress?.('① 正在连接联机服务…');
     const sigOk = await bus.connect(
       code,
       this._optionalLocalSigWsUrl(),
@@ -1169,7 +1169,7 @@ export class MultiplayerManager {
     const brokers = bus.activeBrokerNames();
     if (rolePref === 'client' && !brokers.length) {
       this.lastFailReason = 'no_signal';
-      this.lastFailDiag = '4路公共信令(EMQX-CN/EMQX/HiveMQ/Ntfy-443)均未连通';
+      this.lastFailDiag = '无法连接联机服务，请检查网络';
       if (this.sigBus === bus) { bus.close(); this.sigBus = null; this.activeBrokers = []; }
       this.p2pRole = '';
       this.room = null;
@@ -1179,13 +1179,13 @@ export class MultiplayerManager {
     }
 
     // 2. 明确加入他人房间 或 自动探测房间是否已有房主
-    this.onProgress?.(`② 已连上信令 (${brokers.join('+') || '本地'})，正在呼叫房间 [${code}] 房主…`);
+    this.onProgress?.(`② 正在查找房间 [${code}]…`);
     const probeMs = rolePref === 'client' ? 7000 : 720;
     const foundHostId = await this._probeExistingHost(probeMs);
     if (this.sigBus !== bus || this.connGen !== gen) return false;
 
     if (foundHostId) {
-      this.onProgress?.(`③ 已找到房间 [${code}] 房主！正在建立 WebRTC 原生 UDP 直连…`);
+      this.onProgress?.(`③ 已找到房间 [${code}]，正在加入…`);
       const dialed = await this._dialP2PHost(code, foundHostId);
       if (!dialed) {
         if (!this.lastFailReason) this.lastFailReason = 'ice_failed';
@@ -1202,7 +1202,7 @@ export class MultiplayerManager {
     if (rolePref === 'client') {
       // 未找到该房间号的在线房主：彻底清理本次信令连接，绝不残留假房主状态
       this.lastFailReason = 'host_not_found';
-      this.lastFailDiag = `已连信令:${bus.activeBrokerNames().join('+') || '无'}，${Math.round(probeMs / 1000)}s 内未收到房主 [${code}] 响应`;
+      this.lastFailDiag = '超时未收到房主响应';
       if (this.sigBus === bus) { bus.close(); this.sigBus = null; this.activeBrokers = []; }
       this.p2pRole = '';
       this.room = null;
@@ -1244,7 +1244,7 @@ export class MultiplayerManager {
     this.connected = true;
     this.pingMs = 1;
     this.jitterMs = 0;
-    this.routeLabel = 'P2P 原生 UDP 房主就绪';
+    this.routeLabel = '房间已就绪';
 
     const mePeer = {
       id: this.myId,
@@ -1319,7 +1319,7 @@ export class MultiplayerManager {
       const timer = setTimeout(() => {
         if (!settled) {
           this.lastFailReason = this.lastFailReason || 'ice_failed';
-          this.lastFailDiag = `信令:${this.activeBrokers.join('+')} | ${link.diagString()}`;
+          this.lastFailDiag = '连接超时，建议关闭代理或改用同网联机';
           link.close(false);
           done(false);
         }
@@ -1350,14 +1350,14 @@ export class MultiplayerManager {
             knifeFinish: this.settings.knifeFinish,
             weaponSkins: this.settings.weaponSkins,
           });
-          this.onProgress?.('④ UDP 通道已打通，正在同步房间信息…');
+          this.onProgress?.('④ 即将进入房间…');
           this._joinRoomResolver = () => done(true);
           joinWaitTimer = setTimeout(() => done(true), 3000);
         },
         onClose: () => {
           if (!settled) {
             this.lastFailReason = this.lastFailReason || 'ice_failed';
-            this.lastFailDiag = `信令:${this.activeBrokers.join('+')} | ${link.diagString()}`;
+            this.lastFailDiag = '连接失败，建议关闭代理或改用同网联机';
           }
           done(false);
           const wasInMatch = this.game.netRole === 'client';
@@ -1367,7 +1367,7 @@ export class MultiplayerManager {
           if (wasInMatch) {
             this.game.netRole = 'offline';
             this._clearFlyMeshes();
-            this.onMatchStop?.('与房主的 P2P 直连已断开');
+            this.onMatchStop?.('与房主的连接已断开');
           }
         },
         onMessage: (msg) => {
@@ -1625,7 +1625,7 @@ export class MultiplayerManager {
     } else if (mode === '1vN') {
       c.autoFill5v5 = false;
       const hostPeer = rm.peers.get(this.myId);
-      const hostTeam = hostPeer?.team || 'CT';
+      const hostTeam = hostPeer?.team === 'T' ? 'T' : 'CT';
       const otherTeam = hostTeam === 'CT' ? 'T' : 'CT';
       const otherHumans = [...rm.peers.values()].filter(p => p.team === otherTeam).length;
       c[hostTeam === 'CT' ? 'botsCT' : 'botsT'] = 0;
@@ -1690,7 +1690,7 @@ export class MultiplayerManager {
         const peer = {
           id: peerId,
           name: String(msg.name || '跨网玩家').trim().slice(0, 14) || '跨网玩家',
-          team: (msg.team === 'CT' || msg.team === 'T') ? msg.team : (ctN <= tN ? 'CT' : 'T'),
+          team: (msg.team === 'CT' || msg.team === 'T' || msg.team === 'SPEC') ? msg.team : (ctN <= tN ? 'CT' : 'T'),
           isHost: false,
           pingMs: link.pingMs || 8,
           jitterMs: link.jitterMs || 1,
@@ -1717,7 +1717,7 @@ export class MultiplayerManager {
 
       case 'team': {
         const p = rm.peers.get(peerId);
-        if (p && (msg.team === 'CT' || msg.team === 'T')) {
+        if (p && (msg.team === 'CT' || msg.team === 'T' || msg.team === 'SPEC')) {
           p.team = msg.team;
           this._rebalanceHostRoomBots();
           this._metaDirty = true;
@@ -1777,7 +1777,7 @@ export class MultiplayerManager {
       ws.onopen = () => {
         clearTimeout(timeout);
         this.connected = true;
-        this.routeLabel = 'WebSocket (TCP_NODELAY)';
+        this.routeLabel = '同网连接';
         this._sendWsPing();
         this._pingTimer = setInterval(() => this._sendWsPing(), 1000);
         this.send({
@@ -1889,15 +1889,14 @@ export class MultiplayerManager {
   hudBadgeText() {
     if (!this.connected || !this.room) return '';
     const modeLbl = { '1v1': '1v1单挑', '1vN': '1v多', '5v5': '5v5竞技', 'custom': '自定义联机' }[this.room.config?.mode] || '联机';
-    const proto = this.transport === 'p2p' ? '⚡P2P-UDP' : '🌐WS';
     const jit = this.jitterMs > 0 ? ` ±${this.jitterMs}ms` : '';
-    return `${proto} ${modeLbl} · ${this.pingMs}ms${jit}`;
+    return `${modeLbl} · ${this.pingMs}ms${jit}`;
   }
 
   setTeam(team) {
     if (this.transport === 'p2p' && this.p2pRole === 'host' && this.hostRoom) {
       const me = this.hostRoom.peers.get(this.myId);
-      if (me && (team === 'CT' || team === 'T')) {
+      if (me && (team === 'CT' || team === 'T' || team === 'SPEC')) {
         me.team = team;
         this._rebalanceHostRoomBots();
         this._metaDirty = true;
@@ -2103,16 +2102,27 @@ export class MultiplayerManager {
       case 'peerTeam': {
         if (this.game.netRole === 'host') {
           const p = this.game.players.find(x => x.peerId === msg.peerId);
-          if (p && p.team !== msg.team) {
+          if (p && p.team !== msg.team && (msg.team === 'CT' || msg.team === 'T' || msg.team === 'SPEC')) {
             if (p.inv.c4) this.game.dropBomb(p);
             p.team = msg.team;
+            p.standingOn = null; p.stackDepth = 0;
             this.game.makeModel(p);
-            if (this.game.phase === 'freeze') {
+            if (msg.team === 'SPEC') {
+              p.alive = false;
+              p.health = 0;
+            } else if (this.game.phase === 'freeze') {
               p.resetInventory();
-              const sp = this.game.map.spawns[p.team][0].clone();
+              const idx = this.game.players.filter(x => x.team === p.team && x !== p).length % 5;
+              const sp = this.game.map.spawns[p.team][idx].clone();
               p.spawn(sp, p.team === 'T' ? 0 : Math.PI);
+            } else {
+              p.alive = false;
+              p.health = 0;
             }
+            this.game.checkRoundEnd();
             this._metaDirty = true;
+            this._broadcastMeta();
+            this._broadcastFastSnapshot();
           }
         }
         break;
@@ -2202,6 +2212,18 @@ export class MultiplayerManager {
   _hotJoinHumanOnHost(peer) {
     const g = this.game;
     if (g.players.some(p => p.peerId === peer.id)) return;
+    if (peer.team === 'SPEC') {
+      const hp = new Player(peer.name || '玩家', 'SPEC', false);
+      hp.peerId = peer.id;
+      hp.isRemote = true;
+      hp.pingMs = peer.pingMs || 8;
+      hp.alive = false;
+      hp.health = 0;
+      hp.model = null;
+      g.players.push(hp);
+      this._metaDirty = true;
+      return;
+    }
     if (this.room?.config?.autoFill5v5 || this.room?.config?.mode === '5v5') {
       const bi = g.players.findIndex(p => p.isBot && p.team === peer.team);
       if (bi >= 0) {
@@ -2417,7 +2439,7 @@ export class MultiplayerManager {
   }
 
   clientTick(dt, cmd) {
-    if (!this.connected || this.game.netRole !== 'client' || !cmd) return;
+    if (!this.connected || this.game.netRole !== 'client' || !cmd || !this.game.local?.alive) return;
 
     let urgentEdge = false;
     if (cmd.attack && !this._prevA1) { this._a1EdgeSeq++; urgentEdge = true; }
@@ -2484,6 +2506,7 @@ export class MultiplayerManager {
         p.isBot = !!isBot;
         p.pingMs = peerId === this.myId ? this.pingMs : ping;
         if (p.team !== team) { p.team = team; g.makeModel(p); }
+        if (p.team === 'SPEC') p.alive = false;
         p.kills = k; p.deaths = deaths; p.assists = a; p.mvps = mvp; p.score = score;
         p.knifeId = knifeId || p.knifeId;
         p.knifeFinish = knifeFin || p.knifeFinish;
@@ -2551,6 +2574,8 @@ export class MultiplayerManager {
         p._authYaw = yaw;
         p._authPitch = pitch;
         p.duck = duck;
+        p.height = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * p.duck;
+        p.eye = MOVE.standEye + (MOVE.duckEye - MOVE.standEye) * p.duck;
         p.onGround = !!gnd;
         p.zoom = zoom;
       } else if (!p.alive) {
@@ -2676,6 +2701,8 @@ export class MultiplayerManager {
       const isMe = p === g.local;
       if (!isMe) {
         p.vel.set(vx, vy, vz); p._authYaw = yaw; p._authPitch = pitch; p.duck = duck; p.onGround = !!gnd; p.zoom = zoom;
+        p.height = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * p.duck;
+        p.eye = MOVE.standEye + (MOVE.duckEye - MOVE.standEye) * p.duck;
       } else if (!p.alive) {
         p.pos.set(x, y, z); p.yaw = yaw; p.pitch = pitch;
       }

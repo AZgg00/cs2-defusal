@@ -174,9 +174,19 @@ button, a, label { touch-action: manipulation; }
 .death { position: absolute; bottom: 156px; left: 50%; transform: translateX(-50%); background: rgba(10,10,12,0.75); padding: 12px 24px; text-align: center; border-top: 2px solid #d32f2f; }
 .death .t { font-size: 18px; } .death .d { font-size: 13px; color: #bbb; margin-top: 4px; }
 .death b.ct { color: #8fb5ec; } .death b.t { color: #e8c15a; }
-.spec { position: absolute; bottom: 84px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.6); padding: 8px 22px; font-size: 16px; text-align: center; }
-.spec span { color: #ccc; font-size: 13px; margin-left: 8px; }
-.spec small { display: block; color: #999; font-size: 11px; margin-top: 3px; }
+.spec { position: absolute; bottom: 84px; left: 50%; transform: translateX(-50%); background: rgba(12,15,22,0.84); border: 1px solid rgba(255,255,255,0.14); border-top: 3px solid #9aa4b2; padding: 9px 20px; border-radius: 6px; font-size: 15px; text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,0.55); }
+.spec.ct { border-top-color: #5aa9ff; }
+.spec.t { border-top-color: #f0b84a; }
+.spec.free { border-top-color: #8ee07a; }
+.spec .sp-row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.spec .sp-mode { font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 3px; background: rgba(255,255,255,0.12); color: #dce6f5; letter-spacing: 0.5px; }
+.spec .sp-kd, .spec .sp-mon, .spec .sp-hp, .spec .sp-wpn, .spec .sp-area { color: #d0d7e2; font-size: 13px; margin: 0; }
+.spec .sp-mon { color: #8ee07a; font-weight: 700; }
+.spec .sp-hp { color: #ff9f8e; font-weight: 700; }
+.spec .sp-x { font-size: 11px; font-weight: 800; padding: 2px 6px; border-radius: 3px; background: rgba(142,224,122,0.22); border: 1px solid rgba(142,224,122,0.65); color: #b7ffaa; margin: 0; }
+.spec span { color: #ccc; font-size: 13px; margin-left: 4px; }
+.spec small { display: block; color: #99a2b0; font-size: 11px; margin-top: 4px; }
+body.touch-mode .spec { bottom: 68px; }
 
 /* ---------------- 计分板 ---------------- */
 .scoreboard { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(900px, 92vw); background: rgba(12,14,18,0.9); padding: 16px 20px; pointer-events: auto; text-shadow: none; }
@@ -214,6 +224,7 @@ button, a, label { touch-action: manipulation; }
 .final-title { font-size: 40px; text-align: center; letter-spacing: 6px; margin-bottom: 10px; }
 .final-title span { font-size: 28px; color: #ccc; margin-left: 10px; }
 .scoreboard #btn-again { display: block; margin: 0 auto 14px; }
+.sb-spec { margin-top: 8px; padding: 6px 10px; font-size: 12px; color: #b8c2d2; background: rgba(255,255,255,0.04); border-left: 3px solid #9b88ff; border-radius: 3px; }
 
 /* ---------------- 购买菜单 ---------------- */
 .buymenu { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(1100px, 96vw); max-height: 92vh; max-height: 92dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; background: rgba(14,16,20,0.94); pointer-events: auto; text-shadow: none; border-top: 3px solid #8ee07a; }
@@ -322,12 +333,14 @@ button, a, label { touch-action: manipulation; }
 .btn.btn-back-top { font-size: 13px; padding: 7px 14px; min-height: 40px; text-align: center; flex-shrink: 0; white-space: nowrap; }
 .btn.primary { background: linear-gradient(90deg, #c8901f, #e2aa3a); border-color: #f0c060; color: #1a1205; }
 .btn.primary:hover { filter: brightness(1.1); }
-.teams { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 24px; }
-.team-card { padding: 26px 22px; cursor: pointer; border: 2px solid transparent; transition: all 0.15s; }
+.teams { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; margin-bottom: 8px; }
+.team-card { padding: 18px 16px; cursor: pointer; border: 2px solid transparent; transition: all 0.15s; border-radius: 6px; }
 .team-card.ct { background: linear-gradient(160deg, rgba(63,110,170,0.75), rgba(20,35,60,0.85)); }
 .team-card.t { background: linear-gradient(160deg, rgba(190,150,60,0.75), rgba(60,45,15,0.85)); }
+.team-card.spec { background: linear-gradient(160deg, rgba(95,88,150,0.72), rgba(24,24,42,0.9)); }
+@media (max-width: 720px) { .teams { grid-template-columns: 1fr; } }
 .team-card:hover, .team-card.sel { border-color: #fff; transform: translateY(-3px); }
-.team-card h3 { font-size: 26px; margin-bottom: 6px; } .team-card p { font-size: 13px; color: rgba(255,255,255,0.8); line-height: 1.6; }
+.team-card h3 { font-size: 20px; margin-bottom: 5px; } .team-card p { font-size: 12px; color: rgba(255,255,255,0.82); line-height: 1.5; }
 .row { display: flex; align-items: center; gap: 14px; margin: 12px 0; font-size: 14px; }
 .row label { width: 130px; color: #bbb; }
 .row input[type=range] { flex: 1; accent-color: #f0b84a; }
@@ -350,6 +363,7 @@ button, a, label { touch-action: manipulation; }
 .ally-mk { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; transform-origin: 50% 100%; will-change: transform; font: 700 12px "Helvetica Neue", "PingFang SC", Arial, sans-serif; text-shadow: 0 1px 2px #000, 0 0 3px #000; white-space: nowrap; }
 .ally-mk .am-name { display: none; padding: 0 4px; }
 .ally-mk.named .am-name { display: block; }
+.ally-mk.xray .am-name { display: block; background: rgba(0,0,0,0.68); border-radius: 3px; font-size: 11px; }
 .ally-mk .am-tri { width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-top: 10px solid currentColor; filter: drop-shadow(0 0 2px rgba(0,0,0,0.9)); }
 .ally-mk.ct { color: #6fb6ff; }
 .ally-mk.t { color: #f2c14e; }
@@ -534,3 +548,13 @@ body.touch-editing #hud { opacity: 0.35; pointer-events: none !important; }
 .mp-room-pill { display: inline-flex; align-items: center; gap: 10px; background: rgba(240,184,74,0.16); border: 1px solid rgba(240,184,74,0.55); padding: 4px 12px; border-radius: 6px; font-size: 16px; color: #ffd978; font-weight: 800; letter-spacing: 1.5px; }
 .upd-toast { position: fixed; top: 12px; right: 12px; z-index: 90; background: rgba(18,24,32,0.95); border: 1px solid #8ee07a; color: #e9f7e6; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: flex; align-items: center; gap: 10px; box-shadow: 0 8px 26px rgba(0,0,0,0.6); }
 .upd-toast button { background: #8ee07a; color: #0c160a; border: none; padding: 5px 11px; font: 700 12px inherit; border-radius: 4px; cursor: pointer; }
+.mp-specbox { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; padding: 8px 10px; background: rgba(0,0,0,0.32); border: 1px solid rgba(255,255,255,0.1); border-top: 3px solid #9b88ff; border-radius: 4px; font-size: 13px; color: #dce2ef; flex-wrap: wrap; }
+.t-spec-bar { display: none; position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 22; gap: 8px; align-items: center; padding: 6px 10px; background: rgba(12,16,24,0.88); border: 1px solid rgba(255,255,255,0.2); border-radius: 22px; pointer-events: auto; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.touch-ui.spectating .t-spec-bar { display: flex; }
+.t-spec-bar button { font: 700 12px/1 inherit; padding: 8px 12px; border-radius: 16px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.1); color: #fff; cursor: pointer; white-space: nowrap; }
+.t-spec-bar button:active, .t-spec-bar button.held { background: rgba(240,184,74,0.4); border-color: #ffd24a; }
+.t-spec-bar button.on { background: rgba(142,224,122,0.32); border-color: #8ee07a; color: #d6ffd0; }
+.touch-ui.spectating .t-btn,
+.touch-ui.spectating .t-wbar,
+.touch-ui.spectating #tb-buy,
+.touch-ui.spectating:not(.spec-free) .t-joy-zone { display: none !important; }

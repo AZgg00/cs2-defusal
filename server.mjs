@@ -437,7 +437,7 @@ function applyModePreset(rm, mode) {
     c.botsT = 0;
   } else if (mode === '1vN') {
     c.autoFill5v5 = false;
-    const hostTeam = rm.host?.team || 'CT';
+    const hostTeam = rm.host?.team === 'T' ? 'T' : 'CT';
     const otherTeam = hostTeam === 'CT' ? 'T' : 'CT';
     const otherHumans = [...rm.peers.values()].filter(p => p.team === otherTeam).length;
     c[hostTeam === 'CT' ? 'botsCT' : 'botsT'] = 0;
@@ -500,7 +500,7 @@ function handleWsMessage(peer, msg) {
       peer.weaponSkins = msg.weaponSkins || peer.weaponSkins;
 
       // 新加入玩家默认自动分配到人数较少的一方（方便 Mac + iPad 一进来就形成 1v1 对战，也可随时点按钮换同队合作）
-      if (msg.team === 'CT' || msg.team === 'T') {
+      if (msg.team === 'CT' || msg.team === 'T' || msg.team === 'SPEC') {
         peer.team = msg.team;
       } else {
         const ctN = [...rm.peers.values()].filter(p => p.team === 'CT').length;
@@ -529,7 +529,7 @@ function handleWsMessage(peer, msg) {
 
     case 'team': {
       const rm = peer.room; if (!rm) return;
-      if (msg.team === 'CT' || msg.team === 'T') {
+      if (msg.team === 'CT' || msg.team === 'T' || msg.team === 'SPEC') {
         peer.team = msg.team;
         rebalanceAutoBots(rm);
         syncRoomState(rm);

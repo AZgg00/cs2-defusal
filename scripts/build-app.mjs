@@ -121,3 +121,39 @@ execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', appPath],
 const binSizeKB = (fs.statSync(binPath).size / 1024).toFixed(0);
 const htmlSizeKB = (fs.statSync(path.join(resDir, 'index.html')).size / 1024).toFixed(0);
 console.log(`✔ 已生成原生 macOS 桌面应用: dist/爆破行动.app  (原生宿主 ${binSizeKB} KB + 游戏内核 ${htmlSizeKB} KB)`);
+
+// 8. 打包 macOS 通用拖拽安装镜像: dist/爆破行动.dmg（含 /Applications 快捷方式与安装说明）
+const dmgPath = path.join(distDir, '爆破行动.dmg');
+const tmpDmgRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'defusal-dmg-'));
+try {
+  execFileSync('/bin/cp', ['-R', appPath, path.join(tmpDmgRoot, '爆破行动.app')], { stdio: 'inherit' });
+  fs.symlinkSync('/Applications', path.join(tmpDmgRoot, 'Applications'));
+  const installReadme = [
+    '【爆破行动 DEFUSAL — macOS 安装说明】',
+    '',
+    '1. 将「爆破行动.app」拖入右侧「Applications（应用程序）」文件夹完成安装。',
+    '2. 仅支持 Apple Silicon（M1/M2/M3/M4）Mac，要求 macOS 13 或更高版本。',
+    '3. 首次打开如 macOS 提示“无法验证开发者”，请在「应用程序」中右键点「爆破行动.app」→「打开」，或在「系统设置 → 隐私与安全性」点击「仍要打开」。',
+    '4. 若系统提示“已损坏，无法打开”（因未使用付费苹果开发者证书公证），打开「终端」运行：',
+    '   xattr -cr /Applications/爆破行动.app',
+    '   运行后即可正常双击打开。',
+    '5. 安装完成后，以后有游戏更新时启动会自动联网下载最新内容，无需重复安装。',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(tmpDmgRoot, '安装说明.txt'), installReadme, 'utf8');
+  fs.rmSync(dmgPath, { force: true });
+  execFileSync('/usr/bin/hdiutil', [
+    'create',
+    '-volname', '爆破行动',
+    '-srcfolder', tmpDmgRoot,
+    '-fs', 'HFS+',
+    '-ov',
+    '-format', 'UDZO',
+    '-imagekey', 'zlib-level=9',
+    dmgPath,
+  ], { stdio: 'inherit' });
+} finally {
+  fs.rmSync(tmpDmgRoot, { recursive: true, force: true });
+}
+const dmgSizeMB = (fs.statSync(dmgPath).size / (1024 * 1024)).toFixed(2);
+console.log(`✔ 已生成 macOS 安装镜像: dist/爆破行动.dmg  (${dmgSizeMB} MB)`);

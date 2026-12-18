@@ -125,7 +125,7 @@ export function updateWeapon(game, p, cmd, dt) {
   // 狙击枪（AWP / SSG 08 等所有带镜武器）严禁跳着开镜：起跳或腾空时立即取消开镜，且空中禁止开镜与自动重开镜
   const sniperAir = !!(w && w.scoped && (!p.onGround || p.jumped || (!game.freeze && cmd.jump)));
   if (sniperAir) {
-    if (p.zoom > 0) p.zoom = 0;
+    if (p.zoom > 0) { p.zoom = 0; game.onZoom(p); }
     p.rezoom = 0;
   }
   // 自动重新开镜
