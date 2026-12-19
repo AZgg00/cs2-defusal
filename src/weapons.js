@@ -146,6 +146,14 @@ export function updateWeapon(game, p, cmd, dt) {
   p.punch.p += (p.punchTarget.p - p.punch.p) * kf;
   p.punch.y += (p.punchTarget.y - p.punch.y) * kf;
   p.viewPunch *= Math.exp(-dt * 14);
+  if (p.aimPunch) {
+    const kap = Math.exp(-dt * 7.8);
+    p.aimPunch.p *= kap; p.aimPunch.y *= kap; p.aimPunch.r *= kap;
+    if (Math.abs(p.aimPunch.p) < 0.01) p.aimPunch.p = 0;
+    if (Math.abs(p.aimPunch.y) < 0.01) p.aimPunch.y = 0;
+    if (Math.abs(p.aimPunch.r) < 0.01) p.aimPunch.r = 0;
+  }
+  if (p.flinchT > 0) p.flinchT = Math.max(0, p.flinchT - dt * 5.5);
   p.fireKick = Math.max(0, p.fireKick - dt * 8);
 
   const pressed = cmd.attack && !p.attackHeld;
@@ -212,8 +220,10 @@ function fire(game, p, w, it) {
   const noRecoil = !!(p === game.local && game.privAssist?.isNoRecoilActive?.());
   const inac = noSpread ? 0 : inaccuracy(p, w);
   const pat = noRecoil ? [0, 0] : patternAt(w, p.recoilIndex);
-  const yaw = p.yaw - pat[1] * DEG;
-  const pitch = p.pitch + pat[0] * DEG;
+  const apP = noRecoil ? 0 : (p.aimPunch?.p || 0);
+  const apY = noRecoil ? 0 : (p.aimPunch?.y || 0);
+  const yaw = p.yaw - pat[1] * DEG + apY * DEG;
+  const pitch = p.pitch + pat[0] * DEG + apP * DEG;
   const cp = Math.cos(pitch);
   const dir = _v.set(-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp);
   _r.set(Math.cos(yaw), 0, -Math.sin(yaw));
@@ -247,17 +257,23 @@ function withLagCompensation(game, shooter, fn) {
   const saved = [];
   for (const p of game.players) {
     if (p === shooter || !p.alive) continue;
-    const hist = p._lagHist;
-    if (!hist || hist.length < 2) continue;
+    const buf = p._lagBuf;
+    const cnt = p._lagCount || 0;
+    if (!buf || cnt < 2) continue;
+    const cap = buf.length;
+    const oldestIdx = (p._lagHead - cnt + cap) % cap;
+    const newestIdx = (p._lagHead - 1 + cap) % cap;
     saved.push([p, p.pos.x, p.pos.y, p.pos.z, p.yaw, p.duck, p.height]);
-    // 在环形历史中找到包围 targetT 的两帧线性插值
-    let a = hist[0], b = hist[hist.length - 1];
+    // 在固定长度环形历史中找到包围 targetT 的两帧线性插值
+    let a = buf[oldestIdx], b = buf[newestIdx];
     if (targetT <= a.t) {
       p.pos.set(a.x, a.y, a.z); p.yaw = a.yaw; p.duck = a.duck; p.height = a.h;
     } else if (targetT < b.t) {
-      for (let i = hist.length - 1; i >= 1; i--) {
-        if (hist[i - 1].t <= targetT && targetT <= hist[i].t) {
-          a = hist[i - 1]; b = hist[i];
+      for (let i = cnt - 1; i >= 1; i--) {
+        const hi = buf[(oldestIdx + i) % cap];
+        const lo = buf[(oldestIdx + i - 1) % cap];
+        if (lo.t <= targetT && targetT <= hi.t) {
+          a = lo; b = hi;
           break;
         }
       }

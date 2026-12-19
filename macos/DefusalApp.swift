@@ -39,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var fallbackMouseTimer: DispatchSourceTimer?
     private var lanServerProc: Process?
     private var highRefreshUnlocked = false
+    private var isOnlineHost = false
+    private var bgHostTimer: DispatchSourceTimer?
+    private var bgTickInFlight = false
+    private var bgTickSentAt: TimeInterval = 0
     private let isSelfTest = CommandLine.arguments.contains("--self-test")
     private let updateTestDir = AppDelegate.argValue("--self-test-update-dir")
     private var isUpdateSelfTest: Bool { updateTestDir != nil }
@@ -106,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 告知 macOS 内核进入低延迟高刷游戏模式：禁用定时器合并，优先调度至 M 系列性能核与 120Hz ProMotion
         perfActivity = ProcessInfo.processInfo.beginActivity(
-            options: [.userInteractive, .latencyCritical],
+            options: [.userInteractive, .latencyCritical, .idleSystemSleepDisabled],
             reason: "120Hz ProMotion Tactical FPS Rendering"
         )
         if !isSelfTest && !isUpdateSelfTest {
@@ -149,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.05, alpha: 1.0)
-        window.collectionBehavior = [.fullScreenPrimary, .managed]
+        window.collectionBehavior = headlessTest ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle] : [.fullScreenPrimary, .managed]
         window.minSize = NSSize(width: 960, height: 600)
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
@@ -177,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             // 保持极低非零不透明度以激活 WindowServer ProMotion CVDisplayLink，验证真实 120Hz 图层提交率且不打扰桌面焦点
             window.setFrame(NSRect(x: 24, y: 24, width: 640, height: 400), display: true)
             window.alphaValue = 0.02
+            window.ignoresMouseEvents = true
             window.orderFrontRegardless()
         } else if isUpdateSelfTest {
             window.setFrame(NSRect(x: 24, y: 24, width: 480, height: 320), display: false)
@@ -461,6 +466,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           },
           setTargetFps(fps) {
             window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'fps', value: fps | 0 });
+          },
+          setOnlineHost(on) {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'onlineHost', value: !!on });
           },
           applyUpdate() {
             window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'applyUpdate' });
@@ -779,6 +787,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             applyPendingUpdate()
         case "checkUpdate":
             checkForUpdates(manual: false)
+        case "onlineHost":
+            isOnlineHost = (dict["value"] as? Bool) ?? false
+            syncNativeBgHostTimer()
         case "quit":
             setMouseCaptured(false)
             NSApp.terminate(nil)
@@ -941,34 +952,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    // MARK: - Window & App Lifecycle Safety（切后台/失焦/退出必释放鼠标锁定）
+    // MARK: - Native Background Host Timer (保持房主切到后台/被遮挡/切桌面时 60Hz 权威物理模拟不暂停)
+    private func syncNativeBgHostTimer() {
+        let isOccluded = !(window?.occlusionState.contains(.visible) ?? true)
+        let isHiddenOrMin = (window?.isMiniaturized ?? false) || NSApp.isHidden
+        let shouldRun = isOnlineHost && (!NSApp.isActive || isOccluded || isHiddenOrMin)
+        if shouldRun {
+            if bgHostTimer == nil {
+                let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+                t.schedule(deadline: .now() + .milliseconds(16), repeating: .microseconds(16667), leeway: .milliseconds(2))
+                t.setEventHandler { [weak self] in
+                    guard let self = self, self.isOnlineHost else { return }
+                    let now = CACurrentMediaTime()
+                    if self.bgTickInFlight && (now - self.bgTickSentAt) < 0.15 { return }
+                    self.bgTickInFlight = true
+                    self.bgTickSentAt = now
+                    self.webView?.evaluateJavaScript("window.__nativeHostBgTick&&window.__nativeHostBgTick();") { [weak self] _, _ in
+                        self?.bgTickInFlight = false
+                    }
+                }
+                t.resume()
+                bgHostTimer = t
+            }
+        } else if let t = bgHostTimer {
+            t.cancel()
+            bgHostTimer = nil
+            bgTickInFlight = false
+        }
+    }
+
+    // MARK: - Window & App Lifecycle Safety（切后台/失焦/退出必释放鼠标锁定；联机房主自动切入原生后台时钟）
     func windowDidChangeScreen(_ notification: Notification) {
         if mouseCaptured { setMouseSyncActive(true) }
     }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if isSelfTest { return }
+        let isOccluded = !(window?.occlusionState.contains(.visible) ?? true)
+        let paused = isOccluded || (window?.isMiniaturized ?? false) || NSApp.isHidden
+        webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(\(paused ? "true" : "false"));", completionHandler: nil)
+        syncNativeBgHostTimer()
+    }
+    func windowDidBecomeKey(_ notification: Notification) {
+        syncNativeBgHostTimer()
+    }
     func windowDidResignKey(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
+        syncNativeBgHostTimer()
     }
     func windowWillMiniaturize(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(true);", completionHandler: nil)
+        syncNativeBgHostTimer()
     }
     func windowDidDeminiaturize(_ notification: Notification) {
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(false);", completionHandler: nil)
+        syncNativeBgHostTimer()
     }
     func applicationDidHide(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(true);", completionHandler: nil)
+        syncNativeBgHostTimer()
     }
     func applicationDidUnhide(_ notification: Notification) {
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(false);", completionHandler: nil)
+        syncNativeBgHostTimer()
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        syncNativeBgHostTimer()
     }
     func applicationDidResignActive(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
+        syncNativeBgHostTimer()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return true
     }
     func applicationWillTerminate(_ notification: Notification) {
+        bgHostTimer?.cancel()
+        bgHostTimer = nil
         fallbackMouseTimer?.cancel()
         fallbackMouseTimer = nil
         if #available(macOS 14.0, *), let dl = displayLinkObj as? CADisplayLink {

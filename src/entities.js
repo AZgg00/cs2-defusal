@@ -48,6 +48,7 @@ export class Player {
   resetWeaponState() {
     this.nextFire = 0; this.reloadUntil = 0; this.reloadItem = null; this.drawUntil = 0; this.recoilIndex = 0; this.fireInacc = 0;
     this.punch = { p: 0, y: 0 }; this.punchTarget = { p: 0, y: 0 }; this.viewPunch = 0;
+    this.aimPunch = { p: 0, y: 0, r: 0 }; this.flinchT = 0;
     this.lastShot = -10; this.attackHeld = false; this.attack2Held = false; this.zoom = 0; this.rezoom = 0; this.pinPulled = false; this.pinAlt = false;
     this.firing = false; this.fireKick = 0; this.shotsInBurst = 0;
   }

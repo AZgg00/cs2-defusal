@@ -293,6 +293,14 @@ export class GameMap {
       CT: [[40, 21], [43, 20], [46, 22], [49, 21], [52, 22]].map(([x, z]) => this.cellCenter(x, z)),
       T: [[32, 65], [35, 66], [38, 65], [42, 66], [45, 64]].map(([x, z]) => this.cellCenter(x, z)),
     };
+    this._areaGrid = new Array(W * H).fill('');
+    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+      for (let i = 0; i < this.areas.length; i++) {
+        const a = this.areas[i];
+        if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) { this._areaGrid[z * W + x] = a.name; break; }
+      }
+    }
+    this.buildNavGraph();
   }
 
   cellCenter(x, z, upper = false) {
@@ -303,12 +311,11 @@ export class GameMap {
   cellOf(px, pz) { return [Math.floor(px / C), Math.floor(pz / C)]; }
   walkable(x, z) { if (!this.inside(x, z)) return false; const i = this.idx(x, z); return this.type[i] === FLOOR && !this.blocked[i]; }
   areaName(px, pz, py = null) {
-    const [x, z] = this.cellOf(px, pz);
-    if (this.inside(x, z) && this.bridge[this.idx(x, z)]) {
-      return (py !== null && py > 20) ? 'A 小道' : '警家 (CT)';
-    }
-    for (const a of this.areas) if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) return a.name;
-    return '';
+    const x = Math.floor(px / C), z = Math.floor(pz / C);
+    if (x < 0 || z < 0 || x >= W || z >= H) return '';
+    const i = z * W + x;
+    if (this.bridge[i]) return (py !== null && py > 20) ? 'A 小道' : '警家 (CT)';
+    return this._areaGrid[i];
   }
   siteOfArea(name) { for (const k of ['A', 'B']) if (this.siteAreas[k].includes(name)) return k; return null; }
   inSite(pos) {
@@ -816,53 +823,129 @@ export class GameMap {
     return Math.abs(ha - hb) <= 18;
   }
 
-  findPath(sx, sz, gx, gz, sy = null, gy = null) {
+  buildNavGraph() {
     const N = W * H, N2 = N * 2;
-    let [ax, az] = this.cellOf(sx, sz);
-    let [bx, bz] = this.cellOf(gx, gz);
-    if (!this.walkable(bx, bz)) { const n = this.nearestWalkable(bx, bz); if (!n) return null; [bx, bz] = n; }
-    if (!this.walkable(ax, az)) { const n = this.nearestWalkable(ax, az); if (!n) return null; [ax, az] = n; }
-    const startLayer = (this.bridge[this.idx(ax, az)] && sy !== null && sy > 20) ? 1 : 0;
-    const goalLayer = (this.bridge[this.idx(bx, bz)] && gy !== null && gy > 20) ? 1 : 0;
-
-    const g = this._g && this._g.length === N2 ? this._g : (this._g = new Float32Array(N2));
-    const f = this._f && this._f.length === N2 ? this._f : (this._f = new Float32Array(N2));
-    const from = this._from && this._from.length === N2 ? this._from : (this._from = new Int32Array(N2));
-    const closed = this._closed && this._closed.length === N2 ? this._closed : (this._closed = new Uint8Array(N2));
-    g.fill(Infinity); f.fill(Infinity); from.fill(-1); closed.fill(0);
-
-    const si = startLayer * N + this.idx(ax, az), gi = goalLayer * N + this.idx(bx, bz);
-    g[si] = 0; f[si] = Math.hypot(bx - ax, bz - az);
-    const heap = new MinHeap(f); heap.push(si);
     const nb = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
-
-    while (heap.size) {
-      const cur = heap.pop();
-      if (cur === gi) break;
-      if (closed[cur]) continue; closed[cur] = 1;
-      const cl = cur >= N ? 1 : 0, base = cur - cl * N;
-      const cx = base % W, cz = (base / W) | 0;
-      for (const [dx, dz, cost] of nb) {
-        const nx = cx + dx, nz = cz + dz;
-        if (!this.inside(nx, nz)) continue;
-        const ni0 = this.idx(nx, nz);
-        const candLayers = this.bridge[ni0] ? [0, 1] : [0];
-        for (const nl of candLayers) {
-          if (!this.canStepNode(cx, cz, cl, nx, nz, nl)) continue;
-          if (dx && dz) {
-            const ok1 = this.canStepNode(cx, cz, cl, cx + dx, cz, cl) || (this.bridge[this.idx(cx + dx, cz)] && this.canStepNode(cx, cz, cl, cx + dx, cz, nl));
-            const ok2 = this.canStepNode(cx, cz, cl, cx, cz + dz, cl) || (this.bridge[this.idx(cx, cz + dz)] && this.canStepNode(cx, cz, cl, cx, cz + dz, nl));
-            if (!ok1 || !ok2) continue;
+    const wpCache = new Float32Array(N);
+    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) wpCache[z * W + x] = this.wallPenalty(x, z);
+    const off = new Int32Array(N2 + 1);
+    const nbrs = [];
+    const costs = [];
+    for (let cl = 0; cl < 2; cl++) {
+      for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+        const cur = cl * N + z * W + x;
+        off[cur] = nbrs.length;
+        if (!this.nodeWalkable(x, z, cl)) continue;
+        for (let k = 0; k < 8; k++) {
+          const dx = nb[k][0], dz = nb[k][1], cost = nb[k][2];
+          const nx = x + dx, nz = z + dz;
+          if (!this.inside(nx, nz)) continue;
+          const ni0 = nz * W + nx;
+          const maxL = this.bridge[ni0] ? 2 : 1;
+          for (let nl = 0; nl < maxL; nl++) {
+            if (!this.canStepNode(x, z, cl, nx, nz, nl)) continue;
+            if (dx && dz) {
+              const ok1 = this.canStepNode(x, z, cl, x + dx, z, cl) || (this.bridge[z * W + x + dx] && this.canStepNode(x, z, cl, x + dx, z, nl));
+              const ok2 = this.canStepNode(x, z, cl, x, z + dz, cl) || (this.bridge[(z + dz) * W + x] && this.canStepNode(x, z, cl, x, z + dz, nl));
+              if (!ok1 || !ok2) continue;
+            }
+            const pen = nl === 1 ? ((nx === 38 || nx === 42) ? 0.45 : 0) : wpCache[ni0];
+            nbrs.push(nl * N + ni0);
+            costs.push(cost + pen);
           }
-          const ni = nl * N + ni0;
-          if (closed[ni]) continue;
-          const pen = nl === 1 ? ((nx === 38 || nx === 42) ? 0.45 : 0) : this.wallPenalty(nx, nz);
-          const ng = g[cur] + cost + pen;
-          if (ng < g[ni]) { g[ni] = ng; f[ni] = ng + Math.hypot(bx - nx, bz - nz); from[ni] = cur; heap.push(ni); }
         }
       }
     }
-    if (from[gi] < 0 && gi !== si) return null;
+    off[N2] = nbrs.length;
+    this._navOff = off;
+    this._navNb = Int32Array.from(nbrs);
+    this._navCost = Float32Array.from(costs);
+  }
+
+  findPath(sx, sz, gx, gz, sy = null, gy = null) {
+    const N = W * H, N2 = N * 2;
+    let ax = Math.floor(sx / C), az = Math.floor(sz / C);
+    let bx = Math.floor(gx / C), bz = Math.floor(gz / C);
+    if (!this.walkable(bx, bz)) { const n = this.nearestWalkable(bx, bz); if (!n) return null; bx = n[0]; bz = n[1]; }
+    if (!this.walkable(ax, az)) { const n = this.nearestWalkable(ax, az); if (!n) return null; ax = n[0]; az = n[1]; }
+    const startLayer = (this.bridge[az * W + ax] && sy !== null && sy > 20) ? 1 : 0;
+    const goalLayer = (this.bridge[bz * W + bx] && gy !== null && gy > 20) ? 1 : 0;
+
+    // 邮票式 O(访问节点数) 初始化，替代每次清零 10,368 元素的 fill()
+    const g = this._g || (this._g = new Float32Array(N2));
+    const f = this._f || (this._f = new Float32Array(N2));
+    const from = this._from || (this._from = new Int32Array(N2));
+    const vis = this._visStamp || (this._visStamp = new Uint32Array(N2));
+    const cls = this._closedStamp || (this._closedStamp = new Uint32Array(N2));
+    const stamp = (this._pathStamp = ((this._pathStamp || 0) + 1) >>> 0);
+    if (stamp === 0) { vis.fill(0); cls.fill(0); this._pathStamp = 1; }
+    const S = this._pathStamp;
+
+    const heap = this._heap || (this._heap = new Int32Array(N2));
+    let hSize = 0;
+    const heapPush = (v) => {
+      let i = hSize++;
+      const fv = f[v];
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        const pv = heap[p];
+        if (f[pv] <= fv) break;
+        heap[i] = pv;
+        i = p;
+      }
+      heap[i] = v;
+    };
+    const heapPop = () => {
+      const top = heap[0];
+      const last = heap[--hSize];
+      if (hSize > 0) {
+        const fl = f[last];
+        let i = 0;
+        for (;;) {
+          const l = (i << 1) + 1, r = l + 1;
+          let m = i, fm = fl;
+          if (l < hSize && f[heap[l]] < fm) { m = l; fm = f[heap[l]]; }
+          if (r < hSize && f[heap[r]] < fm) { m = r; }
+          if (m === i) break;
+          heap[i] = heap[m];
+          i = m;
+        }
+        heap[i] = last;
+      }
+      return top;
+    };
+
+    const si = startLayer * N + az * W + ax;
+    const gi = goalLayer * N + bz * W + bx;
+    const sdx = Math.abs(bx - ax), sdz = Math.abs(bz - az);
+    vis[si] = S; g[si] = 0; f[si] = sdx + sdz - 0.5857864376 * (sdx < sdz ? sdx : sdz); from[si] = -1;
+    heapPush(si);
+
+    const navOff = this._navOff, navNb = this._navNb, navCost = this._navCost;
+    while (hSize > 0) {
+      const cur = heapPop();
+      if (cur === gi) break;
+      if (cls[cur] === S) continue;
+      cls[cur] = S;
+      const gCur = g[cur];
+      const e0 = navOff[cur], e1 = navOff[cur + 1];
+      for (let ei = e0; ei < e1; ei++) {
+        const ni = navNb[ei];
+        if (cls[ni] === S) continue;
+        const ng = gCur + navCost[ei];
+        if (vis[ni] !== S || ng < g[ni]) {
+          vis[ni] = S;
+          g[ni] = ng;
+          const base = ni >= N ? ni - N : ni;
+          const nx = base % W, nz = (base / W) | 0;
+          const hx = Math.abs(bx - nx), hz = Math.abs(bz - nz);
+          f[ni] = ng + hx + hz - 0.5857864376 * (hx < hz ? hx : hz);
+          from[ni] = cur;
+          heapPush(ni);
+        }
+      }
+    }
+    if (vis[gi] !== S) return null;
     const nodes = []; let c = gi;
     while (c >= 0) { nodes.push(c); if (c === si) break; c = from[c]; }
     nodes.reverse();
@@ -880,7 +963,7 @@ export class GameMap {
       }
     }
     if (pts.length > 1) out.push(pts[pts.length - 1]);
-    if (this.walkable(...this.cellOf(gx, gz))) out[out.length - 1] = new THREE.Vector3(gx, out[out.length - 1].y, gz);
+    if (this.walkable(Math.floor(gx / C), Math.floor(gz / C))) out[out.length - 1] = new THREE.Vector3(gx, out[out.length - 1].y, gz);
     return out;
   }
 
@@ -895,25 +978,29 @@ export class GameMap {
       // 桥面上只在同一桥区内直线简化
       const d = Math.hypot(b.x - a.x, b.z - a.z), n = Math.ceil(d / 16);
       for (let i = 0; i <= n; i++) {
-        const t = i / n, x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
-        const [cx, cz] = this.cellOf(x, z);
-        if (!this.inside(cx, cz) || !this.bridge[this.idx(cx, cz)]) return false;
+        const t = i / n;
+        const cx = Math.floor((a.x + (b.x - a.x) * t) / C);
+        const cz = Math.floor((a.z + (b.z - a.z) * t) / C);
+        if (cx < 0 || cz < 0 || cx >= W || cz >= H || !this.bridge[cz * W + cx]) return false;
       }
       return true;
     }
     const d = Math.hypot(b.x - a.x, b.z - a.z); const n = Math.ceil(d / 12);
-    const px = -(b.z - a.z) / (d || 1), pz = (b.x - a.x) / (d || 1);
-    let prev = null;
+    const invD = 1 / (d || 1);
+    const px = -(b.z - a.z) * invD, pz = (b.x - a.x) * invD;
+    let prevX = -1, prevZ = -1;
     for (let i = 0; i <= n; i++) {
       const t = i / n, x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
-      for (const o of [0, 19, -19]) {
-        const [cx, cz] = this.cellOf(x + px * o, z + pz * o);
+      for (let oi = 0; oi < 3; oi++) {
+        const o = oi === 0 ? 0 : oi === 1 ? 19 : -19;
+        const cx = Math.floor((x + px * o) / C);
+        const cz = Math.floor((z + pz * o) / C);
         if (!this.walkable(cx, cz)) return false;
-        if (o === 0) {
-          if (prev && (prev[0] !== cx || prev[1] !== cz) && !this.canStep(prev[0], prev[1], cx, cz)) {
-            if (!(this.canStep(prev[0], prev[1], cx, prev[1]) && this.canStep(cx, prev[1], cx, cz))) return false;
+        if (oi === 0) {
+          if (prevX >= 0 && (prevX !== cx || prevZ !== cz) && !this.canStep(prevX, prevZ, cx, cz)) {
+            if (!(this.canStep(prevX, prevZ, cx, prevZ) && this.canStep(cx, prevZ, cx, cz))) return false;
           }
-          prev = [cx, cz];
+          prevX = cx; prevZ = cz;
         }
       }
     }

@@ -14,6 +14,7 @@ import { WEAPONS, DEFAULT_WEAPON_SKINS, MOVE } from './config.js';
 import { switchSlot, switchGrenade } from './weapons.js';
 import { buildWorldGun } from './viewmodel.js';
 import { rescuePlayerFromSolid } from './physics.js';
+import { BotBrain } from './bots.js';
 
 // ----------------------------------------------------------------------
 //  1. 零依赖标准 QR 二维码生成器（Byte 模式 · ECC-L · Version 1~5 自适应，最大 106 字节 URL）
@@ -1000,13 +1001,14 @@ const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vect
 const SLOT_LIST = ['primary', 'secondary', 'knife', 'grenade', 'c4'];
 
 export class MultiplayerManager {
-  constructor({ game, settings, isTablet, onRoomUpdate, onMatchStart, onMatchStop, onVersion }) {
+  constructor({ game, settings, isTablet, onRoomUpdate, onMatchStart, onMatchStop, onHostMigrated, onVersion }) {
     this.game = game;
     this.settings = settings;
     this.isTablet = isTablet;
     this.onRoomUpdate = onRoomUpdate;
     this.onMatchStart = onMatchStart;
     this.onMatchStop = onMatchStop;
+    this.onHostMigrated = onHostMigrated || null;
     this.onVersion = onVersion;
 
     game.net = this;
@@ -1039,6 +1041,13 @@ export class MultiplayerManager {
 
     this._pingTimer = 0;
     this._hostAnnounceTimer = 0;
+    this._hostWatchTimer = 0;
+    this._lastSnapRecvAt = 0;
+    this._migrating = false;
+    this._intentionalClose = false;
+    this._ignoreHostId = '';
+    this._migExpectedPeers = null;
+    this._migCleanupTimer = 0;
     this._snapAcc = 0;
     this._metaAcc = 0;
     this._metaDirty = true;
@@ -1216,7 +1225,9 @@ export class MultiplayerManager {
 
   async connectP2P(roomCode = '8866', rolePref = 'auto') {
     const gen = (this.connGen = (this.connGen || 0) + 1);
+    this._intentionalClose = false;
     this.disconnect(false);
+    this._intentionalClose = false;
     this.connGen = gen;
     this.transport = 'p2p';
     this.lastFailReason = '';
@@ -1321,15 +1332,17 @@ export class MultiplayerManager {
     return true;
   }
 
-  _probeExistingHost(timeoutMs) {
+  _probeExistingHost(timeoutMs, ignoreHostId = '') {
     return new Promise((resolve) => {
       let done = false;
+      this._ignoreHostId = ignoreHostId || '';
       const finish = (hostId) => {
         if (done) return;
         done = true;
         clearInterval(retry);
         clearTimeout(timer);
         this._hostProbeResolver = null;
+        this._ignoreHostId = '';
         resolve(hostId);
       };
       this._hostProbeResolver = finish;
@@ -1339,6 +1352,265 @@ export class MultiplayerManager {
       }, 480);
       const timer = setTimeout(() => finish(null), timeoutMs);
     });
+  }
+
+  _startHostStallWatchdog() {
+    clearInterval(this._hostWatchTimer);
+    this._hostWatchTimer = setInterval(() => {
+      if (this.transport !== 'p2p' || this.p2pRole !== 'client' || this.game.netRole !== 'client') return;
+      if (this._migrating || this._intentionalClose || !this.room?.code) return;
+      if (this._lastSnapRecvAt > 0 && performance.now() - this._lastSnapRecvAt > 4000) {
+        this._tryMigrateFromLostHost();
+      }
+    }, 1000);
+  }
+
+  _startHostPingTimer() {
+    clearInterval(this._pingTimer);
+    this._pingTimer = setInterval(() => {
+      let minRtt = Infinity, maxJit = 0, any = false;
+      for (const [pid, link] of this.hostPeers) {
+        if (!link.opened) continue;
+        link.sendProbe();
+        any = true;
+        const p = this.hostRoom?.peers.get(pid);
+        if (p) { p.pingMs = link.pingMs; p.jitterMs = link.jitterMs; }
+        const gp = this.game.players.find(x => x.peerId === pid);
+        if (gp) gp.pingMs = link.pingMs;
+        if (link.pingMs < minRtt) minRtt = link.pingMs;
+        if (link.jitterMs > maxJit) maxJit = link.jitterMs;
+      }
+      if (any) {
+        this.pingMs = minRtt;
+        this.jitterMs = maxJit;
+        this._syncP2PHostRoom(false);
+      } else {
+        this.pingMs = 1;
+        this.jitterMs = 0;
+      }
+    }, 500);
+  }
+
+  async _tryMigrateFromLostHost() {
+    if (this._migrating || this._intentionalClose) return;
+    this._migrating = true;
+    clearInterval(this._hostWatchTimer);
+    this._hostWatchTimer = 0;
+    const prevRoom = this.room;
+    const oldHostId = prevRoom?.hostId || '';
+    const wasInMatch = this.game.netRole === 'client';
+    if (this.clientLink) {
+      const oldLink = this.clientLink;
+      this.clientLink = null;
+      try { oldLink.close(false); } catch { }
+    }
+    clearInterval(this._pingTimer);
+    this._pingTimer = 0;
+
+    const remaining = (prevRoom?.peers || []).filter(p => p.id !== oldHostId);
+    if (!prevRoom?.code || !remaining.length) {
+      this._migrating = false;
+      this.connected = false;
+      this.room = null;
+      this.onRoomUpdate?.(null);
+      if (wasInMatch) {
+        this.game.netRole = 'offline';
+        this._clearFlyMeshes();
+        this.onMatchStop?.('与房主的连接已断开');
+      }
+      return;
+    }
+
+    if (remaining[0].id === this.myId) {
+      try {
+        await this._promoteSelfToP2PHost(prevRoom, oldHostId, wasInMatch);
+      } finally {
+        this._migrating = false;
+      }
+      return;
+    }
+
+    await this._followMigratedP2PHost(prevRoom, oldHostId, remaining, wasInMatch);
+  }
+
+  async _promoteSelfToP2PHost(prevRoom, oldHostId, wasInMatch) {
+    const code = prevRoom.code;
+    if (!this.sigBus || !this.sigBus.activeBrokerNames().length) {
+      const bus = new SignalingBus(this.myId);
+      this.sigBus = bus;
+      await bus.connect(
+        code,
+        this._optionalLocalSigWsUrl(),
+        (env) => this._onP2PSignal(env),
+        (names) => {
+          if (this.sigBus !== bus) return;
+          this.activeBrokers = names;
+          if (this.p2pRole === 'host' && this.hostRoom) {
+            bus.publish('hostHere', { hostId: this.myId, migrated: true, inMatch: this.hostRoom.inMatch, ...this._hostLanHint() });
+          }
+          this.onRoomUpdate?.(this.room);
+        }
+      );
+    }
+
+    this.p2pRole = 'host';
+    this.connected = true;
+    this.pingMs = 1;
+    this.jitterMs = 0;
+    this.routeLabel = '已自动接管房主';
+
+    const prevMe = (prevRoom.peers || []).find(p => p.id === this.myId);
+    const mePeer = {
+      id: this.myId,
+      name: (prevMe?.name || this.settings.name || (this.isTablet ? 'iPad房主' : 'Mac房主')).trim().slice(0, 14),
+      team: prevMe?.team || this.game.local?.team || 'CT',
+      isHost: true,
+      pingMs: 1,
+      jitterMs: 0,
+      device: this.isTablet ? 'ipad' : 'pc',
+      knifeId: this.settings.knifeId || 'karambit',
+      knifeFinish: this.settings.knifeFinish || 'fade',
+      weaponSkins: { ...DEFAULT_WEAPON_SKINS, ...(this.settings.weaponSkins || {}) },
+    };
+    this.hostRoom = {
+      code,
+      hostId: this.myId,
+      inMatch: wasInMatch,
+      config: { ...prevRoom.config },
+      peers: new Map([[this.myId, mePeer]]),
+    };
+    this._startHostPingTimer();
+
+    if (wasInMatch) {
+      const g = this.game;
+      g.netRole = 'host';
+      g.difficulty = prevRoom.config?.difficulty || g.difficulty || 'normal';
+      const oldIdx = g.players.findIndex(p => p.peerId === oldHostId);
+      if (oldIdx >= 0) {
+        const oldP = g.players[oldIdx];
+        if (oldP.inv.c4) g.dropBomb(oldP);
+        if (oldP.model) { g.scene.remove(oldP.model.root); oldP.model.dispose?.(); }
+        g.players.splice(oldIdx, 1);
+      }
+      const expected = new Set();
+      for (const p of g.players) {
+        if (p.peerId === this.myId) {
+          p.isRemote = false;
+          g.local = p;
+        } else if (p.isBot) {
+          p.isRemote = false;
+          if (!p.brain) p.brain = new BotBrain(g, p, g.difficulty || 'normal');
+        } else if (p.peerId) {
+          p.isRemote = true;
+          expected.add(p.peerId);
+        }
+      }
+      if (!g.teamAI.T.plan) g.teamAI.T.newRound();
+      if (!g.teamAI.CT.plan) g.teamAI.CT.newRound();
+      this.remoteInputs.clear();
+      this._snapSeq = 0;
+      this._metaDirty = true;
+      this._migExpectedPeers = expected.size ? expected : null;
+      clearTimeout(this._migCleanupTimer);
+      if (expected.size) {
+        this._migCleanupTimer = setTimeout(() => {
+          if (!this._migExpectedPeers || this.game.netRole !== 'host') return;
+          for (const pid of this._migExpectedPeers) {
+            if (!this.hostPeers.has(pid)) {
+              const i = this.game.players.findIndex(x => x.peerId === pid);
+              if (i >= 0) {
+                const lp = this.game.players[i];
+                if (lp.inv.c4) this.game.dropBomb(lp);
+                if (lp.model) { this.game.scene.remove(lp.model.root); lp.model.dispose?.(); }
+                this.game.players.splice(i, 1);
+                this._metaDirty = true;
+              }
+            }
+          }
+          this._migExpectedPeers = null;
+          this.game.checkRoundEnd();
+        }, 10000);
+      }
+      g.hud?.message('原房主已离线，你已自动接管房主继续对局', 3.2, true);
+      g.checkRoundEnd();
+    }
+
+    this._syncP2PHostRoom(true);
+    const announce = () => {
+      if (this.p2pRole === 'host' && this.hostRoom) {
+        this.sigBus?.publish('hostHere', { hostId: this.myId, migrated: true, inMatch: wasInMatch, name: mePeer.name, ...this._hostLanHint() });
+      }
+    };
+    announce();
+    setTimeout(announce, 400);
+    setTimeout(announce, 1200);
+    this.onHostMigrated?.('host');
+    if (wasInMatch) {
+      this._broadcastMeta();
+      this._broadcastFastSnapshot();
+    }
+  }
+
+  async _followMigratedP2PHost(prevRoom, oldHostId, remaining, wasInMatch) {
+    const code = prevRoom.code;
+    const keepTeam = this.game.local?.team || '';
+    if (wasInMatch) this.game.hud?.message('房主已离线，正在自动切换新房主…', 2.8, true);
+    await new Promise(r => setTimeout(r, 350));
+    if (this._intentionalClose) { this._migrating = false; return; }
+
+    if (!this.sigBus || !this.sigBus.activeBrokerNames().length) {
+      const bus = new SignalingBus(this.myId);
+      this.sigBus = bus;
+      await bus.connect(
+        code,
+        this._optionalLocalSigWsUrl(),
+        (env) => this._onP2PSignal(env),
+        (names) => {
+          if (this.sigBus !== bus) return;
+          this.activeBrokers = names;
+          if (this._hostProbeResolver && names.length) bus.publish('whoIsHost', {});
+        }
+      );
+    }
+
+    const newHostId = await this._probeExistingHost(6500, oldHostId);
+    if (this._intentionalClose) { this._migrating = false; return; }
+
+    if (newHostId) {
+      const ok = await this._dialP2PHost(code, newHostId, { rejoin: wasInMatch, keepTeam });
+      if (ok) {
+        this._migrating = false;
+        this._lastSnapRecvAt = performance.now();
+        if (wasInMatch) {
+          this._lastSnapSeq = 0;
+          this._startHostStallWatchdog();
+          this.game.hud?.message('已自动连接新房主，对局继续', 2.4, true);
+        }
+        this.onHostMigrated?.('client');
+        return;
+      }
+    }
+
+    // 若原顺位接管者也未上线，次顺位节点自动接管成为房主
+    const myIdx = remaining.findIndex(p => p.id === this.myId);
+    if (myIdx === 1 || (!newHostId && myIdx >= 0 && remaining.every((p, idx) => idx >= myIdx || p.id === remaining[0].id))) {
+      try {
+        await this._promoteSelfToP2PHost(prevRoom, oldHostId, wasInMatch);
+      } finally {
+        this._migrating = false;
+      }
+      return;
+    }
+
+    this._migrating = false;
+    this.connected = false;
+    this.room = null;
+    this.onRoomUpdate?.(null);
+    if (wasInMatch) {
+      this.game.netRole = 'offline';
+      this._clearFlyMeshes();
+      this.onMatchStop?.('与房主的连接已断开');
+    }
   }
 
   _initP2PHostRoom(code) {
@@ -1379,38 +1651,15 @@ export class MultiplayerManager {
 
     this._syncP2PHostRoom();
     this.sigBus?.publish('hostHere', { hostId: this.myId, name: mePeer.name, ...this._hostLanHint() });
-
-    clearInterval(this._pingTimer);
-    this._pingTimer = setInterval(() => {
-      let minRtt = Infinity, maxJit = 0, any = false;
-      for (const [pid, link] of this.hostPeers) {
-        if (!link.opened) continue;
-        link.sendProbe();
-        any = true;
-        const p = this.hostRoom?.peers.get(pid);
-        if (p) { p.pingMs = link.pingMs; p.jitterMs = link.jitterMs; }
-        const gp = this.game.players.find(x => x.peerId === pid);
-        if (gp) gp.pingMs = link.pingMs;
-        if (link.pingMs < minRtt) minRtt = link.pingMs;
-        if (link.jitterMs > maxJit) maxJit = link.jitterMs;
-      }
-      if (any) {
-        this.pingMs = minRtt;
-        this.jitterMs = maxJit;
-        this._syncP2PHostRoom(false);
-      } else {
-        this.pingMs = 1;
-        this.jitterMs = 0;
-      }
-    }, 500);
+    this._startHostPingTimer();
   }
 
-  async _dialP2PHost(code, hostId) {
+  async _dialP2PHost(code, hostId, joinOpts = {}) {
     this.p2pRole = 'client';
     const allowRelay = this.settings.relayFallback !== false && this._hasRelayServer();
 
     // 第 1 阶段：纯 P2P 直连（0 中转开销）
-    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 3800 });
+    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 3800, joinOpts });
     if (res1.ok) return true;
     if (this.p2pRole !== 'client' || !this.sigBus || res1.aborted) {
       this.lastFailReason = this.lastFailReason || res1.reason || 'ice_failed';
@@ -1421,7 +1670,7 @@ export class MultiplayerManager {
     // 第 2 阶段：若直连受阻且用户开启了自动中转，立即通过国内武汉 TURN 兜底
     if (allowRelay) {
       this.onProgress?.('③ 直连受限，正在切换国内中转…');
-      const res2 = await this._dialP2PAttempt(code, hostId, { useRelay: true, timeoutMs: 9500 });
+      const res2 = await this._dialP2PAttempt(code, hostId, { useRelay: true, timeoutMs: 9500, joinOpts });
       if (res2.ok) return true;
       this.lastFailReason = res2.reason || 'ice_failed';
       this.lastFailDiag = `直连: ${res1.diag} | 中转: ${res2.diag}`;
@@ -1433,7 +1682,7 @@ export class MultiplayerManager {
     return false;
   }
 
-  _dialP2PAttempt(code, hostId, { useRelay = false, timeoutMs = 3800 } = {}) {
+  _dialP2PAttempt(code, hostId, { useRelay = false, timeoutMs = 3800, joinOpts = {} } = {}) {
     return new Promise(async (resolve) => {
       let settled = false;
       let retrying = false;
@@ -1475,6 +1724,9 @@ export class MultiplayerManager {
           link.sendCtrl({
             t: 'join',
             room: code,
+            peerId: this.myId,
+            rejoin: !!joinOpts.rejoin,
+            team: joinOpts.keepTeam || undefined,
             name: (this.settings.name || (this.isTablet ? 'iPad玩家' : 'Mac玩家')).trim().slice(0, 14),
             device: this.isTablet ? 'ipad' : 'pc',
             knifeId: this.settings.knifeId,
@@ -1490,6 +1742,10 @@ export class MultiplayerManager {
           const diag = link.diagString();
           if (!settled) {
             finish({ ok: false, diag, reason: 'ice_failed', aborted: this.p2pRole !== 'client' || !this.sigBus });
+            return;
+          }
+          if (!this._intentionalClose && !this._migrating && this.room?.code && this.p2pRole === 'client') {
+            this._tryMigrateFromLostHost();
             return;
           }
           const wasInMatch = this.game.netRole === 'client';
@@ -1549,6 +1805,7 @@ export class MultiplayerManager {
 
     // 探测响应
     if (k === 'hostHere' && this._hostProbeResolver) {
+      if (this._ignoreHostId && from === this._ignoreHostId) return;
       if (d && (d.lanHttpsUrl || d.lanIps)) {
         this.lastHostHint = {
           lanHttpsUrl: String(d.lanHttpsUrl || ''),
@@ -1556,6 +1813,27 @@ export class MultiplayerManager {
         };
       }
       this._hostProbeResolver(from);
+      return;
+    }
+
+    // 房主失联恢复防脑裂：若旧房主苏醒且当前无人连接自己，发现已有新迁移房主则主动退位加入
+    if (k === 'hostHere' && this.p2pRole === 'host' && d?.migrated && from !== this.myId && this.hostPeers.size === 0 && !this._migrating && this.hostRoom?.code) {
+      const code = this.hostRoom.code;
+      const keepTeam = this.game.local?.team || '';
+      const wasInMatch = this.game.netRole === 'host';
+      this._migrating = true;
+      this.hostRoom = null;
+      clearInterval(this._pingTimer);
+      if (wasInMatch) this.game.netRole = 'client';
+      this._dialP2PHost(code, from, { rejoin: wasInMatch, keepTeam }).then(ok => {
+        this._migrating = false;
+        if (ok) {
+          this._lastSnapSeq = 0;
+          this._lastSnapRecvAt = performance.now();
+          this._startHostStallWatchdog();
+          this.onHostMigrated?.('client');
+        }
+      });
       return;
     }
 
@@ -1888,6 +2166,7 @@ export class MultiplayerManager {
           knifeFinish: msg.knifeFinish || 'fade',
           weaponSkins: { ...DEFAULT_WEAPON_SKINS, ...(msg.weaponSkins || {}) },
         };
+        if (this._migExpectedPeers) this._migExpectedPeers.delete(peerId);
         rm.peers.set(peerId, peer);
         this._rebalanceHostRoomBots();
         this._metaDirty = true;
@@ -1950,7 +2229,9 @@ export class MultiplayerManager {
   // ======================================================================
   connectWS(roomCode = 'SAND-1', initMode = '') {
     const gen = (this.connGen = (this.connGen || 0) + 1);
+    this._intentionalClose = false;
     this.disconnect(false);
+    this._intentionalClose = false;
     this.connGen = gen;
     this.transport = 'ws';
     const url = this.defaultWsUrl();
@@ -2003,6 +2284,11 @@ export class MultiplayerManager {
   }
 
   disconnect(leaveMatch = true) {
+    this._intentionalClose = true;
+    this._migrating = false;
+    clearTimeout(this._migCleanupTimer);
+    this._migCleanupTimer = 0;
+    this._migExpectedPeers = null;
     if (this.ws) {
       try { if (this.connected) this.ws.send(JSON.stringify({ t: 'leave' })); } catch { }
       try { this.ws.close(); } catch { }
@@ -2033,8 +2319,10 @@ export class MultiplayerManager {
   _cleanupSocket() {
     clearInterval(this._pingTimer);
     clearInterval(this._hostAnnounceTimer);
+    clearInterval(this._hostWatchTimer);
     this._pingTimer = 0;
     this._hostAnnounceTimer = 0;
+    this._hostWatchTimer = 0;
     this.connected = false;
     this.ws = null;
     this.clientLink = null;
@@ -2208,6 +2496,7 @@ export class MultiplayerManager {
       weaponSkins: p.weaponSkins,
     }));
     this._lastSnapSeq = 0;
+    this._lastSnapRecvAt = performance.now();
     this.clientMeta.clear();
     this._clearFlyMeshes();
     this.game.startCustomMatch({
@@ -2220,6 +2509,7 @@ export class MultiplayerManager {
       winRounds: cfg.winRounds || 13,
       characterStyle: this.settings.characterStyle,
     });
+    this._startHostStallWatchdog();
     this.onMatchStart?.('client');
   }
 
@@ -2256,7 +2546,7 @@ export class MultiplayerManager {
           }
         }
         this.onRoomUpdate?.(this.room);
-        if (this.room.inMatch && !this.isHost() && this.game.netRole !== 'client') {
+        if (this.room.inMatch && !this.isHost() && this.game.netRole !== 'client' && !this._migrating) {
           this._clientEnterMatch(this.room);
         }
         break;
@@ -2283,8 +2573,45 @@ export class MultiplayerManager {
             this.game.checkRoundEnd();
           }
         } else if (msg.hostChanged && this.game.netRole === 'client') {
-          this.game.netRole = 'offline';
-          this.onMatchStop?.('房主已离开房间');
+          const g = this.game;
+          // 先移除离线原房主实体
+          if (msg.peerId) {
+            const oldIdx = g.players.findIndex(p => p.peerId === msg.peerId);
+            if (oldIdx >= 0) {
+              const oldP = g.players[oldIdx];
+              if (oldP.inv.c4) g.dropBomb(oldP);
+              if (oldP.model) { g.scene.remove(oldP.model.root); oldP.model.dispose?.(); }
+              g.players.splice(oldIdx, 1);
+            }
+          }
+          if (msg.newHostId === this.myId) {
+            // WS 模式无缝接管房主：保留比分/回合/位置/装备，为人机重新挂载 BotBrain
+            g.netRole = 'host';
+            for (const p of g.players) {
+              if (p.peerId === this.myId) { p.isRemote = false; g.local = p; }
+              else if (p.isBot) {
+                p.isRemote = false;
+                if (!p.brain) p.brain = new BotBrain(g, p, g.difficulty || this.room?.config?.difficulty || 'normal');
+              } else {
+                p.isRemote = true;
+              }
+            }
+            if (!g.teamAI.T.plan) g.teamAI.T.newRound();
+            if (!g.teamAI.CT.plan) g.teamAI.CT.newRound();
+            this.remoteInputs.clear();
+            this._snapSeq = 0;
+            this._metaDirty = true;
+            g.hud?.message('原房主已离线，你已自动接管房主继续对局', 3.2, true);
+            g.checkRoundEnd();
+            this.onHostMigrated?.('host');
+            this._broadcastMeta();
+            this._broadcastFastSnapshot();
+          } else {
+            this._lastSnapSeq = 0;
+            this._lastSnapRecvAt = performance.now();
+            g.hud?.message('房主已自动切换，对局继续', 2.4, true);
+            this.onHostMigrated?.('client');
+          }
         }
         break;
       }
@@ -2322,7 +2649,7 @@ export class MultiplayerManager {
 
       case 'matchStarted':
         this.room = msg.room;
-        if (!this.isHost()) this._clientEnterMatch(msg.room);
+        if (!this.isHost() && this.game.netRole !== 'client' && !this._migrating) this._clientEnterMatch(msg.room);
         break;
 
       case 'matchStopped':
@@ -2577,11 +2904,12 @@ export class MultiplayerManager {
       p.inv.secondary?.skin || 'vanilla',
       p.inv.grenades,
     ]);
-    const dropped = g.dropped.map(d => [d.item.id, d.item.skin || 'vanilla', +d.pos.x.toFixed(1), +d.pos.y.toFixed(1), +d.pos.z.toFixed(1)]);
+    const dropped = g.dropped.map(d => [d.item.id, d.item.skin || 'vanilla', Math.round(d.pos.x * 10) / 10, Math.round(d.pos.y * 10) / 10, Math.round(d.pos.z * 10) / 10]);
     this.send({
       t: 'm',
       sc: [g.scores.CT, g.scores.T],
       ls: [g.lossStreak.CT, g.lossStreak.T],
+      hist: g.history,
       pls,
       dropped,
     }, false);
@@ -2598,9 +2926,9 @@ export class MultiplayerManager {
       p.helmet ? 1 : 0,
       p.defuser ? 1 : 0,
       p.money,
-      +p.pos.x.toFixed(2), +p.pos.y.toFixed(2), +p.pos.z.toFixed(2),
-      +p.vel.x.toFixed(1), +p.vel.y.toFixed(1), +p.vel.z.toFixed(1),
-      +p.yaw.toFixed(3), +p.pitch.toFixed(3), +p.duck.toFixed(2),
+      Math.round(p.pos.x * 100) / 100, Math.round(p.pos.y * 100) / 100, Math.round(p.pos.z * 100) / 100,
+      Math.round(p.vel.x * 10) / 10, Math.round(p.vel.y * 10) / 10, Math.round(p.vel.z * 10) / 10,
+      Math.round(p.yaw * 1000) / 1000, Math.round(p.pitch * 1000) / 1000, Math.round(p.duck * 100) / 100,
       p.onGround ? 1 : 0,
       Math.max(0, SLOT_LIST.indexOf(p.slot || 'secondary')),
       p.inv.primary ? p.inv.primary.id : '',
@@ -2610,25 +2938,25 @@ export class MultiplayerManager {
       p.inv.secondary ? p.inv.secondary.mag : 0,
       p.inv.secondary ? p.inv.secondary.reserve : 0,
       p.inv.c4 ? 1 : 0,
-      +p.plantT.toFixed(2), +p.defuseT.toFixed(2),
+      Math.round(p.plantT * 100) / 100, Math.round(p.defuseT * 100) / 100,
       p.zoom || 0,
-      p.reloadUntil > g.time ? +(p.reloadUntil - g.time).toFixed(2) : 0,
-      p.flashUntil > g.time ? +(p.flashUntil - g.time).toFixed(2) : 0,
-      +(p.flashDur || 0).toFixed(2),
+      p.reloadUntil > g.time ? Math.round((p.reloadUntil - g.time) * 100) / 100 : 0,
+      p.flashUntil > g.time ? Math.round((p.flashUntil - g.time) * 100) / 100 : 0,
+      Math.round((p.flashDur || 0) * 100) / 100,
     ]);
     const b = g.bomb;
-    const bomb = [b.state, +b.pos.x.toFixed(1), +b.pos.y.toFixed(1), +b.pos.z.toFixed(1), b.site || '', +b.timer.toFixed(2), b.carrier?.id || 0];
-    const fly = g.grenades.list.map((n, idx) => [idx + '_' + n.id, n.id, +n.pos.x.toFixed(1), +n.pos.y.toFixed(1), +n.pos.z.toFixed(1)]);
+    const bomb = [b.state, Math.round(b.pos.x * 10) / 10, Math.round(b.pos.y * 10) / 10, Math.round(b.pos.z * 10) / 10, b.site || '', Math.round(b.timer * 100) / 100, b.carrier?.id || 0];
+    const fly = g.grenades.list.map((n, idx) => [idx + '_' + n.id, n.id, Math.round(n.pos.x * 10) / 10, Math.round(n.pos.y * 10) / 10, Math.round(n.pos.z * 10) / 10]);
 
     this.send({
       t: 's',
       q: ++this._snapSeq,
-      tm: +g.time.toFixed(3),
+      tm: Math.round(g.time * 1000) / 1000,
       rnd: g.round,
       ph: g.phase,
       frz: g.freeze ? 1 : 0,
-      pt: +g.phaseT.toFixed(2),
-      rc: +g.roundClock.toFixed(2),
+      pt: Math.round(g.phaseT * 100) / 100,
+      rc: Math.round(g.roundClock * 100) / 100,
       b: bomb,
       fly,
       p: pArr,
@@ -2663,13 +2991,13 @@ export class MultiplayerManager {
     this.send({
       t: 'cmd',
       q: ++this._cmdSeq,
-      f: +cmd.forward.toFixed(2),
-      s: +cmd.side.toFixed(2),
+      f: Math.round(cmd.forward * 100) / 100,
+      s: Math.round(cmd.side * 100) / 100,
       j: cmd.jump ? 1 : 0,
       d: cmd.duck ? 1 : 0,
       w: cmd.walk ? 1 : 0,
-      yaw: +cmd.yaw.toFixed(4),
-      pitch: +cmd.pitch.toFixed(4),
+      yaw: Math.round(cmd.yaw * 10000) / 10000,
+      pitch: Math.round(cmd.pitch * 10000) / 10000,
       a1: cmd.attack ? 1 : 0,
       a2: cmd.attack2 ? 1 : 0,
       a1s: this._a1EdgeSeq,
@@ -2681,9 +3009,11 @@ export class MultiplayerManager {
   }
 
   _applyMetaOnClient(m) {
+    this._lastSnapRecvAt = performance.now();
     const g = this.game;
     if (Array.isArray(m.sc)) { g.scores.CT = m.sc[0]; g.scores.T = m.sc[1]; }
     if (Array.isArray(m.ls)) { g.lossStreak.CT = m.ls[0]; g.lossStreak.T = m.ls[1]; }
+    if (Array.isArray(m.hist)) g.history = [...m.hist];
 
     const seenIds = new Set();
     if (Array.isArray(m.pls)) {
@@ -2732,6 +3062,7 @@ export class MultiplayerManager {
     // 严格单调序列号过滤：丢弃偶发乱序晚到的旧 UDP 包，彻底杜绝人物回弹抖动
     if (s.q && this._lastSnapSeq && s.q <= this._lastSnapSeq) return;
     if (s.q) this._lastSnapSeq = s.q;
+    this._lastSnapRecvAt = performance.now();
 
     const g = this.game;
     const prevRound = g.round;
@@ -2879,6 +3210,7 @@ export class MultiplayerManager {
 
   // 兼容旧版完整帧快照
   _applyLegacySnapshotOnClient(s) {
+    this._lastSnapRecvAt = performance.now();
     const g = this.game;
     const roundChanged = s.rnd !== g.round;
     g.time = s.tm; g.round = s.rnd; g.phase = s.ph; g.freeze = !!s.frz; g.phaseT = s.pt; g.roundClock = s.rc;
@@ -2985,18 +3317,27 @@ export class MultiplayerManager {
 
       case 'hit': {
         const attacker = byId(ev.aid), victim = byId(ev.vid);
-        if (victim) {
+        if (victim && !ev.burn) {
           const hpPos = _v1.set(victim.pos.x, victim.pos.y + (ev.head ? 62 : 42), victim.pos.z);
           const dir = _v2.set(victim.pos.x - ev.fx, 0, victim.pos.z - ev.fz).normalize();
           g.effects.blood(hpPos, dir, ev.head, victim === fp);
           if (ev.head) g.audio.play(ev.armored ? 'dink' : 'headshot', { pos: hpPos, vol: 1.0, ref: 320 });
           else g.audio.play('hitBody', { pos: hpPos, vol: victim === g.local ? 0.9 : 0.7, ref: 250 });
+          if (ev.apP || ev.apY || ev.apR || ev.flinch) {
+            g.applyAimPunch?.(victim, ev.apP || 0, ev.apY || 0, ev.apR || 0, ev.flinch || 0);
+          }
         }
         if (victim === g.local) {
           g.hud?.damage(_v3.set(ev.fx, ev.fy, ev.fz), ev.dealt);
-          if (ev.head) g.punchLocal = (g.punchLocal || 0) + 3;
+          if (ev.head && !ev.burn) g.punchLocal = (g.punchLocal || 0) + 3;
         }
-        if (attacker && attacker === fp && victim && victim !== attacker && !ev.willDie) {
+        if (ev.ff && attacker === g.local && victim && victim !== attacker) {
+          if (g.time > (g._ffWarnAt || 0)) {
+            g._ffWarnAt = g.time + 1.5;
+            g.hud?.message('⚠ 你的道具误伤了队友 ' + victim.name, 1.8);
+          }
+        }
+        if (attacker && attacker === fp && victim && victim !== attacker && victim.team !== attacker.team && !ev.willDie && !ev.burn) {
           g.hud?.hitConfirm(ev.head, false);
           g.audio.play(ev.head ? 'dink' : 'hitTick', { vol: ev.head ? 0.45 : 0.25 });
         }

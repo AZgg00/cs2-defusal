@@ -286,10 +286,11 @@ export class HUD {
       } else {
         this._cls('noam', this.ammo, 'noammo', true);
       }
-      const nkey = target.inv.grenades.join(',') + (target.inv.c4 ? '|c4' : '');
+      const nades = target.inv.grenades;
+      const nkey = (nades.length ? nades.join(',') : '') + (target.inv.c4 ? '|c4' : '');
       if (this._dc.nkey !== nkey) {
         this._dc.nkey = nkey;
-        E.nades.innerHTML = target.inv.grenades.map(n => `<span class="nade ${n}">${WEAPONS[n].name.slice(0, 2)}</span>`).join('') + (target.inv.c4 ? `<span class="nade c4">${ICON.bomb}</span>` : '');
+        E.nades.innerHTML = nades.map(n => `<span class="nade ${n}">${WEAPONS[n].name.slice(0, 2)}</span>`).join('') + (target.inv.c4 ? `<span class="nade c4">${ICON.bomb}</span>` : '');
       }
     } else {
       if (!isSpecViewer) {
@@ -315,8 +316,13 @@ export class HUD {
       this._txt('progL', E.progLbl, me.plantT > 0 ? '正在安放 C4' : (me.defuser ? '正在拆除（拆弹器）' : '正在拆除炸弹'));
       E.progBar.style.width = Math.min(100, t / need * 100) + '%';
     }
-    // 提示（触屏模式自适应触控文案）
-    const isTouch = document.body.classList.contains('touch-mode');
+    // 提示（触屏模式自适应触控文案；每 0.5s 刷新一次 classList 缓存避免每帧读取 DOM）
+    this._touchChkT = (this._touchChkT || 0) - dt;
+    if (this._touchChkT <= 0) {
+      this._touchChkT = 0.5;
+      this._isTouch = document.body.classList.contains('touch-mode');
+    }
+    const isTouch = !!this._isTouch;
     let hint = '';
     if (me.alive) {
       if (me.slot === 'c4' && g.phase === 'live') hint = g.map.inSite(me.pos) ? (isTouch ? '按住右侧 <b>安放C4</b> 或 <b>开火</b> 下包' : '按住 <b>左键</b> 安放炸弹') : '前往 <b>A</b> 或 <b>B</b> 包点安放炸弹';
@@ -369,14 +375,14 @@ export class HUD {
       }
       if (hasGone) this.feed = this.feed.filter(f => !f.gone || now - f.t < 12000);
     }
-    // 雷达（桌面端转向时 120Hz 全速重绘，触屏端上限 60Hz 避免每帧 230×230 画布重绘抢占 GPU）
+    // 雷达（转向时 30Hz，静止时 15Hz：视觉丝滑同时将 2D 画布 GPU 纹理上传降为 1/3~1/4）
     this._radarT = (this._radarT || 0) - dt;
     this._radarTurnT = (this._radarTurnT || 0) - dt;
-    const radarTurning = this.settings.radarRotate !== false && Math.abs(radarTarget.yaw - (this._lastRadarYaw ?? radarTarget.yaw)) > 0.0012 && (!isTouch || this._radarTurnT <= 0);
+    const radarTurning = this.settings.radarRotate !== false && Math.abs(radarTarget.yaw - (this._lastRadarYaw ?? radarTarget.yaw)) > 0.0012 && this._radarTurnT <= 0;
     if (radarTurning || this._radarT <= 0) {
       this._lastRadarYaw = radarTarget.yaw;
-      this._radarTurnT = isTouch ? 0.016 : 0;
-      this._radarT = this.settings.quality === 'low' ? 0.05 : 0.032;
+      this._radarTurnT = 0.033;
+      this._radarT = 0.066;
       this.drawRadar(radarTarget, view);
     }
     this.drawCrosshair(radarTarget, view);

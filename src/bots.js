@@ -538,7 +538,7 @@ export class BotBrain {
     this.goalAltLook = altLook;
   }
 
-  // 视觉感知
+  // 视觉感知（带距离/视野提前剪枝 + 对称 60ms 墙体视线缓存）
   perceive() {
     const g = this.game, p = this.p;
     const blind = g.time < p.flashUntil - p.flashDur * 0.25;
@@ -546,21 +546,48 @@ export class BotBrain {
     const eye = p.eyePos(_pEye);
     const fwd = p.forward(_pFwd);
     const cosFov = Math.cos(this.skill.fov * DEG);
+    const losCache = g._losCache || (g._losCache = new Map());
+    const nowT = g.time;
+    const pid = p.id;
     let best = null, bestD = Infinity;
-    const pts = [_pHead, _pChest];
     for (const e of g.players) {
       if (!e.alive || e.team === p.team) continue;
+      // 距离与水平粗剪枝，避免在视野外/超距敌人上调用 headPos 与 raycast
+      const rdx = e.pos.x - eye.x, rdz = e.pos.z - eye.z;
+      const d2xz = rdx * rdx + rdz * rdz;
+      if (d2xz > 5800 * 5800) continue;
+      if (d2xz > 240 * 240 && e !== this.target) {
+        const dxy = Math.sqrt(d2xz);
+        const dotApprox = (rdx * fwd.x + rdz * fwd.z) / dxy;
+        if (dotApprox < cosFov - 0.18) continue;
+      }
       headPos(e, _pHead);
       _pChest.set(e.pos.x, e.pos.y + e.height * 0.6, e.pos.z);
       let vis = false, d = 0;
+      const eid = e.id;
+      const pairKey = pid < eid ? ((pid << 10) | eid) : ((eid << 10) | pid);
       for (let pi = 0; pi < 2; pi++) {
-        const tp = pts[pi];
+        const tp = pi === 0 ? _pHead : _pChest;
         _pDir.subVectors(tp, eye); d = _pDir.length();
         if (d < 1e-3 || d > 5800) break;
         _pDir.divideScalar(d);
         const inFov = _pDir.dot(fwd) > cosFov || d < 240 || e === this.target;
         if (!inFov) continue;
-        if (g.world.raycast(eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d)) continue;
+        // 对称 60ms 墙体视线缓存（仅缓存头部主射线，大幅减少混战时成对机器人重复检测）
+        let wallBlocked;
+        if (pi === 0) {
+          const cached = losCache.get(pairKey);
+          if (cached && nowT - cached.t < 0.06) {
+            wallBlocked = cached.blk;
+          } else {
+            wallBlocked = !!g.world.raycast(eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d);
+            if (cached) { cached.t = nowT; cached.blk = wallBlocked; }
+            else losCache.set(pairKey, { t: nowT, blk: wallBlocked });
+          }
+        } else {
+          wallBlocked = !!g.world.raycast(eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d);
+        }
+        if (wallBlocked) continue;
         if (g.smokeBlocks(eye, tp)) continue;
         vis = true; break;
       }
@@ -882,7 +909,13 @@ export class BotBrain {
     const d = p.pos.distanceTo(target);
     if (d < 220 || d > 1850) return;
 
-    const id = prefer.find(x => p.inv.grenades.includes(x));
+    // 避免机器人把高爆/燃烧道具直接砸向队友脚下造成误伤
+    const allyNearTarget = g.players.some(q => q !== p && q.alive && q.team === p.team && q.pos.distanceToSquared(target) < 210 * 210);
+    const id = prefer.find(x => {
+      if (!p.inv.grenades.includes(x)) return false;
+      if (allyNearTarget && (x === 'hegrenade' || x === 'molotov' || x === 'incgrenade')) return false;
+      return true;
+    });
     if (!id) return;
     const sol = solveThrow(p.eyePos(new THREE.Vector3()), target);
     if (!sol) return;

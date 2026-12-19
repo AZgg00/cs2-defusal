@@ -470,10 +470,9 @@ function leaveRoom(peer) {
   const wasHost = rm.host === peer;
   if (wasHost) {
     rm.host = rm.peers.values().next().value || null;
-    rm.inMatch = false;
   }
   rebalanceAutoBots(rm);
-  broadcastRoom(rm, { t: 'peerLeft', peerId: peer.id, hostChanged: wasHost });
+  broadcastRoom(rm, { t: 'peerLeft', peerId: peer.id, hostChanged: wasHost, newHostId: rm.host?.id || '' });
   syncRoomState(rm);
 }
 

@@ -15,6 +15,9 @@ const other = t => (t === 'T' ? 'CT' : 'T');
 const _shotEye = new THREE.Vector3(), _shotFwd = new THREE.Vector3(), _shotMuz = new THREE.Vector3();
 const _bombLedGeo = new THREE.SphereGeometry(0.6, 6, 6);
 const _bombLedMat = new THREE.MeshBasicMaterial({ color: 0xff2020 });
+const _visState = { pos: null, yaw: 0, pitch: 0, speed: 0, duck: 0, onGround: true, alive: true, fireKick: 0, flinch: 0 };
+const _lockedCmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
+const LAG_BUF_CAP = 36;
 
 export class Game {
   constructor({ scene, world, map, effects, audio, hud }) {
@@ -317,7 +320,14 @@ export class Game {
       if (!p.isBot) { p.yaw = cmd.yaw; p.pitch = cmd.pitch; }
       else { cmd.yaw = p.yaw; }
       const locked = this.freeze || p.plantT > 0 || p.defuseT > 0;
-      const mc = locked ? { ...cmd, forward: 0, side: 0, jump: false } : cmd;
+      let mc = cmd;
+      if (locked) {
+        _lockedCmd.yaw = cmd.yaw; _lockedCmd.pitch = cmd.pitch;
+        _lockedCmd.duck = cmd.duck; _lockedCmd.walk = cmd.walk;
+        _lockedCmd.attack = cmd.attack; _lockedCmd.attack2 = cmd.attack2;
+        _lockedCmd.reload = cmd.reload; _lockedCmd.use = cmd.use;
+        mc = _lockedCmd;
+      }
       // 被击中减速恢复
       if (p.tagMul < 1) p.tagMul = Math.min(1, p.tagMul + dt * 1.4);
       p.landed = false; p.jumped = false;
@@ -348,11 +358,22 @@ export class Game {
     if (this.netRole === 'host') {
       const nowT = this.time;
       for (const p of this.players) {
-        if (!p.alive) { if (p._lagHist) p._lagHist.length = 0; continue; }
-        const h = p._lagHist || (p._lagHist = []);
-        if (!h.length || nowT - h[h.length - 1].t >= 0.007) {
-          h.push({ t: nowT, x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, duck: p.duck, h: p.height });
-          if (h.length > 36) h.shift();
+        if (!p.alive) { p._lagCount = 0; p._lagHead = 0; continue; }
+        let buf = p._lagBuf;
+        if (!buf) {
+          buf = p._lagBuf = new Array(LAG_BUF_CAP);
+          for (let k = 0; k < LAG_BUF_CAP; k++) buf[k] = { t: 0, x: 0, y: 0, z: 0, yaw: 0, duck: 0, h: 72 };
+          p._lagHead = 0; p._lagCount = 0;
+        }
+        const cnt = p._lagCount || 0;
+        const head = p._lagHead || 0;
+        const lastIdx = (head - 1 + LAG_BUF_CAP) % LAG_BUF_CAP;
+        if (!cnt || nowT - buf[lastIdx].t >= 0.007) {
+          const slot = buf[head];
+          slot.t = nowT; slot.x = p.pos.x; slot.y = p.pos.y; slot.z = p.pos.z;
+          slot.yaw = p.yaw; slot.duck = p.duck; slot.h = p.height;
+          p._lagHead = (head + 1) % LAG_BUF_CAP;
+          if (cnt < LAG_BUF_CAP) p._lagCount = cnt + 1;
         }
       }
     }
@@ -401,6 +422,7 @@ export class Game {
       }
       if (typeof p._authPitch === 'number') p.pitch += (p._authPitch - p.pitch) * kAng;
       p.fireKick = Math.max(0, p.fireKick - dt * 8);
+      if (p.flinchT > 0) p.flinchT = Math.max(0, p.flinchT - dt * 5.5);
       this.footsteps(p, dt);
     }
 
@@ -412,7 +434,14 @@ export class Game {
       me.yaw = localCmd.yaw;
       me.pitch = localCmd.pitch;
       const locked = this.freeze || me.plantT > 0 || me.defuseT > 0;
-      const mc = locked ? { ...localCmd, forward: 0, side: 0, jump: false } : localCmd;
+      let mc = localCmd;
+      if (locked) {
+        _lockedCmd.yaw = localCmd.yaw; _lockedCmd.pitch = localCmd.pitch;
+        _lockedCmd.duck = localCmd.duck; _lockedCmd.walk = localCmd.walk;
+        _lockedCmd.attack = localCmd.attack; _lockedCmd.attack2 = localCmd.attack2;
+        _lockedCmd.reload = localCmd.reload; _lockedCmd.use = localCmd.use;
+        mc = _lockedCmd;
+      }
       if (me.tagMul < 1) me.tagMul = Math.min(1, me.tagMul + dt * 1.4);
       me.landed = false; me.jumped = false;
       playerMove(me, mc, dt, this.world, this.players);
@@ -480,6 +509,14 @@ export class Game {
       me.punchTarget.p *= Math.exp(-dt * 10);
       me.punchTarget.y *= Math.exp(-dt * 10);
       me.viewPunch *= Math.exp(-dt * 14);
+      if (me.aimPunch) {
+        const kap = Math.exp(-dt * 7.8);
+        me.aimPunch.p *= kap; me.aimPunch.y *= kap; me.aimPunch.r *= kap;
+        if (Math.abs(me.aimPunch.p) < 0.01) me.aimPunch.p = 0;
+        if (Math.abs(me.aimPunch.y) < 0.01) me.aimPunch.y = 0;
+        if (Math.abs(me.aimPunch.r) < 0.01) me.aimPunch.r = 0;
+      }
+      if (me.flinchT > 0) me.flinchT = Math.max(0, me.flinchT - dt * 5.5);
       me.fireKick = Math.max(0, me.fireKick - dt * 8);
       this.footsteps(me, dt);
     }
@@ -508,10 +545,14 @@ export class Game {
   updateVisuals(dt) {
     this.effects.bloodWall(this.world, dt);
     const fp = this.fpPlayer();
+    const vs = _visState;
     for (const p of this.players) {
       if (!p.model || p.team === 'SPEC') continue;
       p.model.root.visible = !p.alive || p !== fp;
-      p.model.update(dt, { pos: p.pos, yaw: p.yaw, pitch: p.pitch, speed: p.speed2D(), duck: p.duck, onGround: p.onGround, alive: p.alive, fireKick: p.fireKick });
+      vs.pos = p.pos; vs.yaw = p.yaw; vs.pitch = p.pitch;
+      vs.speed = p.speed2D(); vs.duck = p.duck; vs.onGround = p.onGround;
+      vs.alive = p.alive; vs.fireKick = p.fireKick; vs.flinch = p.flinchT || 0;
+      p.model.update(dt, vs);
       const wid = p.alive ? p.activeId() : null;
       p.model.setWeapon(wid, p.alive ? p.activeFinish() : '');
     }
@@ -675,11 +716,23 @@ export class Game {
   // ------------------------------------------------------------------
   //  伤害与击杀
   // ------------------------------------------------------------------
+  applyAimPunch(p, apP, apY, apR, flinch = 0) {
+    if (!p) return;
+    if (!p.aimPunch) p.aimPunch = { p: 0, y: 0, r: 0 };
+    if (apP || apY || apR) {
+      p.aimPunch.p = Math.max(-6, Math.min(20, p.aimPunch.p + apP));
+      p.aimPunch.y = Math.max(-12, Math.min(12, p.aimPunch.y + apY));
+      p.aimPunch.r = Math.max(-12, Math.min(12, p.aimPunch.r + apR));
+    }
+    if (flinch > 0) p.flinchT = Math.max(p.flinchT || 0, flinch);
+  }
+
   applyDamage(victim, attacker, dmg, group, weaponId, opts = {}) {
     if (!victim.alive || this.phase === 'freeze') return;
     let pen = opts.armorPen ?? (WEAPONS[weaponId]?.pen ?? 1);
     let hp = dmg, ap = 0;
-    const armored = victim.armor > 0 && group !== 'leg' && (group !== 'head' || victim.helmet);
+    const hadArmor = victim.armor > 0;
+    const armored = hadArmor && group !== 'leg' && (group !== 'head' || victim.helmet);
     if (armored && pen < 1) {
       hp = dmg * pen;
       ap = (dmg - hp) * 0.5;
@@ -694,6 +747,35 @@ export class Game {
       attacker.roundDamage += dealt;
     }
     if (!opts.dot && !opts.bomb) victim.tagMul = Math.min(victim.tagMul, group === 'leg' ? 0.6 : 0.45);
+    // CS2 风格无甲高幅瞄准抖动（aimpunch）与受击硬直后仰
+    let apP = 0, apY = 0, apR = 0, flinch = 0;
+    if (!opts.dot && !opts.bomb && weaponId !== 'world') {
+      const scale = weaponId === 'hegrenade' ? 0.55 : 1.0;
+      const sgn = Math.random() < 0.5 ? -1 : 1;
+      if (group === 'head' && !armored) {
+        apP = (10 + Math.min(8, dealt * 0.12)) * scale;
+        apY = sgn * (4 + Math.random() * 3.5) * scale;
+        apR = sgn * (5 + Math.random() * 3) * scale;
+      } else if (group === 'head' && armored) {
+        apP = (4.2 + Math.min(3.5, dealt * 0.06)) * scale;
+        apY = sgn * (1.8 + Math.random() * 1.5) * scale;
+        apR = sgn * (2.5 + Math.random() * 1.5) * scale;
+      } else if (!hadArmor && group !== 'leg') {
+        apP = (6.5 + Math.min(7.5, dealt * 0.18)) * scale;
+        apY = sgn * (3.0 + Math.min(4.0, dealt * 0.08) + Math.random() * 2.0) * scale;
+        apR = sgn * (4.0 + Math.min(4.5, dealt * 0.09)) * scale;
+      } else if (group === 'leg') {
+        apP = 0.8 * scale;
+        apY = sgn * 0.4 * scale;
+        apR = sgn * 0.5 * scale;
+      } else {
+        apP = 0.35 * scale;
+        apY = sgn * 0.15 * scale;
+        apR = sgn * 0.25 * scale;
+      }
+      flinch = (!armored && group !== 'leg') ? 1.0 : 0.35;
+      this.applyAimPunch(victim, apP, apY, apR, flinch);
+    }
     // 音效
     if (group === 'head' && !opts.dot) {
       if (victim.helmet && armored) this.audio.play('dink', { pos: victim.pos.clone().setY(victim.pos.y + 64), vol: 1.0, ref: 400 });
@@ -703,26 +785,52 @@ export class Game {
       this.hud?.damage(attacker ? attacker.pos : opts.point, dealt);
       if (group === 'head' && !opts.dot) this.punchLocal = (this.punchLocal || 0) + 3;
     }
+    if (opts.utilityFF && attacker && attacker === this.local && victim !== attacker && victim.team === attacker.team) {
+      if (this.time > (this._ffWarnAt || 0)) {
+        this._ffWarnAt = this.time + 1.5;
+        this.hud?.message('⚠ 你的道具误伤了队友 ' + victim.name, 1.8);
+      }
+    }
     const willDie = victim.health <= 0;
     const fp = this.fpPlayer();
     if (attacker && attacker === fp && victim !== attacker && victim.team !== attacker.team && !willDie && !opts.dot) {
       this.hud?.hitConfirm(group === 'head', false);
       this.audio.play(group === 'head' ? 'dink' : 'hitTick', { vol: group === 'head' ? 0.45 : 0.25 });
     }
-    if (this.netRole === 'host' && !opts.dot) {
+    if (this.netRole === 'host') {
       const srcPos = attacker ? attacker.pos : opts.point;
-      this.net?.emitEvent({
-        kind: 'hit',
-        aid: attacker?.id || 0,
-        vid: victim.id,
-        head: group === 'head',
-        armored: !!(victim.helmet && armored),
-        willDie,
-        dealt,
-        fx: srcPos ? +srcPos.x.toFixed(1) : 0,
-        fy: srcPos ? +srcPos.y.toFixed(1) : 0,
-        fz: srcPos ? +srcPos.z.toFixed(1) : 0,
-      });
+      if (!opts.dot) {
+        this.net?.emitEvent({
+          kind: 'hit',
+          aid: attacker?.id || 0,
+          vid: victim.id,
+          head: group === 'head',
+          armored: !!(victim.helmet && armored),
+          willDie,
+          dealt,
+          ff: !!opts.utilityFF,
+          apP: Math.round(apP * 100) / 100,
+          apY: Math.round(apY * 100) / 100,
+          apR: Math.round(apR * 100) / 100,
+          flinch,
+          fx: srcPos ? +srcPos.x.toFixed(1) : 0,
+          fy: srcPos ? +srcPos.y.toFixed(1) : 0,
+          fz: srcPos ? +srcPos.z.toFixed(1) : 0,
+        });
+      } else if (!victim._burnEvAt || this.time >= victim._burnEvAt) {
+        victim._burnEvAt = this.time + 0.45;
+        this.net?.emitEvent({
+          kind: 'hit',
+          burn: true,
+          ff: !!opts.utilityFF,
+          aid: attacker?.id || 0,
+          vid: victim.id,
+          dealt,
+          fx: srcPos ? +srcPos.x.toFixed(1) : 0,
+          fy: srcPos ? +srcPos.y.toFixed(1) : 0,
+          fz: srcPos ? +srcPos.z.toFixed(1) : 0,
+        });
+      }
     }
     victim.brain?.onDamaged(attacker);
     if (willDie) this.kill(victim, attacker, weaponId, group === 'head' && !opts.dot, !!opts.penetrated, opts);

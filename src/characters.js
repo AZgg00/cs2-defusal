@@ -93,93 +93,180 @@ function compactBone(grp) {
 }
 
 // ======================================================================
+//  SkinnedMesh 角色合批模板缓存（10 根刚体骨骼 + 同材质合并，每角色 Draw Call 降为 1/5）
+//  骨骼编号: 0:hipL, 1:kneeL, 2:hipR, 3:kneeR, 4:torso, 5:neck, 6:armR, 7:foreR, 8:armL, 9:foreL
+// ======================================================================
+const _IDENTITY_MAT4 = new THREE.Matrix4();
+const _CHAR_BOUND_SPHERE = new THREE.Sphere(new THREE.Vector3(0, 36, 0), 86);
+const charTemplateCache = new Map();
+
+function buildSkinnedTemplate(key, body, boneObjs, gunMountPos) {
+  body.updateMatrixWorld(true);
+  const boneInverses = boneObjs.map(b => b.matrixWorld.clone().invert());
+  const restPos = boneObjs.map(b => [b.position.x, b.position.y, b.position.z]);
+  const buckets = new Map();
+  for (let bi = 0; bi < boneObjs.length; bi++) {
+    const bone = boneObjs[bi];
+    const direct = bone.children.filter(c => c.isMesh);
+    for (const m of direct) {
+      let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      g.applyMatrix4(m.matrixWorld);
+      const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv, c = g.attributes.color;
+      let b = buckets.get(m.material);
+      if (!b) buckets.set(m.material, b = { P: [], N: [], U: [], C: [], SI: [], SW: [] });
+      for (let i = 0; i < p.count; i++) {
+        b.P.push(p.getX(i), p.getY(i), p.getZ(i));
+        b.N.push(n.getX(i), n.getY(i), n.getZ(i));
+        b.U.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0);
+        b.C.push(c ? c.getX(i) : 1, c ? c.getY(i) : 1, c ? c.getZ(i) : 1);
+        b.SI.push(bi, 0, 0, 0);
+        b.SW.push(1, 0, 0, 0);
+      }
+      g.dispose();
+      if (m.geometry && !m.geometry.userData?.shared) m.geometry.dispose();
+      bone.remove(m);
+    }
+  }
+  const meshes = [];
+  for (const [mat, b] of buckets) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(b.P, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.N, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.U, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(b.C, 3));
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(b.SI, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(b.SW, 4));
+    geo.boundingSphere = _CHAR_BOUND_SPHERE.clone();
+    geo.userData.shared = true;
+    meshes.push({ geo, mat });
+  }
+  const tpl = { meshes, boneInverses, restPos, gunMountPos };
+  charTemplateCache.set(key, tpl);
+  return tpl;
+}
+
+function attachSkinnedTemplate(inst, tpl) {
+  const b = tpl.restPos.map(([x, y, z]) => {
+    const bn = new THREE.Bone();
+    bn.position.set(x, y, z);
+    return bn;
+  });
+  const [hipL, kneeL, hipR, kneeR, torso, neck, armR, foreR, armL, foreL] = b;
+  hipL.add(kneeL);
+  hipR.add(kneeR);
+  torso.add(neck);
+  armR.add(foreR); torso.add(armR);
+  armL.add(foreL); torso.add(armL);
+  inst.body.add(hipL, hipR, torso);
+  inst.skeleton = new THREE.Skeleton(b, tpl.boneInverses);
+  for (const { geo, mat } of tpl.meshes) {
+    const sm = new THREE.SkinnedMesh(geo, mat);
+    sm.castShadow = true;
+    sm.receiveShadow = true;
+    sm.renderOrder = 1;
+    sm.boundingSphere = _CHAR_BOUND_SPHERE.clone();
+    sm.bindMode = THREE.AttachedBindMode;
+    sm.bind(inst.skeleton, _IDENTITY_MAT4);
+    inst.body.add(sm);
+  }
+  inst.legs = [{ hip: hipL, knee: kneeL }, { hip: hipR, knee: kneeR }];
+  inst.torso = torso;
+  inst.neck = neck;
+  inst.armR = armR; inst.foreR = foreR;
+  inst.armL = armL; inst.foreL = foreL;
+  inst.gunMount = new THREE.Group();
+  inst.gunMount.position.set(tpl.gunMountPos[0], tpl.gunMountPos[1], tpl.gunMountPos[2]);
+  inst.torso.add(inst.gunMount);
+}
+
+// ======================================================================
 //  1. 原版经典角色模型（完整保留，绝不删除）
 // ======================================================================
+function getClassicTemplate(team) {
+  const key = `${team}|classic`;
+  if (charTemplateCache.has(key)) return charTemplateCache.get(key);
+  const M = teamMats(team);
+  const body = new THREE.Group();
+  const legs = [];
+  for (const side of [-1, 1]) {
+    const hip = new THREE.Group(); hip.position.set(side * 4.2, 36, 0);
+    hip.add(limb(3.7, 15.5, M.pants));
+    if (team === 'CT') hip.add(rbox(3, 6, 5, 1, M.pouch, side * 3.6, -6, 0));
+    else if (side > 0) hip.add(rbox(2.5, 7, 5, 1, M.pouch, 3.7, -7, 0.5));
+    const knee = new THREE.Group(); knee.position.set(0, -16.5, 0); hip.add(knee);
+    knee.add(limb(3.1, 14, M.pants));
+    knee.add(rbox(6.4, 4.6, 3, 1.2, M.pad, 0, 0.3, 2.6));
+    knee.add(rbox(5.4, 5, 10.5, 1.6, M.boots, 0, -16.6, 1.6));
+    knee.add(part(new THREE.CylinderGeometry(3.2, 3.0, 4, 8), M.boots, 0, -13.5, 0));
+    compactBone(hip); compactBone(knee);
+    body.add(hip);
+    legs.push(hip, knee);
+  }
+  const torso = new THREE.Group(); torso.position.set(0, 36, 0); body.add(torso);
+  torso.add(rbox(14, 8, 8.4, 2.5, M.pants, 0, 2.5, 0));
+  torso.add(rbox(14.6, 3, 9, 1.2, M.strap, 0, 6, 0));
+  torso.add(rbox(15, 17, 9, 3.5, M.top, 0, 15, 0));
+  torso.add(rbox(15.8, 13, 11, 2.2, M.vest, 0, 16, 0.2));
+  if (team === 'CT') {
+    for (let i = -1; i <= 1; i++) torso.add(rbox(4.2, 5.6, 2.4, 0.8, M.pouch, i * 4.8, 12.6, 6.4));
+    torso.add(rbox(10, 4, 2, 0.8, M.pouch, 0, 18.5, 6.0));
+    torso.add(rbox(3.2, 4, 2, 0.6, M.pouch, -5.5, 19, 6.1));
+    torso.add(rbox(12, 10, 3, 1.5, M.pouch, 0, 15, -6.4));
+  } else {
+    for (let i = -1; i <= 1; i += 2) torso.add(rbox(4, 6, 2.6, 0.9, M.pouch, i * 3.2, 13, 6.3));
+    const band = part(new THREE.TorusGeometry(9.5, 0.9, 5, 14, Math.PI * 1.15), M.strap, 0, 16, 0);
+    band.rotation.set(0.2, Math.PI / 2, -0.95); torso.add(band);
+    torso.add(rbox(10, 9, 4, 2, M.pouch, 0, 13, -6.4));
+  }
+  for (const s of [-1, 1]) torso.add(part(new THREE.SphereGeometry(3.4, 10, 8), M.top, s * 8, 21.5, 0));
+  compactBone(torso);
+
+  const neck = new THREE.Group(); neck.position.set(0, 23, 0); torso.add(neck);
+  neck.add(part(new THREE.CylinderGeometry(2.4, 2.8, 4, 8), team === 'T' ? M.helmet : M.skin, 0, 1, 0));
+  const headGeo = new THREE.SphereGeometry(1, 14, 12); headGeo.scale(4.2, 5.2, 4.6);
+  neck.add(part(headGeo, team === 'T' ? M.helmet : M.skin, 0, 7.4, 0.3));
+  const face = (geo, spec, x, y, z) => neck.add(part(geo, spec, x, y, z));
+  if (team === 'T') {
+    const eyeBand = new THREE.SphereGeometry(1, 12, 6, -0.9, 1.8, 1.25, 0.35); eyeBand.scale(4.35, 5.3, 4.75);
+    neck.add(part(eyeBand, M.skin, 0, 7.4, 0.3));
+    face(new THREE.SphereGeometry(0.55, 6, 5), M.visor, -1.6, 8.6, 4.6);
+    face(new THREE.SphereGeometry(0.55, 6, 5), M.visor, 1.6, 8.6, 4.6);
+    face(new THREE.SphereGeometry(1.6, 6, 5), M.helmet, 0, 9, -4.4);
+  } else {
+    const hg = new THREE.SphereGeometry(1, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55); hg.scale(5.0, 5.4, 5.4);
+    face(hg, M.helmet, 0, 8.6, 0);
+    face(new THREE.CylinderGeometry(5.1, 5.3, 1.2, 14, 1, true), M.helmet, 0, 7.7, 0.1);
+    face(new RoundedBoxGeometry(7.6, 2.6, 1.6, 1, 0.6), M.visor, 0, 7.6, 4.6);
+    face(new RoundedBoxGeometry(8.4, 1, 1, 1, 0.3), M.strap, 0, 7.6, 4.0);
+    for (const s of [-1, 1]) face(new THREE.CylinderGeometry(1.9, 1.9, 1.6, 10).rotateZ(Math.PI / 2), M.pad, s * 4.6, 6.6, 0);
+    face(new RoundedBoxGeometry(2.4, 1.6, 2.8, 1, 0.4), M.pad, 0, 12.8, -3);
+    face(new THREE.BoxGeometry(1, 0.8, 1.8), M.skin, 0, 6.2, 4.6);
+  }
+  compactBone(neck);
+
+  const arm = (side) => {
+    const sh = new THREE.Group(); sh.position.set(side * 8.4, 20.5, 0); torso.add(sh);
+    sh.add(limb(2.7, 9.5, M.top));
+    const fore = new THREE.Group(); fore.position.set(0, -10, 0); sh.add(fore);
+    fore.add(limb(2.35, 9, M.top));
+    fore.add(part(new THREE.CylinderGeometry(2.6, 2.6, 2.4, 8), M.gloves, 0, -9, 0));
+    fore.add(rbox(3.6, 4.2, 3.2, 1.2, M.gloves, 0, -12, 0.3));
+    compactBone(sh); compactBone(fore);
+    return [sh, fore];
+  };
+  const [armR, foreR] = arm(1);
+  const [armL, foreL] = arm(-1);
+  return buildSkinnedTemplate(key, body, [legs[0], legs[1], legs[2], legs[3], torso, neck, armR, foreR, armL, foreL], [3, 13, 8]);
+}
+
 export class ClassicCharacterModel {
   constructor(team) {
     this.team = team;
     this.style = 'classic';
-    const M = teamMats(team);
     this.root = new THREE.Group();
     this.body = new THREE.Group(); this.root.add(this.body);
-
-    // ---------- 腿 ----------
-    this.legs = [];
-    for (const side of [-1, 1]) {
-      const hip = new THREE.Group(); hip.position.set(side * 4.2, 36, 0);
-      hip.add(limb(3.7, 15.5, M.pants));
-      if (team === 'CT') hip.add(rbox(3, 6, 5, 1, M.pouch, side * 3.6, -6, 0));
-      else if (side > 0) hip.add(rbox(2.5, 7, 5, 1, M.pouch, 3.7, -7, 0.5));
-      const knee = new THREE.Group(); knee.position.set(0, -16.5, 0); hip.add(knee);
-      knee.add(limb(3.1, 14, M.pants));
-      knee.add(rbox(6.4, 4.6, 3, 1.2, M.pad, 0, 0.3, 2.6));
-      knee.add(rbox(5.4, 5, 10.5, 1.6, M.boots, 0, -16.6, 1.6));
-      knee.add(part(new THREE.CylinderGeometry(3.2, 3.0, 4, 8), M.boots, 0, -13.5, 0));
-      compactBone(hip); compactBone(knee);
-      this.body.add(hip);
-      this.legs.push({ hip, knee });
-    }
-
-    // ---------- 躯干 ----------
-    this.torso = new THREE.Group(); this.torso.position.set(0, 36, 0); this.body.add(this.torso);
-    this.torso.add(rbox(14, 8, 8.4, 2.5, M.pants, 0, 2.5, 0));
-    this.torso.add(rbox(14.6, 3, 9, 1.2, M.strap, 0, 6, 0));
-    this.torso.add(rbox(15, 17, 9, 3.5, M.top, 0, 15, 0));
-    this.torso.add(rbox(15.8, 13, 11, 2.2, M.vest, 0, 16, 0.2));
-    if (team === 'CT') {
-      for (let i = -1; i <= 1; i++) this.torso.add(rbox(4.2, 5.6, 2.4, 0.8, M.pouch, i * 4.8, 12.6, 6.4));
-      this.torso.add(rbox(10, 4, 2, 0.8, M.pouch, 0, 18.5, 6.0));
-      this.torso.add(rbox(3.2, 4, 2, 0.6, M.pouch, -5.5, 19, 6.1));
-      this.torso.add(rbox(12, 10, 3, 1.5, M.pouch, 0, 15, -6.4));
-    } else {
-      for (let i = -1; i <= 1; i += 2) this.torso.add(rbox(4, 6, 2.6, 0.9, M.pouch, i * 3.2, 13, 6.3));
-      const band = part(new THREE.TorusGeometry(9.5, 0.9, 5, 14, Math.PI * 1.15), M.strap, 0, 16, 0);
-      band.rotation.set(0.2, Math.PI / 2, -0.95); this.torso.add(band);
-      this.torso.add(rbox(10, 9, 4, 2, M.pouch, 0, 13, -6.4));
-    }
-    for (const s of [-1, 1]) this.torso.add(part(new THREE.SphereGeometry(3.4, 10, 8), M.top, s * 8, 21.5, 0));
-    compactBone(this.torso);
-
-    // ---------- 头 ----------
-    this.neck = new THREE.Group(); this.neck.position.set(0, 23, 0); this.torso.add(this.neck);
-    this.neck.add(part(new THREE.CylinderGeometry(2.4, 2.8, 4, 8), team === 'T' ? M.helmet : M.skin, 0, 1, 0));
-    const headGeo = new THREE.SphereGeometry(1, 14, 12); headGeo.scale(4.2, 5.2, 4.6);
-    this.neck.add(part(headGeo, team === 'T' ? M.helmet : M.skin, 0, 7.4, 0.3));
-    const face = (geo, spec, x, y, z) => this.neck.add(part(geo, spec, x, y, z));
-    if (team === 'T') {
-      const eyeBand = new THREE.SphereGeometry(1, 12, 6, -0.9, 1.8, 1.25, 0.35); eyeBand.scale(4.35, 5.3, 4.75);
-      this.neck.add(part(eyeBand, M.skin, 0, 7.4, 0.3));
-      face(new THREE.SphereGeometry(0.55, 6, 5), M.visor, -1.6, 8.6, 4.6);
-      face(new THREE.SphereGeometry(0.55, 6, 5), M.visor, 1.6, 8.6, 4.6);
-      face(new THREE.SphereGeometry(1.6, 6, 5), M.helmet, 0, 9, -4.4);
-    } else {
-      const hg = new THREE.SphereGeometry(1, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55); hg.scale(5.0, 5.4, 5.4);
-      face(hg, M.helmet, 0, 8.6, 0);
-      face(new THREE.CylinderGeometry(5.1, 5.3, 1.2, 14, 1, true), M.helmet, 0, 7.7, 0.1);
-      face(new RoundedBoxGeometry(7.6, 2.6, 1.6, 1, 0.6), M.visor, 0, 7.6, 4.6);
-      face(new RoundedBoxGeometry(8.4, 1, 1, 1, 0.3), M.strap, 0, 7.6, 4.0);
-      for (const s of [-1, 1]) face(new THREE.CylinderGeometry(1.9, 1.9, 1.6, 10).rotateZ(Math.PI / 2), M.pad, s * 4.6, 6.6, 0);
-      face(new RoundedBoxGeometry(2.4, 1.6, 2.8, 1, 0.4), M.pad, 0, 12.8, -3);
-      face(new THREE.BoxGeometry(1, 0.8, 1.8), M.skin, 0, 6.2, 4.6);
-    }
-    compactBone(this.neck);
-
-    // ---------- 手臂 ----------
-    const arm = (side) => {
-      const sh = new THREE.Group(); sh.position.set(side * 8.4, 20.5, 0); this.torso.add(sh);
-      sh.add(limb(2.7, 9.5, M.top));
-      const fore = new THREE.Group(); fore.position.set(0, -10, 0); sh.add(fore);
-      fore.add(limb(2.35, 9, M.top));
-      fore.add(part(new THREE.CylinderGeometry(2.6, 2.6, 2.4, 8), M.gloves, 0, -9, 0));
-      fore.add(rbox(3.6, 4.2, 3.2, 1.2, M.gloves, 0, -12, 0.3));
-      compactBone(sh); compactBone(fore);
-      return [sh, fore];
-    };
-    [this.armR, this.foreR] = arm(1);
-    [this.armL, this.foreL] = arm(-1);
-    this.gunMount = new THREE.Group(); this.gunMount.position.set(3, 13, 8); this.torso.add(this.gunMount);
+    attachSkinnedTemplate(this, getClassicTemplate(team));
     this.gunKey = null; this.gun = null;
-
     this.walkPhase = 0;
     this.deathT = -1;
     this.deathDir = 1;
@@ -229,7 +316,8 @@ export class ClassicCharacterModel {
       l.hip.position.y = 36 - duck * 18;
     });
     this.torso.position.y = 36 - duck * 18;
-    this.torso.rotation.x = duck * 0.18;
+    const fl = s.flinch || 0;
+    this.torso.rotation.x = duck * 0.18 - fl * 0.22;
     if (!s.onGround) { this.legs.forEach(l => { l.hip.rotation.x -= 0.4; l.knee.rotation.x += 0.7; }); }
     const pitch = s.pitch;
     this.armR.rotation.x = -1.25 - pitch * 0.9; this.armR.rotation.z = 0.15;
@@ -238,7 +326,7 @@ export class ClassicCharacterModel {
     this.foreL.rotation.x = -0.35;
     this.gunMount.rotation.x = -pitch;
     this.gunMount.position.y = 13 + pitch * 4;
-    this.neck.rotation.x = -pitch * 0.7;
+    this.neck.rotation.x = -pitch * 0.7 + fl * 0.28;
     this.gunMount.position.z = s.fireKick > 0 ? 8 - s.fireKick * 2 : 8;
   }
 
@@ -250,6 +338,7 @@ export class ClassicCharacterModel {
 
   dispose() {
     this.setWeapon(null);
+    this.skeleton?.dispose?.();
     this.root.traverse(o => { if (o.isMesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose(); });
   }
 }
@@ -401,255 +490,210 @@ function buildHumanHeadGeo(key = 'std') {
   return geo;
 }
 
+function getRealisticTemplate(team) {
+  const key = `${team}|realistic`;
+  if (charTemplateCache.has(key)) return charTemplateCache.get(key);
+  const M = realisticMats(team);
+  const body = new THREE.Group();
+  const legs = [];
+  for (const side of [-1, 1]) {
+    const hip = new THREE.Group(); hip.position.set(side * 4.05, 35.5, 0);
+    const thighGeo = loftGeo([
+      { y: 1.6, rx: 3.7, rz: 3.9, oz: -0.2 },
+      { y: -1.5, rx: 4.15, rz: 4.35, oz: -0.1 },
+      { y: -6.5, rx: 3.95, rz: 4.15, oz: 0.22 },
+      { y: -11.5, rx: 3.45, rz: 3.60, oz: 0.12 },
+      { y: -15.8, rx: 2.95, rz: 3.05, oz: 0.0 },
+      { y: -17.0, rx: 2.75, rz: 2.85, oz: 0.0 },
+    ], 14, (th, v) => ({ dr: Math.sin(v * 22 + th * 2) * 0.08 }));
+    hip.add(part(thighGeo, M.pants));
+    if (team === 'CT' && side > 0) {
+      hip.add(rbox(2.1, 6.2, 4.2, 0.7, M.vest, side * 3.85, -7.2, 0.2));
+      hip.add(rbox(8.5, 1.3, 8.7, 0.4, M.strap, 0, -6.8, 0));
+    } else {
+      hip.add(rbox(1.8, 6.0, 4.6, 0.7, M.pants, side * 3.65, -7.5, 0.1));
+    }
+    const knee = new THREE.Group(); knee.position.set(0, -16.5, 0); hip.add(knee);
+    const calfGeo = loftGeo([
+      { y: 1.0, rx: 2.85, rz: 2.95, oz: 0.05 },
+      { y: -1.8, rx: 2.95, rz: 3.05, oz: 0.0 },
+      { y: -4.8, rx: 3.08, rz: 3.35, oz: -0.36 },
+      { y: -8.8, rx: 2.55, rz: 2.75, oz: -0.18 },
+      { y: -12.4, rx: 2.12, rz: 2.28, oz: -0.05 },
+      { y: -14.2, rx: 2.05, rz: 2.20, oz: 0.0 },
+    ], 14, (th, v) => ({ dr: Math.sin(v * 18 - th) * 0.06 }));
+    knee.add(part(calfGeo, M.pants));
+    knee.add(rbox(5.2, 4.2, 2.2, 0.9, team === 'CT' ? M.vest : M.plate, 0, -0.2, 2.45, 0.08));
+    const bootUpper = loftGeo([
+      { y: -18.2, rx: 2.55, rz: 4.9, oz: 1.55 },
+      { y: -16.6, rx: 2.50, rz: 4.6, oz: 1.35 },
+      { y: -14.8, rx: 2.32, rz: 3.1, oz: 0.35 },
+      { y: -12.6, rx: 2.38, rz: 2.55, oz: -0.05 },
+    ], 14);
+    knee.add(part(bootUpper, M.boots));
+    knee.add(rbox(5.2, 1.1, 10.2, 0.45, M.sole, 0, -18.45, 1.55));
+    compactBone(hip); compactBone(knee);
+    body.add(hip);
+    legs.push(hip, knee);
+  }
+  const torso = new THREE.Group(); torso.position.set(0, 36, 0); body.add(torso);
+  const pelvisGeo = loftGeo([
+    { y: -2.8, rx: 5.4, rz: 4.1, oz: -0.25 },
+    { y: 0.0, rx: 7.1, rz: 4.7, oz: -0.15 },
+    { y: 3.4, rx: 7.25, rz: 4.75, oz: 0.0 },
+    { y: 5.6, rx: 6.65, rz: 4.45, oz: 0.05 },
+  ], 16);
+  torso.add(part(pelvisGeo, M.pants));
+  torso.add(rbox(13.8, 2.1, 9.3, 0.8, M.strap, 0, 5.2, 0.05));
+  torso.add(rbox(2.6, 2.3, 1.2, 0.3, M.pouch, 0, 5.2, 4.6));
+  const shirtGeo = loftGeo([
+    { y: 5.2, rx: 6.55, rz: 4.35, oz: 0.05 },
+    { y: 9.2, rx: 7.05, rz: 4.65, oz: 0.12 },
+    { y: 14.0, rx: 8.15, rz: 5.25, oz: 0.25 },
+    { y: 18.2, rx: 8.85, rz: 5.35, oz: 0.15 },
+    { y: 20.8, rx: 7.80, rz: 4.55, oz: -0.05 },
+    { y: 22.4, rx: 4.20, rz: 3.35, oz: -0.15 },
+    { y: 23.4, rx: 3.05, rz: 2.85, oz: -0.15 },
+  ], 18, (th, v) => {
+    const pec = Math.exp(-Math.pow((v - 0.58) * 4.5, 2)) * Math.pow(Math.max(0, Math.cos(th)), 2) * 0.45;
+    const spine = -Math.exp(-Math.pow((Math.abs(th) - Math.PI) * 3.5, 2)) * 0.28;
+    const fold = Math.sin(v * 20 + th * 3) * 0.07;
+    return { dr: pec + spine + fold };
+  });
+  torso.add(part(shirtGeo, M.top));
+  if (team === 'CT') {
+    torso.add(rbox(11.4, 11.2, 1.8, 0.7, M.plate, 0, 14.5, 5.2, -0.05));
+    torso.add(rbox(8.4, 3.0, 1.7, 0.5, M.plate, 0, 19.6, 4.75, -0.18));
+    torso.add(rbox(11.2, 11.6, 1.9, 0.7, M.plate, 0, 14.8, -4.9, 0.05));
+    torso.add(rbox(16.6, 4.6, 9.8, 1.2, M.vest, 0, 11.6, 0.1));
+    for (const s of [-1, 1]) torso.add(rbox(2.5, 2.0, 8.6, 0.6, M.vest, s * 4.6, 21.6, 0.1));
+    for (let i = -1; i <= 1; i++) {
+      torso.add(rbox(3.4, 5.2, 1.8, 0.5, M.pouch, i * 3.7, 11.8, 6.35));
+      torso.add(rbox(2.8, 1.6, 1.3, 0.3, M.strap, i * 3.7, 14.9, 6.35));
+    }
+    torso.add(rbox(5.6, 2.4, 0.8, 0.25, M.patch, 0, 17.6, 6.1, -0.05));
+    torso.add(rbox(2.4, 4.2, 1.6, 0.4, M.rail, -4.8, 18.4, 5.4));
+    torso.add(rbox(9.2, 9.4, 2.8, 1.1, M.pouch, 0, 15.2, -6.3));
+  } else {
+    torso.add(rbox(12.2, 7.2, 1.7, 0.7, M.vest, 0, 12.2, 5.25));
+    torso.add(rbox(16.2, 3.6, 9.6, 1.0, M.vest, 0, 11.4, 0.1));
+    for (let i = -1; i <= 1; i++) torso.add(rbox(3.5, 5.6, 2.1, 0.6, M.pouch, i * 3.8, 11.8, 6.3));
+    torso.add(rbox(2.1, 13.8, 1.1, 0.35, M.strap, -0.4, 15.8, 5.15, -0.06, 0, 0.56));
+    torso.add(rbox(2.1, 13.8, 1.1, 0.35, M.strap, -0.4, 15.8, -4.95, 0.06, 0, -0.56));
+    const scarf = part(new THREE.TorusGeometry(3.35, 0.95, 7, 16), M.shemagh, 0, 22.4, 0.05);
+    scarf.rotation.x = Math.PI / 2 + 0.10; torso.add(scarf);
+    torso.add(rbox(4.2, 3.4, 1.1, 0.5, M.shemagh, 0.2, 20.1, 4.75, -0.15, 0, 0.10));
+    torso.add(rbox(9.6, 9.2, 3.6, 1.4, M.plate, 0, 14.4, -6.2));
+  }
+  compactBone(torso);
+
+  const neck = new THREE.Group(); neck.position.set(0, 22.6, -0.1); torso.add(neck);
+  const neckGeo = loftGeo([
+    { y: -0.8, rx: 2.95, rz: 2.85, oz: -0.05 },
+    { y: 1.4, rx: 2.45, rz: 2.45, oz: 0.05 },
+    { y: 3.4, rx: 2.35, rz: 2.40, oz: 0.15 },
+  ], 14);
+  neck.add(part(neckGeo, M.skin));
+  neck.add(part(buildHumanHeadGeo('human'), M.face));
+  const noseGeo = loftGeo([
+    { y: 6.0, rx: 0.68, rz: 0.85, oz: 4.45 },
+    { y: 6.5, rx: 0.56, rz: 1.05, oz: 4.72 },
+    { y: 7.7, rx: 0.42, rz: 0.72, oz: 4.55 },
+    { y: 8.8, rx: 0.46, rz: 0.55, oz: 4.42 },
+  ], 10);
+  neck.add(part(noseGeo, M.skin));
+  for (const s of [-1, 1]) {
+    const ear = new THREE.SphereGeometry(1, 8, 8);
+    ear.scale(0.45, 1.25, 0.82);
+    neck.add(part(ear, M.skin, s * 4.08, 7.4, -0.15));
+  }
+  if (team === 'CT') {
+    const helmDome = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.54);
+    helmDome.scale(4.55, 4.75, 5.15);
+    neck.add(part(helmDome, M.helmet, 0, 9.1, -0.12, -0.10));
+    neck.add(rbox(2.0, 1.8, 1.1, 0.3, M.rail, 0, 10.6, 4.75, -0.15));
+    for (const s of [-1, 1]) {
+      neck.add(rbox(0.7, 1.1, 4.2, 0.25, M.rail, s * 4.35, 9.6, 0.6, 0.12));
+      const cup = new THREE.CylinderGeometry(1.55, 1.55, 1.3, 12); cup.rotateZ(Math.PI / 2);
+      neck.add(part(cup, M.headset, s * 4.45, 7.35, -0.15));
+      neck.add(rbox(0.32, 4.2, 0.45, 0.1, M.strap, s * 3.7, 5.4, 1.2, 0.32, 0, -s * 0.22));
+    }
+    neck.add(rbox(2.2, 0.55, 0.7, 0.2, M.strap, 0, 2.55, 1.95));
+    neck.add(rbox(7.4, 1.9, 1.4, 0.55, M.goggleFrame, 0, 10.55, 4.45, -0.18));
+    neck.add(rbox(6.6, 1.3, 0.6, 0.35, M.goggleLens, 0, 10.55, 4.95, -0.18));
+    neck.add(rbox(0.3, 0.3, 3.6, 0.1, M.rail, -3.1, 5.4, 2.1, 0.25, 0.48, 0));
+    neck.add(rbox(0.65, 0.55, 0.85, 0.2, M.rail, -1.8, 4.8, 3.9));
+  } else {
+    const hairCap = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.50);
+    hairCap.scale(4.34, 4.58, 5.14);
+    neck.add(part(hairCap, M.hair, 0, 9.2, -0.14, -0.10));
+    const bandRing = new THREE.CylinderGeometry(4.32, 4.36, 1.5, 20, 1, true);
+    bandRing.scale(1.02, 1, 1.18);
+    neck.add(part(bandRing, M.bandana, 0, 9.85, 0.04, 0.05));
+    neck.add(part(new THREE.SphereGeometry(1.05, 8, 7), M.bandana, 0, 9.3, -5.0));
+    neck.add(rbox(0.9, 3.4, 0.45, 0.2, M.bandana, -0.7, 7.6, -5.2, 0.22, 0, 0.24));
+    neck.add(rbox(0.9, 3.1, 0.45, 0.2, M.bandana, 0.8, 7.8, -5.15, 0.18, 0, -0.26));
+  }
+  compactBone(neck);
+
+  const makeArm = (side) => {
+    const sh = new THREE.Group(); sh.position.set(side * 7.65, 19.6, 0.15); torso.add(sh);
+    const deltoid = new THREE.SphereGeometry(1, 12, 10);
+    deltoid.scale(2.85, 3.05, 2.95);
+    sh.add(part(deltoid, M.top, 0, -0.2, 0));
+    const upperGeo = loftGeo([
+      { y: -0.2, rx: 2.75, rz: 2.90 },
+      { y: -3.2, rx: 2.68, rz: 2.92, oz: 0.14 },
+      { y: -6.4, rx: 2.48, rz: 2.72, oz: 0.12 },
+      { y: -9.8, rx: 2.15, rz: 2.28 },
+    ], 13, (th, v) => ({ dr: Math.sin(v * 16 + th * 2) * 0.05 }));
+    sh.add(part(upperGeo, M.top));
+    const fore = new THREE.Group(); fore.position.set(0, -9.6, 0); sh.add(fore);
+    if (team === 'T') {
+      const cuffGeo = loftGeo([{ y: 0.8, rx: 2.55, rz: 2.65 }, { y: -2.1, rx: 2.62, rz: 2.72 }], 12);
+      fore.add(part(cuffGeo, M.top));
+      const bareFore = loftGeo([
+        { y: -1.8, rx: 2.38, rz: 2.50, oz: 0.08 },
+        { y: -4.2, rx: 2.32, rz: 2.45, oz: 0.12 },
+        { y: -7.2, rx: 1.82, rz: 1.98 },
+        { y: -9.5, rx: 1.56, rz: 1.72 },
+      ], 12);
+      fore.add(part(bareFore, M.skin));
+      fore.add(rbox(3.4, 1.3, 3.7, 0.5, M.strap, 0, -8.8, 0));
+    } else {
+      const sleeveFore = loftGeo([
+        { y: 0.8, rx: 2.42, rz: 2.52 },
+        { y: -3.2, rx: 2.48, rz: 2.60, oz: 0.08 },
+        { y: -6.8, rx: 2.02, rz: 2.15 },
+        { y: -9.5, rx: 1.75, rz: 1.88 },
+      ], 12, (th, v) => ({ dr: Math.sin(v * 20 + th * 2) * 0.07 }));
+      fore.add(part(sleeveFore, M.top));
+      fore.add(rbox(3.5, 3.2, 1.6, 0.6, M.vest, 0, -0.8, -1.8));
+      fore.add(rbox(3.7, 1.2, 3.9, 0.5, M.gloves, 0, -9.2, 0));
+    }
+    fore.add(rbox(2.15, 2.85, 2.95, 0.65, M.gloves, 0, -10.8, 0.25));
+    const fingerMat = team === 'T' ? M.skin : M.gloves;
+    fore.add(rbox(0.85, 2.1, 0.95, 0.35, fingerMat, -side * 0.85, -10.7, 1.55, -0.45, 0, side * 0.25));
+    for (let f = 0; f < 4; f++) {
+      fore.add(rbox(0.75, 2.15, 0.72, 0.3, fingerMat, 0, -12.35, 1.22 - f * 0.74, 0.35, 0, side * 0.28));
+    }
+    compactBone(sh); compactBone(fore);
+    return [sh, fore];
+  };
+  const [armR, foreR] = makeArm(1);
+  const [armL, foreL] = makeArm(-1);
+  return buildSkinnedTemplate(key, body, [legs[0], legs[1], legs[2], legs[3], torso, neck, armR, foreR, armL, foreL], [3.4, 13.4, 8.2]);
+}
+
 export class RealisticCharacterModel {
   constructor(team) {
     this.team = team;
     this.style = 'realistic';
-    const M = realisticMats(team);
     this.root = new THREE.Group();
     this.body = new THREE.Group(); this.root.add(this.body);
-
-    // ==================== 1. 解剖级双腿与战术军靴 ====================
-    this.legs = [];
-    for (const side of [-1, 1]) {
-      const hip = new THREE.Group(); hip.position.set(side * 4.05, 35.5, 0);
-      // 大腿放样：臀大肌/髋关节球头 → 股四头肌前隆 → 膝盖自然收窄，加裤褶起伏
-      const thighGeo = loftGeo([
-        { y: 1.6, rx: 3.7, rz: 3.9, oz: -0.2 },
-        { y: -1.5, rx: 4.15, rz: 4.35, oz: -0.1 },
-        { y: -6.5, rx: 3.95, rz: 4.15, oz: 0.22 },
-        { y: -11.5, rx: 3.45, rz: 3.60, oz: 0.12 },
-        { y: -15.8, rx: 2.95, rz: 3.05, oz: 0.0 },
-        { y: -17.0, rx: 2.75, rz: 2.85, oz: 0.0 },
-      ], 14, (th, v) => ({ dr: Math.sin(v * 22 + th * 2) * 0.08 }));
-      hip.add(part(thighGeo, M.pants));
-      // 大腿侧战术快拔枪套 / 工装侧袋
-      if (team === 'CT' && side > 0) {
-        hip.add(rbox(2.1, 6.2, 4.2, 0.7, M.vest, side * 3.85, -7.2, 0.2));
-        hip.add(rbox(8.5, 1.3, 8.7, 0.4, M.strap, 0, -6.8, 0));
-      } else {
-        hip.add(rbox(1.8, 6.0, 4.6, 0.7, M.pants, side * 3.65, -7.5, 0.1));
-      }
-
-      const knee = new THREE.Group(); knee.position.set(0, -16.5, 0); hip.add(knee);
-      // 小腿放样：膝关节 → 腓肠肌（小腿肚向后饱满隆起）→ 纤细人体脚踝（告别圆柱木桩腿）
-      const calfGeo = loftGeo([
-        { y: 1.0, rx: 2.85, rz: 2.95, oz: 0.05 },
-        { y: -1.8, rx: 2.95, rz: 3.05, oz: 0.0 },
-        { y: -4.8, rx: 3.08, rz: 3.35, oz: -0.36 }, // 小腿肚后隆
-        { y: -8.8, rx: 2.55, rz: 2.75, oz: -0.18 },
-        { y: -12.4, rx: 2.12, rz: 2.28, oz: -0.05 }, // 纤细脚踝
-        { y: -14.2, rx: 2.05, rz: 2.20, oz: 0.0 },
-      ], 14, (th, v) => ({ dr: Math.sin(v * 18 - th) * 0.06 }));
-      knee.add(part(calfGeo, M.pants));
-      // 弧形护膝
-      knee.add(rbox(5.2, 4.2, 2.2, 0.9, team === 'CT' ? M.vest : M.plate, 0, -0.2, 2.45, 0.08));
-      // 塑形战术作战靴（靴筒、后跟包裹、倾斜鞋背、圆润鞋头、防滑厚底，靴底精确落在 y=-19.0 即地面 0）
-      const bootUpper = loftGeo([
-        { y: -18.2, rx: 2.55, rz: 4.9, oz: 1.55 },
-        { y: -16.6, rx: 2.50, rz: 4.6, oz: 1.35 },
-        { y: -14.8, rx: 2.32, rz: 3.1, oz: 0.35 },
-        { y: -12.6, rx: 2.38, rz: 2.55, oz: -0.05 },
-      ], 14);
-      knee.add(part(bootUpper, M.boots));
-      knee.add(rbox(5.2, 1.1, 10.2, 0.45, M.sole, 0, -18.45, 1.55));
-
-      compactBone(hip); compactBone(knee);
-      this.body.add(hip);
-      this.legs.push({ hip, knee });
-    }
-
-    // ==================== 2. 解剖级人体躯干（骨盆→收腰→倒三角胸廓→斜方肌）====================
-    this.torso = new THREE.Group(); this.torso.position.set(0, 36, 0); this.body.add(this.torso);
-    // 骨盆与臀部无缝衔接底座（消除双腿根部空隙）
-    const pelvisGeo = loftGeo([
-      { y: -2.8, rx: 5.4, rz: 4.1, oz: -0.25 },
-      { y: 0.0, rx: 7.1, rz: 4.7, oz: -0.15 },
-      { y: 3.4, rx: 7.25, rz: 4.75, oz: 0.0 },
-      { y: 5.6, rx: 6.65, rz: 4.45, oz: 0.05 },
-    ], 16);
-    this.torso.add(part(pelvisGeo, M.pants));
-    // 战术腰带与金属扣
-    this.torso.add(rbox(13.8, 2.1, 9.3, 0.8, M.strap, 0, 5.2, 0.05));
-    this.torso.add(rbox(2.6, 2.3, 1.2, 0.3, M.pouch, 0, 5.2, 4.6));
-
-    // 上半身人体胸腔放样：自然收腰 → 宽阔胸大肌/背阔肌倒三角 → 锁骨与斜方肌自然斜肩
-    const shirtGeo = loftGeo([
-      { y: 5.2, rx: 6.55, rz: 4.35, oz: 0.05 },  // 腰部收窄
-      { y: 9.2, rx: 7.05, rz: 4.65, oz: 0.12 },  // 下肋
-      { y: 14.0, rx: 8.15, rz: 5.25, oz: 0.25 }, // 胸肌与背阔肌中段
-      { y: 18.2, rx: 8.85, rz: 5.35, oz: 0.15 }, // 上胸与肩关节宽度
-      { y: 20.8, rx: 7.80, rz: 4.55, oz: -0.05 }, // 锁骨与三角肌上沿
-      { y: 22.4, rx: 4.20, rz: 3.35, oz: -0.15 }, // 斜方肌斜坡
-      { y: 23.4, rx: 3.05, rz: 2.85, oz: -0.15 }, // 领口
-    ], 18, (th, v) => {
-      // 胸肌前隆 + 背阔肌沟壑 + 自然衣褶
-      const pec = Math.exp(-Math.pow((v - 0.58) * 4.5, 2)) * Math.pow(Math.max(0, Math.cos(th)), 2) * 0.45;
-      const spine = -Math.exp(-Math.pow((Math.abs(th) - Math.PI) * 3.5, 2)) * 0.28;
-      const fold = Math.sin(v * 20 + th * 3) * 0.07;
-      return { dr: pec + spine + fold };
-    });
-    this.torso.add(part(shirtGeo, M.top));
-
-    if (team === 'CT') {
-      // CT 贴身切角 SAPI 防弹插板背心（不再是臃肿大方块，贴合胸廓弧度）
-      this.torso.add(rbox(11.4, 11.2, 1.8, 0.7, M.plate, 0, 14.5, 5.2, -0.05));
-      this.torso.add(rbox(8.4, 3.0, 1.7, 0.5, M.plate, 0, 19.6, 4.75, -0.18)); // 插板上切角
-      this.torso.add(rbox(11.2, 11.6, 1.9, 0.7, M.plate, 0, 14.8, -4.9, 0.05)); // 背板
-      this.torso.add(rbox(16.6, 4.6, 9.8, 1.2, M.vest, 0, 11.6, 0.1)); // 侧围腰封
-      // 双肩防弹背心肩带 + 左肩战术电台与天线
-      for (const s of [-1, 1]) this.torso.add(rbox(2.5, 2.0, 8.6, 0.6, M.vest, s * 4.6, 21.6, 0.1));
-      for (let i = -1; i <= 1; i++) {
-        this.torso.add(rbox(3.4, 5.2, 1.8, 0.5, M.pouch, i * 3.7, 11.8, 6.35));
-        this.torso.add(rbox(2.8, 1.6, 1.3, 0.3, M.strap, i * 3.7, 14.9, 6.35)); // 露出弹匣底盖
-      }
-      this.torso.add(rbox(5.6, 2.4, 0.8, 0.25, M.patch, 0, 17.6, 6.1, -0.05)); // 胸前识别章
-      this.torso.add(rbox(2.4, 4.2, 1.6, 0.4, M.rail, -4.8, 18.4, 5.4)); // 肩部电台
-      this.torso.add(rbox(9.2, 9.4, 2.8, 1.1, M.pouch, 0, 15.2, -6.3)); // 战术水袋背囊
-    } else {
-      // T 轻量化沙漠胸挂 + 贴身斜跨弹药带 + 围巾领口
-      this.torso.add(rbox(12.2, 7.2, 1.7, 0.7, M.vest, 0, 12.2, 5.25));
-      this.torso.add(rbox(16.2, 3.6, 9.6, 1.0, M.vest, 0, 11.4, 0.1));
-      for (let i = -1; i <= 1; i++) this.torso.add(rbox(3.5, 5.6, 2.1, 0.6, M.pouch, i * 3.8, 11.8, 6.3));
-      // 贴合前胸与后背的斜跨皮质武装带
-      this.torso.add(rbox(2.1, 13.8, 1.1, 0.35, M.strap, -0.4, 15.8, 5.15, -0.06, 0, 0.56));
-      this.torso.add(rbox(2.1, 13.8, 1.1, 0.35, M.strap, -0.4, 15.8, -4.95, 0.06, 0, -0.56));
-      // 颈肩沙漠方格头巾围脖（Shemagh）
-      const scarf = part(new THREE.TorusGeometry(3.35, 0.95, 7, 16), M.shemagh, 0, 22.4, 0.05);
-      scarf.rotation.x = Math.PI / 2 + 0.10; this.torso.add(scarf);
-      this.torso.add(rbox(4.2, 3.4, 1.1, 0.5, M.shemagh, 0.2, 20.1, 4.75, -0.15, 0, 0.10));
-      this.torso.add(rbox(9.6, 9.2, 3.6, 1.4, M.plate, 0, 14.4, -6.2));
-    }
-    compactBone(this.torso);
-
-    // ==================== 3. 写实人体头雕、立体五官与阵营头饰 ====================
-    this.neck = new THREE.Group(); this.neck.position.set(0, 22.6, -0.1); this.torso.add(this.neck);
-    // 胸锁乳突肌颈部放样
-    const neckGeo = loftGeo([
-      { y: -0.8, rx: 2.95, rz: 2.85, oz: -0.05 },
-      { y: 1.4, rx: 2.45, rz: 2.45, oz: 0.05 },
-      { y: 3.4, rx: 2.35, rz: 2.40, oz: 0.15 },
-    ], 14);
-    this.neck.add(part(neckGeo, M.skin));
-
-    // 真实人类头骨与面庞（带绘制的浓眉、眼白、虹膜、瞳孔、眼神光、唇线与胡茬阴影）
-    this.neck.add(part(buildHumanHeadGeo('human'), M.face));
-    // 3D 立体高挺鼻梁与鼻尖
-    const noseGeo = loftGeo([
-      { y: 6.0, rx: 0.68, rz: 0.85, oz: 4.45 },
-      { y: 6.5, rx: 0.56, rz: 1.05, oz: 4.72 }, // 鼻尖突出
-      { y: 7.7, rx: 0.42, rz: 0.72, oz: 4.55 },
-      { y: 8.8, rx: 0.46, rz: 0.55, oz: 4.42 }, // 山根连眉弓
-    ], 10);
-    this.neck.add(part(noseGeo, M.skin));
-    // 双侧立体人耳（T 完整露出，CT 被战术拾音耳机自然包裹）
-    for (const s of [-1, 1]) {
-      const ear = new THREE.SphereGeometry(1, 8, 8);
-      ear.scale(0.45, 1.25, 0.82);
-      this.neck.add(part(ear, M.skin, s * 4.08, 7.4, -0.15));
-    }
-
-    if (team === 'CT') {
-      // CT：Ops-Core FAST 高切防弹头盔（露出真实人脸五官与炯炯眼神！）+ 额前上翻战术风镜 + ComTac 拾音耳机与麦克风
-      const helmDome = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.54);
-      helmDome.scale(4.55, 4.75, 5.15);
-      this.neck.add(part(helmDome, M.helmet, 0, 9.1, -0.12, -0.10));
-      // 头盔前沿与侧导轨、夜视仪底座
-      this.neck.add(rbox(2.0, 1.8, 1.1, 0.3, M.rail, 0, 10.6, 4.75, -0.15));
-      for (const s of [-1, 1]) {
-        this.neck.add(rbox(0.7, 1.1, 4.2, 0.25, M.rail, s * 4.35, 9.6, 0.6, 0.12));
-        // Peltor ComTac 战术降噪拾音耳罩
-        const cup = new THREE.CylinderGeometry(1.55, 1.55, 1.3, 12); cup.rotateZ(Math.PI / 2);
-        this.neck.add(part(cup, M.headset, s * 4.45, 7.35, -0.15));
-        // 下颌头盔固定带（贴合脸颊两侧）
-        this.neck.add(rbox(0.32, 4.2, 0.45, 0.1, M.strap, s * 3.7, 5.4, 1.2, 0.32, 0, -s * 0.22));
-      }
-      this.neck.add(rbox(2.2, 0.55, 0.7, 0.2, M.strap, 0, 2.55, 1.95)); // 下巴托
-      // 额前上翻固定在头盔上的战术防风镜（清晰露出下方真人眉毛、双眼与鼻梁）
-      this.neck.add(rbox(7.4, 1.9, 1.4, 0.55, M.goggleFrame, 0, 10.55, 4.45, -0.18));
-      this.neck.add(rbox(6.6, 1.3, 0.6, 0.35, M.goggleLens, 0, 10.55, 4.95, -0.18));
-      // 左耳延伸至嘴角的战术软管麦克风
-      this.neck.add(rbox(0.3, 0.3, 3.6, 0.1, M.rail, -3.1, 5.4, 2.1, 0.25, 0.48, 0));
-      this.neck.add(rbox(0.65, 0.55, 0.85, 0.2, M.rail, -1.8, 4.8, 3.9));
-    } else {
-      // T：短发颅顶 + 贴合椭圆头围的暗红战术头带（脑后飘带结）+ 完整露出真人面庞与胡茬五官
-      const hairCap = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.50);
-      hairCap.scale(4.34, 4.58, 5.14);
-      this.neck.add(part(hairCap, M.hair, 0, 9.2, -0.14, -0.10));
-      // 椭圆额头战术绑带（Bandana）完全包裹前额与太阳穴
-      const bandRing = new THREE.CylinderGeometry(4.32, 4.36, 1.5, 20, 1, true);
-      bandRing.scale(1.02, 1, 1.18);
-      this.neck.add(part(bandRing, M.bandana, 0, 9.85, 0.04, 0.05));
-      this.neck.add(part(new THREE.SphereGeometry(1.05, 8, 7), M.bandana, 0, 9.3, -5.0));
-      this.neck.add(rbox(0.9, 3.4, 0.45, 0.2, M.bandana, -0.7, 7.6, -5.2, 0.22, 0, 0.24));
-      this.neck.add(rbox(0.9, 3.1, 0.45, 0.2, M.bandana, 0.8, 7.8, -5.15, 0.18, 0, -0.26));
-    }
-    compactBone(this.neck);
-
-    // ==================== 4. 解剖级肌肉手臂、无缝球形肩关节、手腕与五指手掌 ====================
-    const makeArm = (side) => {
-      const sh = new THREE.Group(); sh.position.set(side * 7.65, 19.6, 0.15); this.torso.add(sh);
-      // 肩关节中心三角肌球头（无论手臂如何大幅度旋转，肩窝永远圆润无缝连接）
-      const deltoid = new THREE.SphereGeometry(1, 12, 10);
-      deltoid.scale(2.85, 3.05, 2.95);
-      sh.add(part(deltoid, M.top, 0, -0.2, 0));
-      // 上臂放样：三角肌 → 肱二头肌/肱三头肌隆起 → 肘部收窄
-      const upperGeo = loftGeo([
-        { y: -0.2, rx: 2.75, rz: 2.90 },
-        { y: -3.2, rx: 2.68, rz: 2.92, oz: 0.14 },
-        { y: -6.4, rx: 2.48, rz: 2.72, oz: 0.12 },
-        { y: -9.8, rx: 2.15, rz: 2.28 },
-      ], 13, (th, v) => ({ dr: Math.sin(v * 16 + th * 2) * 0.05 }));
-      sh.add(part(upperGeo, M.top));
-
-      const fore = new THREE.Group(); fore.position.set(0, -9.6, 0); sh.add(fore);
-      if (team === 'T') {
-        // T：挽起袖口 + 裸露健硕真人小臂肌肉线条（肱桡肌渐变纤细手腕）+ 战术护腕 + 半指手套露出真人手指
-        const cuffGeo = loftGeo([
-          { y: 0.8, rx: 2.55, rz: 2.65 },
-          { y: -2.1, rx: 2.62, rz: 2.72 },
-        ], 12);
-        fore.add(part(cuffGeo, M.top));
-        const bareFore = loftGeo([
-          { y: -1.8, rx: 2.38, rz: 2.50, oz: 0.08 },
-          { y: -4.2, rx: 2.32, rz: 2.45, oz: 0.12 },
-          { y: -7.2, rx: 1.82, rz: 1.98 },
-          { y: -9.5, rx: 1.56, rz: 1.72 }, // 真实纤细人类手腕
-        ], 12);
-        fore.add(part(bareFore, M.skin));
-        fore.add(rbox(3.4, 1.3, 3.7, 0.5, M.strap, 0, -8.8, 0)); // 战术腕表/护腕
-      } else {
-        // CT：修身作战服长袖 + 弧形护肘 + 魔术贴收紧手腕袖口
-        const sleeveFore = loftGeo([
-          { y: 0.8, rx: 2.42, rz: 2.52 },
-          { y: -3.2, rx: 2.48, rz: 2.60, oz: 0.08 },
-          { y: -6.8, rx: 2.02, rz: 2.15 },
-          { y: -9.5, rx: 1.75, rz: 1.88 },
-        ], 12, (th, v) => ({ dr: Math.sin(v * 20 + th * 2) * 0.07 }));
-        fore.add(part(sleeveFore, M.top));
-        fore.add(rbox(3.5, 3.2, 1.6, 0.6, M.vest, 0, -0.8, -1.8)); // 护肘
-        fore.add(rbox(3.7, 1.2, 3.9, 0.5, M.gloves, 0, -9.2, 0));
-      }
-      // 人体手掌、虎口拇指与自然弯曲持枪四指（告别方块连指手套）
-      fore.add(rbox(2.15, 2.85, 2.95, 0.65, M.gloves, 0, -10.8, 0.25));
-      const fingerMat = team === 'T' ? M.skin : M.gloves;
-      fore.add(rbox(0.85, 2.1, 0.95, 0.35, fingerMat, -side * 0.85, -10.7, 1.55, -0.45, 0, side * 0.25)); // 拇指
-      for (let f = 0; f < 4; f++) {
-        fore.add(rbox(0.75, 2.15, 0.72, 0.3, fingerMat, 0, -12.35, 1.22 - f * 0.74, 0.35, 0, side * 0.28));
-      }
-
-      compactBone(sh); compactBone(fore);
-      return [sh, fore];
-    };
-    [this.armR, this.foreR] = makeArm(1);
-    [this.armL, this.foreL] = makeArm(-1);
-
-    this.gunMount = new THREE.Group();
-    this.gunMount.position.set(3.4, 13.4, 8.2);
-    this.torso.add(this.gunMount);
+    attachSkinnedTemplate(this, getRealisticTemplate(team));
     this.gunKey = null; this.gun = null;
     this.isKnife = false;
-
     this.walkPhase = Math.random() * 6.28;
     this.breathT = Math.random() * 6.28;
     this.deathT = -1;
@@ -715,8 +759,9 @@ export class RealisticCharacterModel {
 
     // 真实战术侧身抵肩姿态（Bladed Stance）：胸廓微侧 14°、头部反向回正贴腮瞄准、呼吸微动
     const bladeYaw = this.isKnife ? -0.34 : -0.24;
+    const fl = s.flinch || 0;
     this.torso.position.y = 36 - duck * 17.8 + bounce + breath * 0.12;
-    this.torso.rotation.x = 0.07 + duck * 0.22 + runAmt * 0.06 + breath * 0.012;
+    this.torso.rotation.x = 0.07 + duck * 0.22 + runAmt * 0.06 + breath * 0.012 - fl * 0.22;
     this.torso.rotation.y = bladeYaw + swing * 0.11;
     this.torso.rotation.z = swing * 0.035;
 
@@ -743,8 +788,8 @@ export class RealisticCharacterModel {
       this.gunMount.rotation.set(-pitch, -bladeYaw * 0.85, 0);
     }
 
-    // 头部反旋回正盯住正前方准星目标，带贴腮微倾
-    this.neck.rotation.set(-pitch * 0.72 - 0.05, -bladeYaw * 0.92, -0.04);
+    // 头部反旋回正盯住正前方准星目标，带贴腮微倾与受击仰头硬直
+    this.neck.rotation.set(-pitch * 0.72 - 0.05 + fl * 0.28, -bladeYaw * 0.92, -0.04);
   }
 
   resetPose() {
@@ -755,6 +800,7 @@ export class RealisticCharacterModel {
 
   dispose() {
     this.setWeapon(null);
+    this.skeleton?.dispose?.();
     this.root.traverse(o => { if (o.isMesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose(); });
   }
 }
@@ -784,42 +830,50 @@ export function hitboxes(p) {
 }
 
 export function rayPlayer(p, ox, oy, oz, dx, dy, dz, maxT) {
-  const cx = p.pos.x, cy = p.pos.y + p.height / 2, cz = p.pos.z;
+  const cx = p.pos.x, cy = p.pos.y + p.height * 0.5, cz = p.pos.z;
   const lx = cx - ox, ly = cy - oy, lz = cz - oz;
   const tc = lx * dx + ly * dy + lz * dz;
   const d2 = lx * lx + ly * ly + lz * lz - tc * tc;
-  if (d2 > 50 * 50 || tc < -50) return null;
+  if (d2 > 2500 || tc < -50) return null;
   const s = Math.sin(p.yaw), c = Math.cos(p.yaw);
   const lox = (ox - p.pos.x) * c - (oz - p.pos.z) * s;
   const loz = -((ox - p.pos.x) * s + (oz - p.pos.z) * c);
   const loy = oy - p.pos.y;
   const ldx = dx * c - dz * s, ldz = -(dx * s + dz * c);
-  const hb = hitboxes(p);
+  const h = p.height, d = p.duck;
+  const hipY = 36 - d * 18;
+  const chestTop = hipY + 26, chestBot = hipY + 12;
+  const headY = h - 7 - d * 0.5;
   let best = maxT, group = null;
   {
-    const hx = -lox, hy = hb.headY - loy, hz = 1 - loz;
+    const hx = -lox, hy = headY - loy, hz = 1 - loz;
     const t = hx * ldx + hy * dy + hz * ldz;
     const dd = hx * hx + hy * hy + hz * hz - t * t;
-    if (dd < hb.headR * hb.headR) {
-      const th = t - Math.sqrt(hb.headR * hb.headR - dd);
+    if (dd < 38.44) {
+      const th = t - Math.sqrt(38.44 - dd);
       if (th > 0 && th < best) { best = th; group = 'head'; }
     }
   }
-  for (const b of hb.boxes) {
-    const t = slab(lox, loy, loz, ldx, dy, ldz, b.min, b.max);
-    if (t !== null && t < best) { best = t; group = b.g; }
-  }
+  let t;
+  t = slabBox(lox, loy, loz, ldx, dy, ldz, -9.5, chestBot, -6.5, 9.5, chestTop, 6.5);
+  if (t !== null && t < best) { best = t; group = 'chest'; }
+  t = slabBox(lox, loy, loz, ldx, dy, ldz, -8.5, hipY, -6, 8.5, chestBot, 6);
+  if (t !== null && t < best) { best = t; group = 'stomach'; }
+  t = slabBox(lox, loy, loz, ldx, dy, ldz, -8.5, 0, -6, 8.5, hipY, 6);
+  if (t !== null && t < best) { best = t; group = 'leg'; }
+  t = slabBox(lox, loy, loz, ldx, dy, ldz, -13, chestBot - 2, -4, 13, chestTop - 2, 18);
+  if (t !== null && t < best) { best = t; group = 'arm'; }
   return group ? { t: best, group } : null;
 }
 
-function slab(ox, oy, oz, dx, dy, dz, mn, mx) {
+function slabBox(ox, oy, oz, dx, dy, dz, x0, y0, z0, x1, y1, z1) {
   let t0 = -Infinity, t1 = Infinity;
-  if (Math.abs(dx) < 1e-9) { if (ox < mn[0] || ox > mx[0]) return null; }
-  else { let a = (mn[0] - ox) / dx, b = (mx[0] - ox) / dx; if (a > b) { const t = a; a = b; b = t; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) return null; }
-  if (Math.abs(dy) < 1e-9) { if (oy < mn[1] || oy > mx[1]) return null; }
-  else { let a = (mn[1] - oy) / dy, b = (mx[1] - oy) / dy; if (a > b) { const t = a; a = b; b = t; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) return null; }
-  if (Math.abs(dz) < 1e-9) { if (oz < mn[2] || oz > mx[2]) return null; }
-  else { let a = (mn[2] - oz) / dz, b = (mx[2] - oz) / dz; if (a > b) { const t = a; a = b; b = t; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) return null; }
+  if (Math.abs(dx) < 1e-9) { if (ox < x0 || ox > x1) return null; }
+  else { let a = (x0 - ox) / dx, b = (x1 - ox) / dx; if (a > b) { const t = a; a = b; b = t; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) return null; }
+  if (Math.abs(dy) < 1e-9) { if (oy < y0 || oy > y1) return null; }
+  else { let a = (y0 - oy) / dy, b = (y1 - oy) / dy; if (a > b) { const t = a; a = b; b = t; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) return null; }
+  if (Math.abs(dz) < 1e-9) { if (oz < z0 || oz > z1) return null; }
+  else { let a = (z0 - oz) / dz, b = (z1 - oz) / dz; if (a > b) { const t = a; a = b; b = t; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) return null; }
   if (t1 < 0) return null;
   return t0 > 0 ? t0 : 0;
 }
@@ -829,7 +883,7 @@ export function eyePos(p, out = new THREE.Vector3()) {
 }
 export function headPos(p, out = new THREE.Vector3()) {
   const s = Math.sin(p.yaw), c = Math.cos(p.yaw);
-  const hb = hitboxes(p);
-  return out.set(p.pos.x - s, p.pos.y + hb.headY, p.pos.z - c);
+  const headY = p.height - 7 - p.duck * 0.5;
+  return out.set(p.pos.x - s, p.pos.y + headY, p.pos.z - c);
 }
 export const _unused = MOVE;

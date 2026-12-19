@@ -58,6 +58,7 @@ export class Effects {
     });
     const s = new THREE.Sprite(mat);
     s.visible = false;
+    s.matrixAutoUpdate = false;
     this.scene.add(s);
     return { s, additive, vel: new THREE.Vector3(), life: 1, t: 0, size0: 1, size1: 1, op0: 1, grav: 0, drag: 1 };
   }
@@ -80,6 +81,7 @@ export class Effects {
     mat.rotation = Math.random() * 6.28;
     p.s.position.copy(opts.pos);
     p.s.scale.setScalar(opts.size);
+    p.s.updateMatrix();
     p.s.renderOrder = opts.order || 2;
     p.s.visible = true;
     if (opts.vel) p.vel.copy(opts.vel); else p.vel.set(0, 0, 0);
@@ -254,6 +256,7 @@ export class Effects {
       p.vel.multiplyScalar(Math.exp(-p.drag * dt));
       p.s.position.addScaledVector(p.vel, dt);
       p.s.scale.setScalar(p.size0 + (p.size1 - p.size0) * Math.sqrt(k));
+      p.s.updateMatrix();
       p.s.material.opacity = p.op0 * (1 - k * k);
     }
     for (let i = this.tracers.length - 1; i >= 0; i--) {

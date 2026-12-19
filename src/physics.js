@@ -6,12 +6,20 @@ import { MOVE } from './config.js';
 
 const EPS = 0.03125;
 
+const GRID_N = 24;
+
 export class World {
   constructor() {
     this.boxes = [];
     this.cell = 256;
-    this.grid = new Map();
+    this._cells = new Array(GRID_N * GRID_N);
+    this._overflow = new Map();
+    this.grid = { get size() { return 0; } };
     this.stamp = 0;
+  }
+  _getCell(cx, cz) {
+    if (cx >= 0 && cx < GRID_N && cz >= 0 && cz < GRID_N) return this._cells[cz * GRID_N + cx];
+    return this._overflow.get(cx * 4096 + cz);
   }
   add(min, max, mat = 'stone', extra = {}) {
     const b = { min, max, mat, id: this.boxes.length, stamp: 0, ...extra };
@@ -19,9 +27,17 @@ export class World {
     const c = this.cell;
     for (let x = Math.floor(min[0] / c); x <= Math.floor(max[0] / c); x++)
       for (let z = Math.floor(min[2] / c); z <= Math.floor(max[2] / c); z++) {
-        const k = x * 4096 + z;
-        let arr = this.grid.get(k); if (!arr) this.grid.set(k, arr = []);
-        arr.push(b);
+        if (x >= 0 && x < GRID_N && z >= 0 && z < GRID_N) {
+          const idx = z * GRID_N + x;
+          let arr = this._cells[idx];
+          if (!arr) this._cells[idx] = arr = [];
+          arr.push(b);
+        } else {
+          const k = x * 4096 + z;
+          let arr = this._overflow.get(k);
+          if (!arr) this._overflow.set(k, arr = []);
+          arr.push(b);
+        }
       }
     return b;
   }
@@ -30,18 +46,24 @@ export class World {
     const s = ++this.stamp, c = this.cell;
     const x0 = Math.floor(minx / c), x1 = Math.floor(maxx / c), z0 = Math.floor(minz / c), z1 = Math.floor(maxz / c);
     for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
-      const arr = this.grid.get(x * 4096 + z); if (!arr) continue;
-      for (const b of arr) if (b.stamp !== s) { b.stamp = s; out.push(b); }
+      const arr = this._getCell(x, z); if (!arr) continue;
+      for (let i = 0; i < arr.length; i++) {
+        const b = arr[i];
+        if (b.stamp !== s) { b.stamp = s; out.push(b); }
+      }
     }
     return out;
   }
 
-  // 射线检测：2D 网格 DDA 步进 + 命中墙壁即刻提前终止（比全矩形框扫描快 15~40 倍）
+  // 射线检测：2D 网格 DDA 步进 + 预计算方向倒数 + 命中墙壁即刻提前终止
   raycast(ox, oy, oz, dx, dy, dz, maxT, ignore = null) {
     const c = this.cell;
     let cx = Math.floor(ox / c), cz = Math.floor(oz / c);
     const ex = ox + dx * maxT, ez = oz + dz * maxT;
     const endCx = Math.floor(ex / c), endCz = Math.floor(ez / c);
+    const ix = Math.abs(dx) < 1e-9 ? 0 : 1 / dx;
+    const iy = Math.abs(dy) < 1e-9 ? 0 : 1 / dy;
+    const iz = Math.abs(dz) < 1e-9 ? 0 : 1 / dz;
     const s = ++this.stamp;
     let best = maxT, hit = null, nx = 0, ny = 0, nz = 0;
 
@@ -51,14 +73,14 @@ export class World {
       const z0 = Math.min(cz, endCz), z1 = Math.max(cz, endCz);
       for (let x = x0; x <= x1; x++) {
         for (let z = z0; z <= z1; z++) {
-          const arr = this.grid.get(x * 4096 + z);
+          const arr = this._getCell(x, z);
           if (!arr) continue;
           for (let i = 0; i < arr.length; i++) {
             const b = arr[i];
             if (b.stamp === s) continue;
             b.stamp = s;
             if (b === ignore || b.noRay) continue;
-            const r = rayBox(ox, oy, oz, dx, dy, dz, b.min, b.max, best);
+            const r = rayBoxInv(ox, oy, oz, ix, iy, iz, b.min, b.max, best);
             if (r !== null && r.t < best) { best = r.t; hit = b; nx = r.nx; ny = r.ny; nz = r.nz; }
           }
         }
@@ -69,24 +91,24 @@ export class World {
     // 长距离射线：Amanatides & Woo 2D DDA 沿射线穿过的格子精确步进
     const stepX = dx > 1e-9 ? 1 : dx < -1e-9 ? -1 : 0;
     const stepZ = dz > 1e-9 ? 1 : dz < -1e-9 ? -1 : 0;
-    const tDeltaX = stepX !== 0 ? Math.abs(c / dx) : Infinity;
-    const tDeltaZ = stepZ !== 0 ? Math.abs(c / dz) : Infinity;
-    let tMaxX = stepX > 0 ? ((cx + 1) * c - ox) / dx : stepX < 0 ? (cx * c - ox) / dx : Infinity;
-    let tMaxZ = stepZ > 0 ? ((cz + 1) * c - oz) / dz : stepZ < 0 ? (cz * c - oz) / dz : Infinity;
+    const tDeltaX = stepX !== 0 ? Math.abs(c * ix) : Infinity;
+    const tDeltaZ = stepZ !== 0 ? Math.abs(c * iz) : Infinity;
+    let tMaxX = stepX > 0 ? ((cx + 1) * c - ox) * ix : stepX < 0 ? (cx * c - ox) * ix : Infinity;
+    let tMaxZ = stepZ > 0 ? ((cz + 1) * c - oz) * iz : stepZ < 0 ? (cz * c - oz) * iz : Infinity;
     let tEnter = 0;
     const rawSteps = Math.abs(endCx - cx) + Math.abs(endCz - cz) + 3;
     const maxSteps = Number.isFinite(rawSteps) ? Math.min(256, rawSteps) : 0;
 
     for (let step = 0; step < maxSteps; step++) {
       if (tEnter > best + 0.01) break;
-      const arr = this.grid.get(cx * 4096 + cz);
+      const arr = this._getCell(cx, cz);
       if (arr) {
         for (let i = 0; i < arr.length; i++) {
           const b = arr[i];
           if (b.stamp === s) continue;
           b.stamp = s;
           if (b === ignore || b.noRay) continue;
-          const r = rayBox(ox, oy, oz, dx, dy, dz, b.min, b.max, best);
+          const r = rayBoxInv(ox, oy, oz, ix, iy, iz, b.min, b.max, best);
           if (r !== null && r.t < best) { best = r.t; hit = b; nx = r.nx; ny = r.ny; nz = r.nz; }
         }
       }
@@ -100,30 +122,40 @@ export class World {
     return hit ? { t: best, box: hit, nx, ny, nz } : null;
   }
 
-  // 胶囊近似为 AABB 的扫掠检测（Minkowski 展开 + 射线）
+  // 胶囊近似为 AABB 的扫掠检测（扫掠包围盒早剪 + 预计算倒数 + Minkowski 展开）
   traceHull(sx, sy, sz, ex, ey, ez, hw, h) {
+    const minX = (sx < ex ? sx : ex) - hw, maxX = (sx > ex ? sx : ex) + hw;
+    const minY = sy < ey ? sy : ey, maxY = (sy > ey ? sy : ey) + h;
+    const minZ = (sz < ez ? sz : ez) - hw, maxZ = (sz > ez ? sz : ez) + hw;
     const cand = this._hcand || (this._hcand = []);
-    this.query(Math.min(sx, ex) - hw - 2, Math.min(sz, ez) - hw - 2, Math.max(sx, ex) + hw + 2, Math.max(sz, ez) + hw + 2, cand);
+    this.query(minX - 2, minZ - 2, maxX + 2, maxZ + 2, cand);
     const dx = ex - sx, dy = ey - sy, dz = ez - sz;
     const len = Math.hypot(dx, dy, dz);
     const res = this._tr || (this._tr = { fraction: 1, nx: 0, ny: 0, nz: 0, x: 0, y: 0, z: 0, box: null, startSolid: false });
     res.fraction = 1; res.nx = res.ny = res.nz = 0; res.box = null; res.startSolid = false;
     if (len < 1e-6) { res.x = sx; res.y = sy; res.z = sz; return res; }
-    const ux = dx / len, uy = dy / len, uz = dz / len;
+    const invLen = 1 / len;
+    const ux = dx * invLen, uy = dy * invLen, uz = dz * invLen;
+    const ix = Math.abs(ux) < 1e-9 ? 0 : 1 / ux;
+    const iy = Math.abs(uy) < 1e-9 ? 0 : 1 / uy;
+    const iz = Math.abs(uz) < 1e-9 ? 0 : 1 / uz;
     let best = len;
     const mn = this._mn || (this._mn = [0, 0, 0]), mx = this._mx || (this._mx = [0, 0, 0]);
-    for (const b of cand) {
+    for (let i = 0; i < cand.length; i++) {
+      const b = cand[i];
       if (b.noCollide) continue;
-      mn[0] = b.min[0] - hw; mn[1] = b.min[1] - h; mn[2] = b.min[2] - hw;
-      mx[0] = b.max[0] + hw; mx[1] = b.max[1]; mx[2] = b.max[2] + hw;
+      const bmn = b.min, bmx = b.max;
+      if (maxY < bmn[1] || minY > bmx[1] || maxX < bmn[0] || minX > bmx[0] || maxZ < bmn[2] || minZ > bmx[2]) continue;
+      mn[0] = bmn[0] - hw; mn[1] = bmn[1] - h; mn[2] = bmn[2] - hw;
+      mx[0] = bmx[0] + hw; mx[1] = bmx[1]; mx[2] = bmx[2] + hw;
       // 起点在内部：忽略（允许脱困）
       if (sx > mn[0] + EPS && sx < mx[0] - EPS && sy > mn[1] + EPS && sy < mx[1] - EPS && sz > mn[2] + EPS && sz < mx[2] - EPS) { res.startSolid = true; continue; }
-      const r = rayBox(sx, sy, sz, ux, uy, uz, mn, mx, best);
+      const r = rayBoxInv(sx, sy, sz, ix, iy, iz, mn, mx, best);
       if (r !== null && r.t < best) { best = r.t; res.nx = r.nx; res.ny = r.ny; res.nz = r.nz; res.box = b; }
     }
     if (res.box) {
       const t = Math.max(0, best - EPS);
-      res.fraction = t / len;
+      res.fraction = t * invLen;
       res.x = sx + ux * t; res.y = sy + uy * t; res.z = sz + uz * t;
     } else { res.x = ex; res.y = ey; res.z = ez; }
     return res;
@@ -132,7 +164,8 @@ export class World {
   hullFits(x, y, z, hw, h) {
     const cand = this._fcand || (this._fcand = []);
     this.query(x - hw, z - hw, x + hw, z + hw, cand);
-    for (const b of cand) {
+    for (let i = 0; i < cand.length; i++) {
+      const b = cand[i];
       if (b.noCollide) continue;
       if (x + hw > b.min[0] + EPS && x - hw < b.max[0] - EPS && y + h > b.min[1] + EPS && y < b.max[1] - EPS && z + hw > b.min[2] + EPS && z - hw < b.max[2] - EPS) return false;
     }
@@ -140,36 +173,43 @@ export class World {
   }
 }
 
-// 射线-AABB 板块法，返回进入点 t 及法线
+// 射线-AABB 板块法（预计算倒数版，0 表示轴向分量近零）
 const _r = { t: 0, nx: 0, ny: 0, nz: 0 };
-export function rayBox(ox, oy, oz, dx, dy, dz, mn, mx, maxT) {
+function rayBoxInv(ox, oy, oz, ix, iy, iz, mn, mx, maxT) {
   let tmin = -Infinity, tmax = Infinity, axis = -1, sign = 0;
-  // X
-  if (Math.abs(dx) < 1e-9) { if (ox <= mn[0] || ox >= mx[0]) return null; }
+  if (ix === 0) { if (ox <= mn[0] || ox >= mx[0]) return null; }
   else {
-    const inv = 1 / dx; let t1 = (mn[0] - ox) * inv, t2 = (mx[0] - ox) * inv, s = -1;
+    let t1 = (mn[0] - ox) * ix, t2 = (mx[0] - ox) * ix, s = -1;
     if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; s = 1; }
     if (t1 > tmin) { tmin = t1; axis = 0; sign = s; }
     if (t2 < tmax) tmax = t2;
   }
-  if (Math.abs(dy) < 1e-9) { if (oy <= mn[1] || oy >= mx[1]) return null; }
+  if (iy === 0) { if (oy <= mn[1] || oy >= mx[1]) return null; }
   else {
-    const inv = 1 / dy; let t1 = (mn[1] - oy) * inv, t2 = (mx[1] - oy) * inv, s = -1;
+    let t1 = (mn[1] - oy) * iy, t2 = (mx[1] - oy) * iy, s = -1;
     if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; s = 1; }
     if (t1 > tmin) { tmin = t1; axis = 1; sign = s; }
     if (t2 < tmax) tmax = t2;
   }
-  if (Math.abs(dz) < 1e-9) { if (oz <= mn[2] || oz >= mx[2]) return null; }
+  if (iz === 0) { if (oz <= mn[2] || oz >= mx[2]) return null; }
   else {
-    const inv = 1 / dz; let t1 = (mn[2] - oz) * inv, t2 = (mx[2] - oz) * inv, s = -1;
+    let t1 = (mn[2] - oz) * iz, t2 = (mx[2] - oz) * iz, s = -1;
     if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; s = 1; }
     if (t1 > tmin) { tmin = t1; axis = 2; sign = s; }
     if (t2 < tmax) tmax = t2;
   }
-  if (tmax < tmin || tmax < 0 || tmin > maxT) return null;
-  if (tmin < 0) return null; // 起点在内部
+  if (tmax < tmin || tmax < 0 || tmin > maxT || tmin < 0) return null;
   _r.t = tmin; _r.nx = axis === 0 ? sign : 0; _r.ny = axis === 1 ? sign : 0; _r.nz = axis === 2 ? sign : 0;
   return _r;
+}
+export function rayBox(ox, oy, oz, dx, dy, dz, mn, mx, maxT) {
+  return rayBoxInv(
+    ox, oy, oz,
+    Math.abs(dx) < 1e-9 ? 0 : 1 / dx,
+    Math.abs(dy) < 1e-9 ? 0 : 1 / dy,
+    Math.abs(dz) < 1e-9 ? 0 : 1 / dz,
+    mn, mx, maxT
+  );
 }
 
 // 计算穿透厚度（射线进入后多远离开该盒子）

@@ -205,6 +205,7 @@ const GradeShader = {
       gl_FragColor = vec4(clamp(c.rgb,0.0,1.0), 1.0); }`,
 };
 let composer = null, gtao = null, shadowInterval = 3, baseDpr = 1, drsScale = 1;
+let menuShadowRendered = false, _lastDrawCalls = 0, _lastTris = 0;
 function nativeDeviceDpr() {
   return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
 }
@@ -258,6 +259,7 @@ function setupQuality() {
     if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   }
   renderer.shadowMap.needsUpdate = true;
+  menuShadowRendered = false;
   // 全画质档位统一采用原生硬件 MSAA 前向直出渲染，彻底摒弃半分辨率 GTAO 噪点颗粒与离屏 FBO 模糊
   if (composer) { composer.dispose?.(); composer = null; gtao = null; }
   resize();
@@ -417,6 +419,10 @@ const netMgr = new MultiplayerManager({
     } else {
       renderLobbyIfOpen?.();
     }
+  },
+  onHostMigrated: () => {
+    syncBgHostTicker();
+    renderLobbyIfOpen?.();
   },
   onVersion: (v) => updater.observeVersion(v),
 });
@@ -1679,6 +1685,7 @@ hud.onRematch = () => {
 function openPause(force = false) {
   if (state === 'paused' && !force) return;
   state = 'paused';
+  syncBgHostTicker();
   syncTouchUI();
   exitLock();
   const curT = game.local?.team || 'CT';
@@ -1732,7 +1739,7 @@ function openPause(force = false) {
   const pfs = m.querySelector('#p-fs'); if (pfs) pfs.onclick = () => window.__nativeHost.toggleFullscreen?.();
   m.querySelector('#p-quit').onclick = () => { closeMenus(); mainMenu(); };
 }
-function resume() { closeMenus(); state = 'playing'; syncTouchUI(); requestLock(); }
+function resume() { closeMenus(); state = 'playing'; syncBgHostTicker(); syncTouchUI(); requestLock(); }
 
 function keysMenu(back) {
   const kb = a => (settings.keys[a] || []).map(keyLabel).join(' / ') || '未绑定';
@@ -2230,11 +2237,11 @@ allyLayer.className = 'ally-layer';
 document.body.appendChild(allyLayer);
 const allyEls = new Map();
 const _amk = new THREE.Vector3(), _amEye = new THREE.Vector3();
-let allyLosT = 0;
+let allyLosT = 0, _allyLayerVis = null;
 function updateAllyMarkers(dt) {
   const me = game.local;
   const show = state !== 'menu' && me && !menuCamera;
-  allyLayer.style.display = show ? '' : 'none';
+  if (show !== _allyLayerVis) { _allyLayerVis = show; allyLayer.style.display = show ? '' : 'none'; }
   if (!show) return;
   const fp = game.fpPlayer();
   const xrayOn = !me.alive && view.specXray && canSpecEnemies();
@@ -2273,7 +2280,8 @@ function updateAllyMarkers(dt) {
     const label = xrayOn ? `${p.name} · ${p.health}HP${p.inv.c4 ? ' · C4' : ''}` : (p.name + (p.inv.c4 ? ' · C4' : ''));
     if (el._name.textContent !== label) el._name.textContent = label;
     const sc = Math.max(0.62, Math.min(1, 900 / Math.max(1, dist)));
-    el.style.transform = `translate(${(_amk.x * W2 + W2).toFixed(1)}px,${(-_amk.y * H2 + H2).toFixed(1)}px) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
+    const tr = `translate(${(_amk.x * W2 + W2).toFixed(1)}px,${(-_amk.y * H2 + H2).toFixed(1)}px) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
+    if (el._tr !== tr) { el._tr = tr; el.style.transform = tr; }
     if (!el._vis) { el.style.display = ''; el._vis = true; }
   }
 }
@@ -2324,7 +2332,12 @@ function updateCamera(dt) {
     camera.position.set(me.pos.x, eye, me.pos.z);
     const sh = game.shakeAmt;
     const shake = sh > 0 ? (Math.random() - 0.5) * sh * 1.5 * DEG : 0;
-    camera.rotation.set(view.pitch + me.punch.p * 0.45 * DEG + me.viewPunch * 0.25 * DEG + shake, view.yaw - me.punch.y * 0.45 * DEG + shake, 0);
+    const ap = me.aimPunch;
+    camera.rotation.set(
+      view.pitch + me.punch.p * 0.45 * DEG + me.viewPunch * 0.25 * DEG + (ap ? ap.p : 0) * DEG + shake,
+      view.yaw - me.punch.y * 0.45 * DEG + (ap ? ap.y : 0) * DEG + shake,
+      (ap ? ap.r : 0) * DEG
+    );
     const w = me.activeWeapon();
     const scoped = !!(w && w.scoped && me.zoom > 0);
     if (scoped && w.zoom) fov = hfovToV(w.zoom[me.zoom - 1]);
@@ -2414,7 +2427,12 @@ function updateCamera(dt) {
       camera.position.set(t.pos.x, eye, t.pos.z);
       const sh = game.shakeAmt;
       const shake = sh > 0 ? (Math.random() - 0.5) * sh * 1.5 * DEG : 0;
-      camera.rotation.set(_specPitch + t.punch.p * 0.45 * DEG + t.viewPunch * 0.25 * DEG + shake, _specYaw - t.punch.y * 0.45 * DEG + shake, 0);
+      const ap = t.aimPunch;
+      camera.rotation.set(
+        _specPitch + t.punch.p * 0.45 * DEG + t.viewPunch * 0.25 * DEG + (ap ? ap.p : 0) * DEG + shake,
+        _specYaw - t.punch.y * 0.45 * DEG + (ap ? ap.y : 0) * DEG + shake,
+        (ap ? ap.r : 0) * DEG
+      );
 
       const w = t.activeWeapon();
       const scoped = !!(w && w.scoped && t.zoom > 0);
@@ -2468,9 +2486,11 @@ function updateSpotting(dt) {
 // ---------------- 120Hz 高精度渲染主循环（突破低电量浏览器节能模式 rAF 30 帧硬限制）----------------
 let last = performance.now(), fpsAcc = 0, fpsN = 0, lastRoundSeen = -1, frameCount = 0;
 let avgWorkMs = 1.5, avgFrameMs = 8.33;
+let lastRenderStepAt = performance.now(), lastSimStepAt = performance.now();
 
 function renderStep(now) {
   const tWork0 = performance.now();
+  lastRenderStepAt = now;
   let dt = Math.min(0.05, Math.max(0.0005, (now - last) / 1000)); last = now;
   frameCount++;
   avgFrameMs = avgFrameMs * 0.92 + (dt * 1000) * 0.08;
@@ -2513,6 +2533,7 @@ function renderStep(now) {
     const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 45))));
     const h = dt / n;
     for (let i = 0; i < n; i++) game.update(h, c, i < n - 1, dt);
+    lastSimStepAt = now;
     if (!game.local.alive) { view.yaw = game.local.yaw; }
     updateSpotting(dt);
     updateTargetId(dt);
@@ -2550,13 +2571,25 @@ function renderStep(now) {
     });
     touchCtl.updateHUDState(game, dt, view, canSpecEnemies());
   }
-  if (settings.shadows && (frameCount % shadowInterval === 0)) renderer.shadowMap.needsUpdate = true;
+  if (settings.shadows) {
+    if (state === 'menu' && menuCamera) {
+      if (!menuShadowRendered) { renderer.shadowMap.needsUpdate = true; menuShadowRendered = true; }
+    } else {
+      menuShadowRendered = false;
+      if (frameCount % shadowInterval === 0) renderer.shadowMap.needsUpdate = true;
+    }
+  }
   renderer.clear();
   if (composer) composer.render(dt); else renderer.render(scene, camera);
+  let dc = renderer.info.render.calls, tri = renderer.info.render.triangles;
   if (fp && fp.alive && state !== 'menu' && vm.visible) {
     renderer.clearDepth();
     renderer.render(vm.scene, vm.camera);
+    dc += renderer.info.render.calls;
+    tri += renderer.info.render.triangles;
   }
+  _lastDrawCalls = dc;
+  _lastTris = tri;
   // 主动 flush WebGL 命令队列仅用于原生 macOS Metal 桌面端，避免 Safari/iPad ANGLE 额外同步切片开销
   if (isNativeApp()) glCtx?.flush?.();
   privAssist.renderESP(game, camera, world, dt, state);
@@ -2657,9 +2690,9 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
           const hz = 1000 / dtMs;
           rafNativeHz = rafNativeHz * 0.85 + hz * 0.15;
           const wantHigh = allowSoftwarePacer && state === 'playing' && (settings.targetFps ?? 120) >= 90;
-          if (wantHigh && dtMs > 13.8) throttledStreak++;
+          // 仅在浏览器低电量真正锁帧到 <=38Hz 且单帧开销较低时才启用软件补偿，60Hz 原生硬件屏保持 VSync rAF 不空烧 GPU
+          if (wantHigh && dtMs > 26 && avgWorkMs < 8) throttledStreak++;
           else throttledStreak = 0;
-          // 连续 10 帧确认浏览器处于 30Hz/60Hz 低电量锁帧时，才平滑切换至高精度补偿起搏器
           if (throttledStreak >= 10) {
             fpsAcc = 0; fpsN = 0;
             startPacerLoop(gen, true);
@@ -2690,7 +2723,7 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
   const pump = () => {
     if (gen !== loopGen || isDocHidden()) return;
     const curTarget = settings.targetFps ?? 120;
-    if (state !== 'playing' || curTarget <= 65 || rafNativeHz >= 88) {
+    if (state !== 'playing' || curTarget <= 65 || rafNativeHz >= 55 || avgWorkMs > 10) {
       startPacerLoop(gen, false);
       return;
     }
@@ -2717,16 +2750,23 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
   pacerTimer = setTimeout(pump, 1);
 }
 
-// 后台房主保活时钟（Web Worker 避开 Chromium/WebKit 后台标签页/最小化对 rAF 与 setTimeout 的降频暂停）
-let bgHostWorker = null, bgHostWorkerUrl = '', bgHostFallbackTimer = 0, bgHostLast = 0;
-function stepBgHost() {
-  if (game.netRole !== 'host' || (state !== 'playing' && state !== 'paused') || !isDocHidden()) {
+// 后台房主保活看门狗（Web Worker + macOS 原生 DispatchSourceTimer 双保险：
+// 无论是最小化、隐藏、Cmd+Tab 切应用、切桌面 Space 还是浏览器后台标签页，只要 rAF 停摆 >38ms 立即自动接管权威物理与网络快照）
+let bgHostWorker = null, bgHostWorkerUrl = '', bgHostFallbackTimer = 0;
+function stepBgHost(fromNative = false) {
+  const wantHostKeepalive = game.netRole === 'host' && (state === 'playing' || state === 'paused');
+  if (!wantHostKeepalive) {
     stopBgHostTicker();
     return;
   }
   const now = performance.now();
-  const dt = Math.min(0.05, Math.max(0.004, (now - bgHostLast) / 1000));
-  bgHostLast = now;
+  // 前台 rAF 正常工作时零开销跳过
+  if (!isDocHidden() && (now - lastRenderStepAt) < 38) return;
+  // 若 Worker 与原生 Swift 定时器在同一 10ms 窗口内触发，仅执行一次
+  if (now - lastSimStepAt < 10) return;
+  const dt = Math.min(0.05, Math.max(0.004, (now - lastSimStepAt) / 1000));
+  lastSimStepAt = now;
+  last = now;
   const idleCmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: view.yaw, pitch: view.pitch, attack: false, attack2: false, reload: false, use: false };
   const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 45))));
   const h = dt / n;
@@ -2737,21 +2777,23 @@ function stepBgHost() {
     console.error('[DEFUSAL] bgHost tick error:', err);
   }
 }
+window.__nativeHostBgTick = () => stepBgHost(true);
 function startBgHostTicker() {
   if (bgHostWorker || bgHostFallbackTimer) return;
-  bgHostLast = performance.now();
+  lastSimStepAt = performance.now();
   try {
     if (!bgHostWorkerUrl) {
       const blob = new Blob(['const id = setInterval(() => postMessage(0), 16); onmessage = () => clearInterval(id);'], { type: 'application/javascript' });
       bgHostWorkerUrl = URL.createObjectURL(blob);
     }
     bgHostWorker = new Worker(bgHostWorkerUrl);
-    bgHostWorker.onmessage = stepBgHost;
+    bgHostWorker.onmessage = () => stepBgHost(false);
   } catch {
-    bgHostFallbackTimer = setInterval(stepBgHost, 16);
+    bgHostFallbackTimer = setInterval(() => stepBgHost(false), 16);
   }
 }
 function stopBgHostTicker() {
+  window.__nativeHost?.setOnlineHost?.(false);
   if (bgHostWorker) {
     try { bgHostWorker.postMessage(1); bgHostWorker.terminate(); } catch { }
     bgHostWorker = null;
@@ -2762,7 +2804,9 @@ function stopBgHostTicker() {
   }
 }
 function syncBgHostTicker() {
-  if (game.netRole === 'host' && (state === 'playing' || state === 'paused') && isDocHidden()) {
+  const wantHostKeepalive = game.netRole === 'host' && (state === 'playing' || state === 'paused');
+  window.__nativeHost?.setOnlineHost?.(wantHostKeepalive);
+  if (wantHostKeepalive) {
     startBgHostTicker();
   } else {
     stopBgHostTicker();
@@ -2810,5 +2854,6 @@ window.__perf = () => ({
   pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
   isTablet: isTabletDevice, isSafariWebKit, isIOSChrome, isIOSAltBrowser, isStandalonePWA, allowSoftwarePacer,
   shadowType: renderer.shadowMap.type, shadowSize: sun.shadow.mapSize.x, shadowInterval,
+  drawCalls: _lastDrawCalls, triangles: _lastTris,
   geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
 });

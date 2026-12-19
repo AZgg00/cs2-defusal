@@ -94,7 +94,11 @@ export class GrenadeSystem {
       f.dmgT = (f.dmgT || 0) + dt;
       if (f.dmgT > 0.25) {
         f.dmgT = 0;
-        for (const p of g.players) if (p.alive && f.contains(p.pos) && (p.team !== f.team || p === f.thrower || g.friendlyFire)) g.applyDamage(p, f.thrower, 10, 'chest', f.weapon, { armorPen: 1, dot: true });
+        for (const p of g.players) {
+          if (!p.alive || !f.contains(p.pos)) continue;
+          const isTeamFF = !!(f.thrower && p !== f.thrower && p.team === f.team);
+          g.applyDamage(p, f.thrower, isTeamFF ? 8.5 : 10, 'chest', f.weapon, { armorPen: 1, dot: true, utilityFF: isTeamFF, point: f.pos });
+        }
       }
       if (!f.update(dt)) { f.dispose(); this.fires.splice(i, 1); }
     }
@@ -120,7 +124,8 @@ export class GrenadeSystem {
           if (wh && wh.t < d - 10) continue;
           const dmg = 98 * Math.pow(1 - d / 350, 1.3);
           if (dmg < 1) continue;
-          if (p.team !== n.team || p === n.thrower || g.friendlyFire) g.applyDamage(p, n.thrower, dmg, 'chest', 'hegrenade', { armorPen: 0.5, point: c, dir });
+          const isTeamFF = !!(n.thrower && p !== n.thrower && p.team === n.team);
+          g.applyDamage(p, n.thrower, isTeamFF ? dmg * 0.85 : dmg, 'chest', 'hegrenade', { armorPen: 0.5, point: c, dir, utilityFF: isTeamFF });
         }
         g.noise(pos, 2000, n.thrower);
         break;

@@ -753,6 +753,45 @@ function getPhalanxGeo(len, r0, r1) {
   ], 12);
 }
 
+// 将枪身静态零件（排除移动弹匣 magGroup）按材质合并为极少 Draw Call
+function compactGunStatic(gunGroup, magGroup) {
+  const inMag = new Set();
+  if (magGroup) magGroup.traverse(o => inMag.add(o));
+  gunGroup.updateMatrixWorld(true);
+  const invRoot = gunGroup.matrixWorld.clone().invert();
+  const buckets = new Map();
+  const toRemove = [];
+  gunGroup.traverse(o => {
+    if (!o.isMesh || inMag.has(o)) return;
+    if (o.isSprite) return;
+    toRemove.push(o);
+    let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    g.applyMatrix4(o.matrixWorld).applyMatrix4(invRoot);
+    const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv;
+    let b = buckets.get(o.material);
+    if (!b) buckets.set(o.material, b = { P: [], N: [], U: [] });
+    for (let i = 0; i < p.count; i++) {
+      b.P.push(p.getX(i), p.getY(i), p.getZ(i));
+      b.N.push(n.getX(i), n.getY(i), n.getZ(i));
+      b.U.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0);
+    }
+    g.dispose();
+  });
+  if (toRemove.length <= buckets.size) return [];
+  for (const m of toRemove) m.parent?.remove(m);
+  const created = [];
+  for (const [mat, b] of buckets) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(b.P, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.N, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.U, 2));
+    geo.computeBoundingSphere();
+    created.push(geo);
+    gunGroup.add(new THREE.Mesh(geo, mat));
+  }
+  return created;
+}
+
 // 将手+小臂静态骨骼按材质合并为极少 Draw Call（每只手+前臂仅 4~6 个 Mesh，保持 120Hz 零负担）
 function compactRigGroup(grp) {
   grp.updateMatrixWorld(true);
@@ -1269,6 +1308,10 @@ export class ViewModel {
     if (!id || !w) return;
     const gun = buildGun(w.model, fin);
     this.gun = gun;
+    if (!gun.knifeMeta) {
+      const mergedGeos = compactGunStatic(gun.group, gun.mag);
+      for (const g0 of mergedGeos) this._armMeshes.push(g0);
+    }
     const pistol = w.slot === 'secondary' || w.model === 'smgCompact';
     const c4 = w.slot === 'c4';
     const nade = w.slot === 'grenade';
