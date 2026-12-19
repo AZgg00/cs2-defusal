@@ -1075,6 +1075,7 @@ export class MultiplayerManager {
     this._lastSnapRecvMs = 0;
     this._snapInterval = 1 / 60;
     this._snapJitter = 0.005;
+    this._snapJitterPeak = 0.008;
     this.interpDelay = 0.032;
     this._playerById = new Map();
 
@@ -2508,6 +2509,7 @@ export class MultiplayerManager {
     this._lastSnapRecvMs = 0;
     this._snapInterval = 1 / 60;
     this._snapJitter = 0.005;
+    this._snapJitterPeak = 0.008;
     this.interpDelay = 0.032;
     this._playerById.clear();
   }
@@ -2823,6 +2825,8 @@ export class MultiplayerManager {
       return { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: p.yaw, pitch: p.pitch, attack: false, attack2: false, reload: false, use: false };
     }
     const m = st.pkt;
+    const freshPos = !!(st.lastSeq && st.lastSeq !== p._lastConsumedSeq);
+    p._lastConsumedSeq = st.lastSeq || 0;
     p._ackedCmdSeq = st.lastSeq || 0;
     let attack = !!m.a1;
     let attack2 = !!m.a2;
@@ -2851,6 +2855,14 @@ export class MultiplayerManager {
       attack2,
       reload: !!m.r,
       use: !!m.u,
+      hasPos: typeof m.px === 'number' && typeof m.py === 'number' && typeof m.pz === 'number',
+      freshPos,
+      px: m.px, py: m.py, pz: m.pz,
+      vx: m.vx || 0, vy: m.vy || 0, vz: m.vz || 0,
+      dk: typeof m.dk === 'number' ? m.dk : (m.d ? 1 : 0),
+      gn: m.gn !== undefined ? !!m.gn : true,
+      rnd: m.rnd,
+      spn: m.spn,
     };
   }
 
@@ -2931,10 +2943,10 @@ export class MultiplayerManager {
       this._broadcastMeta();
     }
 
-    // 自适应单 MTU 黄金发包率：低抖动 1~2 人 P2P 跑满 ~95Hz 极致丝滑，常规/WS 60Hz，5+ 客机自适应 45Hz
+    // 智能发包率：超低延迟局域网 P2P (RTT<20ms 抖动<=5ms) 跑满 ~95Hz，公网/TURN/WS 稳跑 60Hz 防分片拥塞，5+ 客机 45Hz
     const peerN = this.transport === 'p2p' ? this.hostPeers.size : 1;
-    const fastP2p = this.transport === 'p2p' && peerN <= 2 && this.jitterMs <= 12;
-    const tickInterval = fastP2p ? 0.0105 : peerN <= 4 ? 0.0152 : (1 / 45);
+    const ultraLan = this.transport === 'p2p' && peerN <= 2 && this.pingMs < 20 && this.jitterMs <= 5;
+    const tickInterval = ultraLan ? 0.0105 : peerN <= 4 ? 0.0152 : (1 / 45);
     this._snapAcc += dt;
     if (this._snapAcc >= tickInterval) {
       this._snapAcc = Math.min(tickInterval * 0.5, this._snapAcc - tickInterval);
@@ -2969,7 +2981,10 @@ export class MultiplayerManager {
     const g = this.game;
     const pArr = g.players.map(p => {
       const slotIdx = Math.max(0, SLOT_LIST.indexOf(p.slot || 'secondary'));
-      const flg = (p.alive ? 1 : 0) | (p.helmet ? 2 : 0) | (p.defuser ? 4 : 0) | (p.onGround ? 8 : 0) | (p.inv.c4 ? 16 : 0) | ((slotIdx & 7) << 5) | (((p.zoom || 0) & 3) << 8);
+      const forceRec = p._forceReconcile ? 1024 : 0;
+      if (p._forceReconcile) p._forceReconcile = false;
+      const spnBits = ((p._spawnSeq || 0) & 15) << 12;
+      const flg = (p.alive ? 1 : 0) | (p.helmet ? 2 : 0) | (p.defuser ? 4 : 0) | (p.onGround ? 8 : 0) | (p.inv.c4 ? 16 : 0) | ((slotIdx & 7) << 5) | (((p.zoom || 0) & 3) << 8) | forceRec | 2048 | spnBits;
       const ack = p.isRemote ? (p._ackedCmdSeq || 0) : 0;
       if (!p.alive) return [p.id, flg, 0, p.money, ack];
       const priIdx = p.inv.primary ? (WEAP_IDX.get(p.inv.primary.id) || 0) : 0;
@@ -2980,8 +2995,8 @@ export class MultiplayerManager {
       const pt = Math.round(p.plantT * 100) / 100, dt2 = Math.round(p.defuseT * 100) / 100;
       const row = [
         p.id, flg, p.health, p.armor, p.money,
-        Math.round(p.pos.x * 100) / 100, Math.round(p.pos.y * 100) / 100, Math.round(p.pos.z * 100) / 100,
-        Math.round(p.vel.x * 10) / 10, Math.round(p.vel.y * 10) / 10, Math.round(p.vel.z * 10) / 10,
+        Math.round(p.pos.x * 10) / 10, Math.round(p.pos.y * 10) / 10, Math.round(p.pos.z * 10) / 10,
+        Math.round(p.vel.x), Math.round(p.vel.y), Math.round(p.vel.z),
         Math.round(p.yaw * 1000) / 1000, Math.round(p.pitch * 1000) / 1000, Math.round(p.duck * 100) / 100,
         priIdx, p.inv.primary ? p.inv.primary.mag : 0, p.inv.primary ? p.inv.primary.reserve : 0,
         secIdx, p.inv.secondary ? p.inv.secondary.mag : 0, p.inv.secondary ? p.inv.secondary.reserve : 0,
@@ -3033,8 +3048,9 @@ export class MultiplayerManager {
     this._prevReload = cmd.reload;
     this._prevUse = cmd.use;
 
-    // P2P 120Hz / WS 60Hz 发包 + 进位累加器（杜绝节拍抖动）；按键边沿 0ms 立即冲刷
-    const cmdInterval = this.transport === 'p2p' ? 0.0078 : 0.0152;
+    // 超低延迟局域网 120Hz，公网/中转/WS 稳跑 60Hz（减半 TURN 上行包率防拥塞）；按键边沿仍 0ms 立即冲刷
+    const ultraLan = this.transport === 'p2p' && this.pingMs < 20 && this.jitterMs <= 5;
+    const cmdInterval = ultraLan ? 0.0078 : 0.0152;
     this._cmdAcc += dt;
     if (!urgentEdge && this._cmdAcc < cmdInterval) return;
     this._cmdAcc = urgentEdge ? 0 : Math.min(cmdInterval * 0.5, this._cmdAcc - cmdInterval);
@@ -3074,6 +3090,16 @@ export class MultiplayerManager {
       u: cmd.use ? 1 : 0,
       pg: this.pingMs,
       it: Math.round(this.interpDelay * 1000),
+      px: me ? Math.round(me.pos.x * 10) / 10 : 0,
+      py: me ? Math.round(me.pos.y * 10) / 10 : 0,
+      pz: me ? Math.round(me.pos.z * 10) / 10 : 0,
+      vx: me ? Math.round(me.vel.x) : 0,
+      vy: me ? Math.round(me.vel.y) : 0,
+      vz: me ? Math.round(me.vel.z) : 0,
+      dk: me ? Math.round(me.duck * 100) / 100 : 0,
+      gn: me && me.onGround ? 1 : 0,
+      rnd: this.game.round,
+      spn: me && typeof me._srvSpawnSeq === 'number' ? me._srvSpawnSeq : 0,
     }, true); // preferUdp = true!
   }
 
@@ -3149,6 +3175,8 @@ export class MultiplayerManager {
         this._snapInterval = this._snapInterval * 0.85 + srvGap * 0.15;
         const jit = Math.abs(realGap - srvGap);
         this._snapJitter = this._snapJitter * 0.86 + jit * 0.14;
+        if (jit > this._snapJitterPeak) this._snapJitterPeak = this._snapJitterPeak * 0.5 + jit * 0.5;
+        else this._snapJitterPeak = this._snapJitterPeak * 0.992 + jit * 0.008;
       }
     }
     this._lastSnapRecvMs = nowMs;
@@ -3180,7 +3208,7 @@ export class MultiplayerManager {
     for (const d of s.p) {
       let id, alive, hp, ar, helm, kit, money, x, y, z, vx, vy, vz, yaw, pitch, duck, gnd, slotIdx,
         priId, priMag, priRes, secId, secMag, secRes, c4, plantT, defuseT, zoom, reloadRem, flashRem, flashDur, ack = 0;
-      let hasPos = true;
+      let hasPos = true, forceRec = false, clientAuth = false, spn = 0;
 
       if (isV2) {
         id = d[0];
@@ -3192,6 +3220,9 @@ export class MultiplayerManager {
         c4 = !!(flg & 16);
         slotIdx = (flg >> 5) & 7;
         zoom = (flg >> 8) & 3;
+        forceRec = !!(flg & 1024);
+        clientAuth = !!(flg & 2048);
+        spn = (flg >> 12) & 15;
         if (!alive) {
           hp = d[2] || 0; ar = 0; money = d[3] || 0; ack = d[4] || 0;
           hasPos = false;
@@ -3249,13 +3280,17 @@ export class MultiplayerManager {
       p._authPos = (p._authPos || new THREE.Vector3()).set(x, y, z);
       p._authVel = (p._authVel || new THREE.Vector3()).set(vx, vy, vz);
       p._snapAge = 0;
-      const needSnap = (!wasAlive && p.alive) || roundChanged || !p._hadFirstSnap;
+      const spnChanged = isV2 && typeof p._srvSpawnSeq === 'number' && p._srvSpawnSeq !== spn;
+      if (isV2) p._srvSpawnSeq = spn;
+      const needSnap = (!wasAlive && p.alive) || roundChanged || spnChanged || !p._hadFirstSnap;
       p._hadFirstSnap = true;
       if (needSnap) {
         p.pos.set(x, y, z);
         p.vel.set(0, 0, 0);
         p._snapCount = 0;
         p._snapHead = 0;
+        if (p._visErr) { p._visErr.x = p._visErr.y = p._visErr.z = 0; }
+        p._wasExtrap = false;
         if (p.aimPunch) { p.aimPunch.p = 0; p.aimPunch.y = 0; p.aimPunch.r = 0; }
         p.punch.p = 0; p.punch.y = 0; p.punchTarget.p = 0; p.punchTarget.y = 0; p.viewPunch = 0; p.flinchT = 0;
         if (isMe) {
@@ -3274,16 +3309,16 @@ export class MultiplayerManager {
         if (p.alive) {
           let buf = p._snapBuf;
           if (!buf) {
-            buf = p._snapBuf = new Array(16);
-            for (let i = 0; i < 16; i++) buf[i] = { t: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, duck: 0, gnd: true };
+            buf = p._snapBuf = new Array(32);
+            for (let i = 0; i < 32; i++) buf[i] = { t: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, duck: 0, gnd: true };
             p._snapHead = 0; p._snapCount = 0;
           }
           const sl = buf[p._snapHead];
           sl.t = srvT; sl.x = x; sl.y = y; sl.z = z;
           sl.vx = vx; sl.vy = vy; sl.vz = vz;
           sl.yaw = yaw; sl.pitch = pitch; sl.duck = duck; sl.gnd = gnd;
-          p._snapHead = (p._snapHead + 1) & 15;
-          if (p._snapCount < 16) p._snapCount++;
+          p._snapHead = (p._snapHead + 1) & 31;
+          if (p._snapCount < 32) p._snapCount++;
         } else {
           p.duck = duck;
           p.height = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * p.duck;
@@ -3294,69 +3329,67 @@ export class MultiplayerManager {
         p.pos.set(x, y, z);
         p.yaw = yaw; p.pitch = pitch;
       } else if (!needSnap) {
-        // 序列号对齐预测纠偏（绝不用 1×RTT 前的旧权威坐标直接拉回当前玩家！）
         const cv = p._corrVec || (p._corrVec = { x: 0, y: 0, z: 0 });
-        if (ack > 0 && ack !== p._lastAckHandled) {
-          p._lastAckHandled = ack;
-          const ring = p._predRing, cnt = p._predCount || 0;
-          let matched = null;
-          if (ring && cnt > 0) {
-            const head = p._predHead || 0;
-            for (let i = 0; i < cnt; i++) {
-              const e = ring[(head - 1 - i + 128) & 127];
-              if (e.seq === ack) { matched = e; break; }
-              if (e.seq < ack) {
-                if (ack - e.seq <= 2) matched = e;
-                break;
-              }
-            }
-          }
-          if (matched) {
-            const dx = x - matched.x, dy = y - matched.y, dz = z - matched.z;
-            const dist = Math.hypot(dx, dy, dz);
-            if (dist > 140) {
-              p.pos.set(x, y, z); p.vel.set(vx, vy, vz);
-              rescuePlayerFromSolid(p, g.world, g.map);
-              cv.x = cv.y = cv.z = 0;
-              p._predCount = 0;
-            } else if (p.standingOn != null && Math.abs(dy) < 3 && dist < 8) {
-              cv.x = cv.y = cv.z = 0;
-            } else {
-              const spd = Math.hypot(vx, vz);
-              const hDist = Math.hypot(dx, dz);
-              const hDead = Math.max(3.5, Math.min(12, spd * 0.032));
-              const vDead = gnd ? 2.5 : Math.max(4.5, Math.abs(vy) * 0.03);
-              if (hDist > hDead || Math.abs(dy) > vDead) {
-                cv.x = dx; cv.y = dy; cv.z = dz;
-              } else {
-                cv.x = cv.y = cv.z = 0;
-              }
-            }
-          }
-        } else if (!ack) {
-          // 兼容旧房主无 ack 回退：按 RTT 外推权威坐标后设死区
-          const rtt = Math.min(0.18, Math.max(0, (this.pingMs || 0) * 0.001));
-          const ex = x + vx * rtt, ey = y + (gnd ? 0 : vy * rtt), ez = z + vz * rtt;
-          const dx = ex - p.pos.x, dy = ey - p.pos.y, dz = ez - p.pos.z;
-          const dist = Math.hypot(dx, dy, dz);
-          const dead = Math.max(4.5, Math.hypot(vx, vz) * 0.035);
-          if (dist > 140) {
+        if (clientAuth) {
+          // 混合客户端预测 + 房主校验模式：房主验证合法时零拉回、零瞬移；仅在非法/冻结/卡墙救援时平滑纠偏
+          const dist = Math.hypot(x - p.pos.x, y - p.pos.y, z - p.pos.z);
+          if (dist > 260) {
             p.pos.set(x, y, z); p.vel.set(vx, vy, vz);
             rescuePlayerFromSolid(p, g.world, g.map);
             cv.x = cv.y = cv.z = 0;
-          } else if (dist > dead) {
-            cv.x = dx; cv.y = dy; cv.z = dz;
-          }
-        }
-        // 静止漂移保护：双方停稳超过 150ms 仍差 >2.5u 时柔和消除微小误差
-        if (Math.hypot(vx, vy, vz) < 1 && p.speed2D() < 1 && Math.abs(p.vel.y) < 1) {
-          if (!p._idleSince) p._idleSince = nowMs;
-          else if (nowMs - p._idleSince > 150) {
-            const dx = x - p.pos.x, dy = y - p.pos.y, dz = z - p.pos.z;
-            if (Math.hypot(dx, dy, dz) > 2.5) { cv.x = dx; cv.y = dy; cv.z = dz; }
+          } else if (forceRec || (g.freeze && Math.hypot(x - p.pos.x, z - p.pos.z) > 10)) {
+            cv.x = x - p.pos.x; cv.y = y - p.pos.y; cv.z = z - p.pos.z;
+          } else {
+            cv.x = cv.y = cv.z = 0;
           }
         } else {
-          p._idleSince = 0;
+          // 兼容旧版房主安全回退（大死区防止急停/变向拉回震荡）
+          const distRaw = Math.hypot(x - p.pos.x, y - p.pos.y, z - p.pos.z);
+          if (distRaw > 260) {
+            p.pos.set(x, y, z); p.vel.set(vx, vy, vz);
+            rescuePlayerFromSolid(p, g.world, g.map);
+            cv.x = cv.y = cv.z = 0;
+            p._predCount = 0;
+          } else if (ack > 0 && ack !== p._lastAckHandled) {
+            p._lastAckHandled = ack;
+            const ring = p._predRing, cnt = p._predCount || 0;
+            let matched = null;
+            if (ring && cnt > 0) {
+              const head = p._predHead || 0;
+              for (let i = 0; i < cnt; i++) {
+                const e = ring[(head - 1 - i + 128) & 127];
+                if (e.seq === ack) { matched = e; break; }
+                if (e.seq < ack) {
+                  if (ack - e.seq <= 2) matched = e;
+                  break;
+                }
+              }
+            }
+            if (matched) {
+              const dx = x - matched.x, dy = y - matched.y, dz = z - matched.z;
+              const spd = Math.hypot(vx, vz);
+              const hDist = Math.hypot(dx, dz);
+              const hDead = Math.max(6, Math.min(18, spd * 0.05));
+              const vDead = gnd ? 3.5 : Math.max(6, Math.abs(vy) * 0.04);
+              if (p.standingOn != null && Math.abs(dy) < 3 && hDist < 10) cv.x = cv.y = cv.z = 0;
+              else if (hDist > hDead || Math.abs(dy) > vDead) { cv.x = dx; cv.y = dy; cv.z = dz; }
+              else cv.x = cv.y = cv.z = 0;
+            }
+          } else if (!ack) {
+            const rtt = Math.min(0.18, Math.max(0, (this.pingMs || 0) * 0.001));
+            const spd = Math.hypot(vx, vz);
+            if (distRaw > Math.max(48, spd * rtt * 1.5 + 18)) {
+              cv.x = x - p.pos.x; cv.y = y - p.pos.y; cv.z = z - p.pos.z;
+            }
+          }
+          if (Math.hypot(vx, vy, vz) < 1 && p.speed2D() < 1 && Math.abs(p.vel.y) < 1) {
+            if (!p._idleSince) p._idleSince = nowMs;
+            else if (nowMs - p._idleSince > 180 && distRaw > 4) {
+              cv.x = x - p.pos.x; cv.y = y - p.pos.y; cv.z = z - p.pos.z;
+            }
+          } else {
+            p._idleSince = 0;
+          }
         }
       }
 

@@ -331,12 +331,63 @@ export class Game {
       // 被击中减速恢复
       if (p.tagMul < 1) p.tagMul = Math.min(1, p.tagMul + dt * 1.4);
       p.landed = false; p.jumped = false;
-      playerMove(p, mc, dt, this.world, this.players);
+      if (p.isRemote && cmd.hasPos) {
+        const validSpawn = (cmd.rnd === this.round) && (cmd.spn === ((p._spawnSeq || 0) & 15));
+        if (!locked && validSpawn) {
+          if (cmd.freshPos) {
+            const dtEl = Math.max(0.016, Math.min(0.45, this.time - (p._lastClientPosT || (this.time - dt))));
+            const maxH = Math.max(52, (p.maxSpeed() * 1.65 + 140) * dtEl);
+            const maxV = Math.max(100, 560 * dtEl);
+            const hD = Math.hypot(cmd.px - p.pos.x, cmd.pz - p.pos.z);
+            const vD = Math.abs(cmd.py - p.pos.y);
+            const nd = Math.max(0, Math.min(1, cmd.dk || 0));
+            const nh = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * nd;
+            const fits0 = this.world.hullFits(cmd.px, cmd.py, cmd.pz, MOVE.halfWidth, nh);
+            const fits1 = !fits0 && this.world.hullFits(cmd.px, cmd.py + 0.5, cmd.pz, MOVE.halfWidth, nh);
+            if (hD <= maxH && vD <= maxV && (fits0 || fits1)) {
+              p.pos.set(cmd.px, fits0 ? cmd.py : cmd.py + 0.5, cmd.pz);
+              p.vel.set(cmd.vx, cmd.vy, cmd.vz);
+              p.duck = nd; p.height = nh; p.eye = MOVE.standEye + (MOVE.duckEye - MOVE.standEye) * nd;
+              p.onGround = cmd.gn;
+              p._lastClientPosT = this.time;
+              p._clientAuthHold = 0;
+              p._forceReconcile = false;
+            } else {
+              playerMove(p, mc, dt, this.world, this.players);
+              p._lastClientPosT = this.time;
+              p._forceReconcile = true;
+            }
+          } else {
+            p._clientAuthHold = (p._clientAuthHold || 0) + dt;
+            if (p._clientAuthHold <= 0.036) {
+              const nx = p.pos.x + p.vel.x * dt;
+              const ny = p.pos.y + (p.onGround ? 0 : p.vel.y * dt);
+              const nz = p.pos.z + p.vel.z * dt;
+              if (this.world.hullFits(nx, ny, nz, MOVE.halfWidth, p.height)) p.pos.set(nx, ny, nz);
+            }
+          }
+        } else {
+          playerMove(p, mc, dt, this.world, this.players);
+          p._lastClientPosT = this.time;
+          if (locked && validSpawn && Math.hypot(cmd.px - p.pos.x, cmd.pz - p.pos.z) > 10) p._forceReconcile = true;
+        }
+      } else {
+        playerMove(p, mc, dt, this.world, this.players);
+      }
     }
     // Pass 2：CS2 实体碰撞盒与双架/携带/禁三架解算（在武器与脚步之前执行，确保架人站稳后狙击不开镜取消）
     resolvePlayerCollisions(this.players, this.world, dt);
     for (const p of this.players) {
-      if (p.alive) rescuePlayerFromSolid(p, this.world, this.map);
+      if (!p.alive) continue;
+      if (p.isRemote) {
+        const rx = p.pos.x, ry = p.pos.y, rz = p.pos.z;
+        rescuePlayerFromSolid(p, this.world, this.map);
+        if (p._tripleBlockedBy || Math.hypot(p.pos.x - rx, p.pos.y - ry, p.pos.z - rz) > 12) {
+          p._forceReconcile = true;
+        }
+      } else {
+        rescuePlayerFromSolid(p, this.world, this.map);
+      }
     }
     // Pass 3：武器、拆弹/安包、脚步声与边界检查
     for (const p of this.players) {
@@ -395,11 +446,16 @@ export class Game {
       const drift = targetSrvT - net._estServerTime;
       if (Math.abs(drift) > 0.25) net._estServerTime = targetSrvT;
       else net._estServerTime += drift * Math.min(1, dt * 4);
+      if (net._lastSnapSrvT > 0 && net._estServerTime > net._lastSnapSrvT + 0.075) {
+        net._estServerTime = net._lastSnapSrvT + 0.075;
+      }
       const tDiff = net._estServerTime - this.time;
       if (Math.abs(tDiff) > 0.25) this.time = net._estServerTime;
       else this.time += Math.max(-dt * 0.2, Math.min(dt * 0.2, tDiff * 0.15));
-      const targetInterp = Math.max(0.018, Math.min(0.105, net._snapInterval * 1.45 + net._snapJitter * 2.0));
-      const maxStep = 0.04 * dt;
+      const minInterp = (net.pingMs || 0) > 35 ? 0.048 : 0.022;
+      const jitEst = Math.max(net._snapJitter || 0, net._snapJitterPeak || 0);
+      const targetInterp = Math.max(minInterp, Math.min(0.145, net._snapInterval * 1.65 + jitEst * 1.6));
+      const maxStep = (targetInterp > net.interpDelay ? 0.12 : 0.025) * dt;
       net.interpDelay += Math.max(-maxStep, Math.min(maxStep, targetInterp - net.interpDelay));
     } else {
       this.time += dt;
@@ -429,6 +485,8 @@ export class Game {
           p.yaw = oldest.yaw; p.pitch = oldest.pitch;
           p.duck = oldest.duck; p.onGround = oldest.gnd;
         } else if (renderT >= newest.t) {
+          p._wasExtrap = true;
+          if (p._visErr) { p._visErr.x = p._visErr.y = p._visErr.z = 0; }
           const extra = Math.min(0.075, renderT - newest.t);
           const damp = extra * (1 - extra / 0.16);
           const tx = newest.x + newest.vx * damp;
@@ -462,8 +520,22 @@ export class Game {
           if (dx * dx + dy * dy + dz * dz > 32400) {
             p.pos.set(b.x, b.y, b.z);
             p.yaw = b.yaw; p.pitch = b.pitch;
+            if (p._visErr) { p._visErr.x = p._visErr.y = p._visErr.z = 0; }
+            p._wasExtrap = false;
           } else {
-            p.pos.set(a.x + dx * t, a.y + dy * t, a.z + dz * t);
+            const ix = a.x + dx * t, iy = a.y + dy * t, iz = a.z + dz * t;
+            const ve = p._visErr || (p._visErr = { x: 0, y: 0, z: 0 });
+            if (p._wasExtrap) {
+              const jx = p._prevX - ix, jy = p._prevY - iy, jz = p._prevZ - iz;
+              if (jx * jx + jy * jy + jz * jz < 32400) { ve.x = jx; ve.y = jy; ve.z = jz; }
+              p._wasExtrap = false;
+            }
+            const kv = Math.exp(-dt * 16);
+            ve.x *= kv; ve.y *= kv; ve.z *= kv;
+            if (Math.abs(ve.x) < 0.02) ve.x = 0;
+            if (Math.abs(ve.y) < 0.02) ve.y = 0;
+            if (Math.abs(ve.z) < 0.02) ve.z = 0;
+            p.pos.set(ix + ve.x, iy + ve.y, iz + ve.z);
             let dyaw = (b.yaw - a.yaw) % (Math.PI * 2);
             if (dyaw > Math.PI) dyaw -= Math.PI * 2; else if (dyaw < -Math.PI) dyaw += Math.PI * 2;
             p.yaw = a.yaw + dyaw * t;
