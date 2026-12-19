@@ -2431,7 +2431,7 @@ function updateCamera(dt) {
       camera.rotation.set(
         _specPitch + t.punch.p * 0.45 * DEG + t.viewPunch * 0.25 * DEG + (ap ? ap.p : 0) * DEG + shake,
         _specYaw - t.punch.y * 0.45 * DEG + (ap ? ap.y : 0) * DEG + shake,
-        (ap ? ap.r : 0) * DEG
+        (ap ? ap.r * 0.45 : 0) * DEG
       );
 
       const w = t.activeWeapon();
@@ -2690,8 +2690,8 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
           const hz = 1000 / dtMs;
           rafNativeHz = rafNativeHz * 0.85 + hz * 0.15;
           const wantHigh = allowSoftwarePacer && state === 'playing' && (settings.targetFps ?? 120) >= 90;
-          // 仅在浏览器低电量真正锁帧到 <=38Hz 且单帧开销较低时才启用软件补偿，60Hz 原生硬件屏保持 VSync rAF 不空烧 GPU
-          if (wantHigh && dtMs > 26 && avgWorkMs < 8) throttledStreak++;
+          // 仅在浏览器低电量/节能锁帧（低于 72Hz）且单帧开销较低时才启用高精度软件起搏器补偿回 120FPS
+          if (wantHigh && dtMs > 13.8 && avgWorkMs < 6.5) throttledStreak++;
           else throttledStreak = 0;
           if (throttledStreak >= 10) {
             fpsAcc = 0; fpsN = 0;
@@ -2723,7 +2723,7 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
   const pump = () => {
     if (gen !== loopGen || isDocHidden()) return;
     const curTarget = settings.targetFps ?? 120;
-    if (state !== 'playing' || curTarget <= 65 || rafNativeHz >= 55 || avgWorkMs > 10) {
+    if (state !== 'playing' || curTarget <= 65 || rafNativeHz >= 88 || avgWorkMs > 8.5) {
       startPacerLoop(gen, false);
       return;
     }
@@ -2792,8 +2792,7 @@ function startBgHostTicker() {
     bgHostFallbackTimer = setInterval(() => stepBgHost(false), 16);
   }
 }
-function stopBgHostTicker() {
-  window.__nativeHost?.setOnlineHost?.(false);
+function stopBgHostWorkerOnly() {
   if (bgHostWorker) {
     try { bgHostWorker.postMessage(1); bgHostWorker.terminate(); } catch { }
     bgHostWorker = null;
@@ -2803,13 +2802,17 @@ function stopBgHostTicker() {
     bgHostFallbackTimer = 0;
   }
 }
+function stopBgHostTicker() {
+  window.__nativeHost?.setOnlineHost?.(false);
+  stopBgHostWorkerOnly();
+}
 function syncBgHostTicker() {
   const wantHostKeepalive = game.netRole === 'host' && (state === 'playing' || state === 'paused');
   window.__nativeHost?.setOnlineHost?.(wantHostKeepalive);
-  if (wantHostKeepalive) {
+  if (wantHostKeepalive && (isDocHidden() || !document.hasFocus())) {
     startBgHostTicker();
   } else {
-    stopBgHostTicker();
+    stopBgHostWorkerOnly();
   }
 }
 
@@ -2826,6 +2829,8 @@ document.addEventListener('visibilitychange', () => {
   syncBgHostTicker();
   restartLoop();
 });
+window.addEventListener('blur', syncBgHostTicker);
+window.addEventListener('focus', syncBgHostTicker);
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
 canvas.addEventListener('webglcontextrestored', () => { renderer.shadowMap.needsUpdate = true; restartLoop(); }, false);
 

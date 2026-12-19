@@ -398,7 +398,7 @@ export class Game {
       const tDiff = net._estServerTime - this.time;
       if (Math.abs(tDiff) > 0.25) this.time = net._estServerTime;
       else this.time += Math.max(-dt * 0.2, Math.min(dt * 0.2, tDiff * 0.15));
-      const targetInterp = Math.max(0.026, Math.min(0.115, net._snapInterval * 1.55 + net._snapJitter * 2.2));
+      const targetInterp = Math.max(0.018, Math.min(0.105, net._snapInterval * 1.45 + net._snapJitter * 2.0));
       const maxStep = 0.04 * dt;
       net.interpDelay += Math.max(-maxStep, Math.min(maxStep, targetInterp - net.interpDelay));
     } else {
@@ -486,6 +486,19 @@ export class Game {
       }
       p.fireKick = Math.max(0, p.fireKick - dt * 8);
       if (p.flinchT > 0) p.flinchT = Math.max(0, p.flinchT - dt * 5.5);
+      const kfR = Math.min(1, dt * 28);
+      p.punch.p += (p.punchTarget.p - p.punch.p) * kfR;
+      p.punch.y += (p.punchTarget.y - p.punch.y) * kfR;
+      p.punchTarget.p *= Math.exp(-dt * 10);
+      p.punchTarget.y *= Math.exp(-dt * 10);
+      p.viewPunch *= Math.exp(-dt * 14);
+      if (p.aimPunch) {
+        const kapR = Math.exp(-dt * 7.8);
+        p.aimPunch.p *= kapR; p.aimPunch.y *= kapR; p.aimPunch.r *= kapR;
+        if (Math.abs(p.aimPunch.p) < 0.01) p.aimPunch.p = 0;
+        if (Math.abs(p.aimPunch.y) < 0.01) p.aimPunch.y = 0;
+        if (Math.abs(p.aimPunch.r) < 0.01) p.aimPunch.r = 0;
+      }
       this.footsteps(p, dt);
     }
 
@@ -521,7 +534,7 @@ export class Game {
       // 平滑释放序列号纠偏误差（禁止盲目 lerp 进墙体或地面，同时同步平移预测环形历史避免重复纠偏）
       const cv = me._corrVec;
       if (cv && (Math.abs(cv.x) > 0.02 || Math.abs(cv.y) > 0.02 || Math.abs(cv.z) > 0.02)) {
-        const k = Math.min(1, 1 - Math.exp(-dt * 18));
+        const k = Math.min(1, 1 - Math.exp(-dt * 10));
         const sx = cv.x * k, sy = cv.y * k, sz = cv.z * k;
         const nx = me.pos.x + sx, ny = me.pos.y + sy, nz = me.pos.z + sz;
         if (this.world.hullFits(nx, ny, nz, MOVE.halfWidth, me.height)) {

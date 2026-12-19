@@ -93,63 +93,40 @@ function compactBone(grp) {
 }
 
 // ======================================================================
-//  SkinnedMesh 角色合批模板缓存（10 根刚体骨骼 + 同材质合并，每角色 Draw Call 降为 1/5）
+//  刚体骨骼共享几何模板缓存（零 boneTexture 上传、零 USE_SKINNING 着色器切换，同时复用全部几何体）
 //  骨骼编号: 0:hipL, 1:kneeL, 2:hipR, 3:kneeR, 4:torso, 5:neck, 6:armR, 7:foreR, 8:armL, 9:foreL
 // ======================================================================
-const _IDENTITY_MAT4 = new THREE.Matrix4();
-const _CHAR_BOUND_SPHERE = new THREE.Sphere(new THREE.Vector3(0, 36, 0), 86);
 const charTemplateCache = new Map();
 
-function buildSkinnedTemplate(key, body, boneObjs, gunMountPos) {
-  body.updateMatrixWorld(true);
-  const boneInverses = boneObjs.map(b => b.matrixWorld.clone().invert());
-  const restPos = boneObjs.map(b => [b.position.x, b.position.y, b.position.z]);
-  const buckets = new Map();
-  for (let bi = 0; bi < boneObjs.length; bi++) {
-    const bone = boneObjs[bi];
-    const direct = bone.children.filter(c => c.isMesh);
-    for (const m of direct) {
-      let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
-      g.applyMatrix4(m.matrixWorld);
-      const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv, c = g.attributes.color;
-      let b = buckets.get(m.material);
-      if (!b) buckets.set(m.material, b = { P: [], N: [], U: [], C: [], SI: [], SW: [] });
-      for (let i = 0; i < p.count; i++) {
-        b.P.push(p.getX(i), p.getY(i), p.getZ(i));
-        b.N.push(n.getX(i), n.getY(i), n.getZ(i));
-        b.U.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0);
-        b.C.push(c ? c.getX(i) : 1, c ? c.getY(i) : 1, c ? c.getZ(i) : 1);
-        b.SI.push(bi, 0, 0, 0);
-        b.SW.push(1, 0, 0, 0);
-      }
-      g.dispose();
-      if (m.geometry && !m.geometry.userData?.shared) m.geometry.dispose();
-      bone.remove(m);
-    }
-  }
-  const meshes = [];
-  for (const [mat, b] of buckets) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(b.P, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.N, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.U, 2));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(b.C, 3));
-    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(b.SI, 4));
-    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(b.SW, 4));
-    geo.boundingSphere = _CHAR_BOUND_SPHERE.clone();
-    geo.userData.shared = true;
-    meshes.push({ geo, mat });
-  }
-  const tpl = { meshes, boneInverses, restPos, gunMountPos };
+function buildRigidTemplate(key, body, boneObjs, gunMountPos) {
+  const bones = boneObjs.map(bone => {
+    const parts = bone.children
+      .filter(c => c.isMesh)
+      .map(m => {
+        if (m.geometry) m.geometry.userData.shared = true;
+        return { geo: m.geometry, mat: m.material };
+      });
+    return {
+      pos: [bone.position.x, bone.position.y, bone.position.z],
+      parts,
+    };
+  });
+  const tpl = { bones, gunMountPos };
   charTemplateCache.set(key, tpl);
   return tpl;
 }
 
-function attachSkinnedTemplate(inst, tpl) {
-  const b = tpl.restPos.map(([x, y, z]) => {
-    const bn = new THREE.Bone();
-    bn.position.set(x, y, z);
-    return bn;
+function attachRigidTemplate(inst, tpl) {
+  const b = tpl.bones.map(({ pos, parts }) => {
+    const grp = new THREE.Group();
+    grp.position.set(pos[0], pos[1], pos[2]);
+    for (const { geo, mat } of parts) {
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      grp.add(m);
+    }
+    return grp;
   });
   const [hipL, kneeL, hipR, kneeR, torso, neck, armR, foreR, armL, foreL] = b;
   hipL.add(kneeL);
@@ -158,17 +135,6 @@ function attachSkinnedTemplate(inst, tpl) {
   armR.add(foreR); torso.add(armR);
   armL.add(foreL); torso.add(armL);
   inst.body.add(hipL, hipR, torso);
-  inst.skeleton = new THREE.Skeleton(b, tpl.boneInverses);
-  for (const { geo, mat } of tpl.meshes) {
-    const sm = new THREE.SkinnedMesh(geo, mat);
-    sm.castShadow = true;
-    sm.receiveShadow = true;
-    sm.renderOrder = 1;
-    sm.boundingSphere = _CHAR_BOUND_SPHERE.clone();
-    sm.bindMode = THREE.AttachedBindMode;
-    sm.bind(inst.skeleton, _IDENTITY_MAT4);
-    inst.body.add(sm);
-  }
   inst.legs = [{ hip: hipL, knee: kneeL }, { hip: hipR, knee: kneeR }];
   inst.torso = torso;
   inst.neck = neck;
@@ -256,7 +222,7 @@ function getClassicTemplate(team) {
   };
   const [armR, foreR] = arm(1);
   const [armL, foreL] = arm(-1);
-  return buildSkinnedTemplate(key, body, [legs[0], legs[1], legs[2], legs[3], torso, neck, armR, foreR, armL, foreL], [3, 13, 8]);
+  return buildRigidTemplate(key, body, [legs[0], legs[1], legs[2], legs[3], torso, neck, armR, foreR, armL, foreL], [3, 13, 8]);
 }
 
 export class ClassicCharacterModel {
@@ -265,7 +231,7 @@ export class ClassicCharacterModel {
     this.style = 'classic';
     this.root = new THREE.Group();
     this.body = new THREE.Group(); this.root.add(this.body);
-    attachSkinnedTemplate(this, getClassicTemplate(team));
+    attachRigidTemplate(this, getClassicTemplate(team));
     this.gunKey = null; this.gun = null;
     this.walkPhase = 0;
     this.deathT = -1;
@@ -338,7 +304,6 @@ export class ClassicCharacterModel {
 
   dispose() {
     this.setWeapon(null);
-    this.skeleton?.dispose?.();
     this.root.traverse(o => { if (o.isMesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose(); });
   }
 }
@@ -682,7 +647,7 @@ function getRealisticTemplate(team) {
   };
   const [armR, foreR] = makeArm(1);
   const [armL, foreL] = makeArm(-1);
-  return buildSkinnedTemplate(key, body, [legs[0], legs[1], legs[2], legs[3], torso, neck, armR, foreR, armL, foreL], [3.4, 13.4, 8.2]);
+  return buildRigidTemplate(key, body, [legs[0], legs[1], legs[2], legs[3], torso, neck, armR, foreR, armL, foreL], [3.4, 13.4, 8.2]);
 }
 
 export class RealisticCharacterModel {
@@ -691,7 +656,7 @@ export class RealisticCharacterModel {
     this.style = 'realistic';
     this.root = new THREE.Group();
     this.body = new THREE.Group(); this.root.add(this.body);
-    attachSkinnedTemplate(this, getRealisticTemplate(team));
+    attachRigidTemplate(this, getRealisticTemplate(team));
     this.gunKey = null; this.gun = null;
     this.isKnife = false;
     this.walkPhase = Math.random() * 6.28;
@@ -800,7 +765,6 @@ export class RealisticCharacterModel {
 
   dispose() {
     this.setWeapon(null);
-    this.skeleton?.dispose?.();
     this.root.traverse(o => { if (o.isMesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose(); });
   }
 }

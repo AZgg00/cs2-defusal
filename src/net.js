@@ -2931,9 +2931,10 @@ export class MultiplayerManager {
       this._broadcastMeta();
     }
 
-    // 单 MTU 60Hz 黄金发包率（10人5v5压至 <1KB 不分片，60Hz/120Hz 房主零节拍抖动；5+ 客机自适应 45Hz）
+    // 自适应单 MTU 黄金发包率：低抖动 1~2 人 P2P 跑满 ~95Hz 极致丝滑，常规/WS 60Hz，5+ 客机自适应 45Hz
     const peerN = this.transport === 'p2p' ? this.hostPeers.size : 1;
-    const tickInterval = peerN <= 4 ? 0.0152 : (1 / 45);
+    const fastP2p = this.transport === 'p2p' && peerN <= 2 && this.jitterMs <= 12;
+    const tickInterval = fastP2p ? 0.0105 : peerN <= 4 ? 0.0152 : (1 / 45);
     this._snapAcc += dt;
     if (this._snapAcc >= tickInterval) {
       this._snapAcc = Math.min(tickInterval * 0.5, this._snapAcc - tickInterval);
@@ -2979,8 +2980,8 @@ export class MultiplayerManager {
       const pt = Math.round(p.plantT * 100) / 100, dt2 = Math.round(p.defuseT * 100) / 100;
       const row = [
         p.id, flg, p.health, p.armor, p.money,
-        Math.round(p.pos.x * 10) / 10, Math.round(p.pos.y * 10) / 10, Math.round(p.pos.z * 10) / 10,
-        Math.round(p.vel.x), Math.round(p.vel.y), Math.round(p.vel.z),
+        Math.round(p.pos.x * 100) / 100, Math.round(p.pos.y * 100) / 100, Math.round(p.pos.z * 100) / 100,
+        Math.round(p.vel.x * 10) / 10, Math.round(p.vel.y * 10) / 10, Math.round(p.vel.z * 10) / 10,
         Math.round(p.yaw * 1000) / 1000, Math.round(p.pitch * 1000) / 1000, Math.round(p.duck * 100) / 100,
         priIdx, p.inv.primary ? p.inv.primary.mag : 0, p.inv.primary ? p.inv.primary.reserve : 0,
         secIdx, p.inv.secondary ? p.inv.secondary.mag : 0, p.inv.secondary ? p.inv.secondary.reserve : 0,
@@ -3032,8 +3033,8 @@ export class MultiplayerManager {
     this._prevReload = cmd.reload;
     this._prevUse = cmd.use;
 
-    // 60Hz 黄金发包率 + 进位累加器（杜绝 120Hz 洪泛及归零节拍抖动）；按键边沿 0ms 立即冲刷
-    const cmdInterval = 0.0152;
+    // P2P 120Hz / WS 60Hz 发包 + 进位累加器（杜绝节拍抖动）；按键边沿 0ms 立即冲刷
+    const cmdInterval = this.transport === 'p2p' ? 0.0078 : 0.0152;
     this._cmdAcc += dt;
     if (!urgentEdge && this._cmdAcc < cmdInterval) return;
     this._cmdAcc = urgentEdge ? 0 : Math.min(cmdInterval * 0.5, this._cmdAcc - cmdInterval);
@@ -3160,7 +3161,7 @@ export class MultiplayerManager {
     } else if (rawOff > this._srvClockOff) {
       this._srvClockOff += (rawOff - this._srvClockOff) * 0.18;
     } else {
-      this._srvClockOff += (rawOff - this._srvClockOff) * 0.015;
+      this._srvClockOff += (rawOff - this._srvClockOff) * 0.05;
     }
     if (roundChanged || !this._estServerTime || Math.abs(g.time - srvT) > 0.25) {
       g.time = srvT;
@@ -3255,6 +3256,8 @@ export class MultiplayerManager {
         p.vel.set(0, 0, 0);
         p._snapCount = 0;
         p._snapHead = 0;
+        if (p.aimPunch) { p.aimPunch.p = 0; p.aimPunch.y = 0; p.aimPunch.r = 0; }
+        p.punch.p = 0; p.punch.y = 0; p.punchTarget.p = 0; p.punchTarget.y = 0; p.viewPunch = 0; p.flinchT = 0;
         if (isMe) {
           if (p._corrVec) { p._corrVec.x = p._corrVec.y = p._corrVec.z = 0; }
           p._predCount = 0;
@@ -3318,10 +3321,16 @@ export class MultiplayerManager {
               p._predCount = 0;
             } else if (p.standingOn != null && Math.abs(dy) < 3 && dist < 8) {
               cv.x = cv.y = cv.z = 0;
-            } else if (dist > 2.8 || Math.abs(dy) > 2.2) {
-              cv.x = dx; cv.y = dy; cv.z = dz;
             } else {
-              cv.x = cv.y = cv.z = 0;
+              const spd = Math.hypot(vx, vz);
+              const hDist = Math.hypot(dx, dz);
+              const hDead = Math.max(3.5, Math.min(12, spd * 0.032));
+              const vDead = gnd ? 2.5 : Math.max(4.5, Math.abs(vy) * 0.03);
+              if (hDist > hDead || Math.abs(dy) > vDead) {
+                cv.x = dx; cv.y = dy; cv.z = dz;
+              } else {
+                cv.x = cv.y = cv.z = 0;
+              }
             }
           }
         } else if (!ack) {
@@ -3492,6 +3501,8 @@ export class MultiplayerManager {
       if (needSnap) {
         p.pos.set(x, y, z);
         p.vel.set(0, 0, 0);
+        if (p.aimPunch) { p.aimPunch.p = 0; p.aimPunch.y = 0; p.aimPunch.r = 0; }
+        p.punch.p = 0; p.punch.y = 0; p.punchTarget.p = 0; p.punchTarget.y = 0; p.viewPunch = 0; p.flinchT = 0;
       }
       const isMe = p === g.local;
       if (!isMe) {
@@ -3643,7 +3654,12 @@ export class MultiplayerManager {
         g.effects.clearRound();
         g.grenades.clear();
         this._clearFlyMeshes();
-        for (const p of g.players) { p.roundCards = []; p.dmgFrom.clear(); p.roundPurchases = []; p._predShotsPending = 0; p._predZoomPending = 0; if (p.model) p.model.resetPose?.(); }
+        for (const p of g.players) {
+          p.roundCards = []; p.dmgFrom.clear(); p.roundPurchases = []; p._predShotsPending = 0; p._predZoomPending = 0;
+          if (p.aimPunch) { p.aimPunch.p = 0; p.aimPunch.y = 0; p.aimPunch.r = 0; }
+          p.punch.p = 0; p.punch.y = 0; p.punchTarget.p = 0; p.punchTarget.y = 0; p.viewPunch = 0; p.flinchT = 0;
+          if (p.model) p.model.resetPose?.();
+        }
         g.hud?.roundStart(g);
         break;
 
