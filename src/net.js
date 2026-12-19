@@ -313,14 +313,20 @@ const PUBLIC_MQTT_BROKERS = [
   { name: 'HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },
 ];
 
-// 国内极速 STUN (50~70ms 打洞探测) + Cloudflare 全球兜底；预热 4 个 UDP 端口加速握手
+// 国内极速 STUN (28~55ms 打洞探测)；去掉海外代理污染的 Cloudflare STUN
 const RTC_CONFIG = {
   iceServers: [
-    { urls: ['stun:stun.hitv.com:3478', 'stun:stun.chat.bilibili.com:3478', 'stun:stun.miwifi.com:3478'] },
-    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: ['stun:stun.chat.bilibili.com:3478', 'stun:stun.miwifi.com:3478', 'stun:stun.hitv.com:3478'] },
   ],
   iceCandidatePoolSize: 4,
   bundlePolicy: 'max-bundle',
+};
+
+// 国内阿里云武汉节点自建轻量 coturn 中转（仅在直连打洞失败且开启「自动中转」时启用）
+const DEFAULT_RELAY_TURN = {
+  urls: ['turn:8.148.74.240:3478', 'turn:8.148.74.240:3478?transport=tcp'],
+  username: 'dfturn',
+  credential: 'CP8STJYSEz6wCvDc',
 };
 
 function randId(prefix = 'p', len = 8) {
@@ -883,7 +889,7 @@ class P2PPeerLink {
       const addr = String(rem?.address || rem?.ip || loc?.address || '');
       const isV6 = addr.includes(':') && !addr.endsWith('.local');
       const rType = rem?.candidateType || loc?.candidateType || '';
-      if (rType === 'relay' || loc?.candidateType === 'relay') this.routeDesc = '中转连接';
+      if (rType === 'relay' || loc?.candidateType === 'relay') this.routeDesc = '国内中转';
       else if (rType === 'host') this.routeDesc = '同网直连';
       else if (isV6) this.routeDesc = '跨网直连';
       else if (rType === 'srflx' || rType === 'prflx') this.routeDesc = '跨网直连';
@@ -947,6 +953,7 @@ export class MultiplayerManager {
     this.hostLastEvent = '';
     this.onProgress = null;
     this._joinRoomResolver = null;
+    this._earlyHostIce = new Map(); // peerId -> { cands: [], at: number }
 
     this._pingTimer = 0;
     this._hostAnnounceTimer = 0;
@@ -1049,14 +1056,27 @@ export class MultiplayerManager {
   // ======================================================================
   //  A. WebRTC P2P 跨网原生 UDP 直连模式（零服务器 · 120Hz 单 MTU 无队头阻塞）
   // ======================================================================
-  _buildRtcConfig() {
+  _hasRelayServer() {
+    return Boolean(this.settings.turnUrl?.trim() || DEFAULT_RELAY_TURN?.urls);
+  }
+
+  _buildRtcConfig(useRelay = false) {
     const iceServers = [...RTC_CONFIG.iceServers];
-    const tUrl = this.settings.turnUrl?.trim();
-    if (tUrl) {
-      const entry = { urls: tUrl };
-      if (this.settings.turnUser?.trim()) entry.username = this.settings.turnUser.trim();
-      if (this.settings.turnPass?.trim()) entry.credential = this.settings.turnPass.trim();
-      iceServers.push(entry);
+    if (useRelay) {
+      const tUrl = this.settings.turnUrl?.trim();
+      if (tUrl) {
+        const entry = { urls: tUrl };
+        if (this.settings.turnUser?.trim()) entry.username = this.settings.turnUser.trim();
+        if (this.settings.turnPass?.trim()) entry.credential = this.settings.turnPass.trim();
+        iceServers.push(entry);
+      }
+      if (DEFAULT_RELAY_TURN?.urls) {
+        iceServers.push({
+          urls: [...DEFAULT_RELAY_TURN.urls],
+          username: DEFAULT_RELAY_TURN.username,
+          credential: DEFAULT_RELAY_TURN.credential,
+        });
+      }
     }
     return { ...RTC_CONFIG, iceServers };
   }
@@ -1305,37 +1325,65 @@ export class MultiplayerManager {
 
   async _dialP2PHost(code, hostId) {
     this.p2pRole = 'client';
+    const allowRelay = this.settings.relayFallback !== false && this._hasRelayServer();
+
+    // 第 1 阶段：纯 P2P 直连（0 中转开销）
+    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 5200 });
+    if (res1.ok) return true;
+    if (this.p2pRole !== 'client' || !this.sigBus || res1.aborted) {
+      this.lastFailReason = this.lastFailReason || res1.reason || 'ice_failed';
+      this.lastFailDiag = res1.diag || '';
+      return false;
+    }
+
+    // 第 2 阶段：若直连受阻且用户开启了自动中转，立即通过国内武汉 TURN 兜底
+    if (allowRelay) {
+      this.onProgress?.('③ 直连受限，正在切换国内中转…');
+      const res2 = await this._dialP2PAttempt(code, hostId, { useRelay: true, timeoutMs: 9500 });
+      if (res2.ok) return true;
+      this.lastFailReason = res2.reason || 'ice_failed';
+      this.lastFailDiag = `直连: ${res1.diag} | 中转: ${res2.diag}`;
+      return false;
+    }
+
+    this.lastFailReason = res1.reason || 'ice_failed';
+    this.lastFailDiag = res1.diag;
+    return false;
+  }
+
+  _dialP2PAttempt(code, hostId, { useRelay = false, timeoutMs = 5200 } = {}) {
     return new Promise(async (resolve) => {
       let settled = false;
+      let retrying = false;
+      let offerSent = false;
       let joinWaitTimer = 0;
-      const done = (ok) => {
+      const queuedIce = [];
+      const finish = (res) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         clearTimeout(joinWaitTimer);
         this._joinRoomResolver = null;
-        resolve(ok);
+        resolve(res);
       };
-      const timer = setTimeout(() => {
-        if (!settled) {
-          this.lastFailReason = this.lastFailReason || 'ice_failed';
-          this.lastFailDiag = '连接超时，建议关闭代理或改用同网联机';
-          link.close(false);
-          done(false);
-        }
-      }, 10000);
 
       const link = new P2PPeerLink({
         peerId: hostId,
         isInitiator: true,
-        rtcConfig: this._buildRtcConfig(),
+        rtcConfig: this._buildRtcConfig(useRelay),
         onIce: (cand) => {
-          for (const c of this._expandLocalIce(cand)) {
+          const expanded = this._expandLocalIce(cand);
+          if (!offerSent) {
+            for (const c of expanded) queuedIce.push(c);
+            return;
+          }
+          for (const c of expanded) {
             this.sigBus?.publish('ice', { cand: c }, hostId);
           }
         },
         onRoute: (desc) => { this.routeLabel = desc; this.onRoomUpdate?.(this.room); },
         onOpen: () => {
+          if (settled || retrying) return;
           this.connected = true;
           this.routeLabel = link.routeDesc;
           link.sendProbe();
@@ -1351,17 +1399,18 @@ export class MultiplayerManager {
             weaponSkins: this.settings.weaponSkins,
           });
           this.onProgress?.('④ 即将进入房间…');
-          this._joinRoomResolver = () => done(true);
-          joinWaitTimer = setTimeout(() => done(true), 3000);
+          this._joinRoomResolver = () => finish({ ok: true, diag: link.diagString(), reason: '' });
+          joinWaitTimer = setTimeout(() => finish({ ok: true, diag: link.diagString(), reason: '' }), 3000);
         },
         onClose: () => {
+          if (retrying) return;
+          const diag = link.diagString();
           if (!settled) {
-            this.lastFailReason = this.lastFailReason || 'ice_failed';
-            this.lastFailDiag = '连接失败，建议关闭代理或改用同网联机';
+            finish({ ok: false, diag, reason: 'ice_failed', aborted: this.p2pRole !== 'client' || !this.sigBus });
+            return;
           }
-          done(false);
           const wasInMatch = this.game.netRole === 'client';
-          this._cleanupSocket();
+          if (this.clientLink === link) this._cleanupSocket();
           this.room = null;
           this.onRoomUpdate?.(null);
           if (wasInMatch) {
@@ -1383,14 +1432,30 @@ export class MultiplayerManager {
       });
       this.clientLink = link;
 
+      const timer = setTimeout(() => {
+        if (!settled) {
+          const diag = link.diagString();
+          retrying = true;
+          link.close(false);
+          if (this.clientLink === link) this.clientLink = null;
+          finish({ ok: false, diag, reason: 'ice_failed', aborted: this.p2pRole !== 'client' || !this.sigBus });
+        }
+      }, timeoutMs);
+
       try {
         const offer = await link.createOffer();
-        this.sigBus?.publish('offer', { sdp: offer }, hostId);
+        if (settled || retrying || this.clientLink !== link) return;
+        this.sigBus?.publish('offer', { sdp: offer, relay: useRelay }, hostId);
+        offerSent = true;
+        for (const c of queuedIce.splice(0)) {
+          this.sigBus?.publish('ice', { cand: c }, hostId);
+        }
       } catch (err) {
-        this.lastFailReason = 'offer_error';
-        this.lastFailDiag = String(err?.message || err || 'createOffer failed');
+        const diag = String(err?.message || err || 'createOffer failed');
+        retrying = true;
         link.close(false);
-        done(false);
+        if (this.clientLink === link) this.clientLink = null;
+        finish({ ok: false, diag, reason: 'offer_error', aborted: false });
       }
     });
   }
@@ -1426,12 +1491,21 @@ export class MultiplayerManager {
         const old = this.hostPeers.get(from);
         if (old) old.close(false);
 
+        const useRelay = !!(d.relay && this.settings.relayFallback !== false && this._hasRelayServer());
+        let answerSent = false;
+        const queuedHostIce = [];
+
         const link = new P2PPeerLink({
           peerId: from,
           isInitiator: false,
-          rtcConfig: this._buildRtcConfig(),
+          rtcConfig: this._buildRtcConfig(useRelay),
           onIce: (cand) => {
-            for (const c of this._expandLocalIce(cand)) {
+            const expanded = this._expandLocalIce(cand);
+            if (!answerSent) {
+              for (const c of expanded) queuedHostIce.push(c);
+              return;
+            }
+            for (const c of expanded) {
               this.sigBus?.publish('ice', { cand: c }, from);
             }
           },
@@ -1473,6 +1547,16 @@ export class MultiplayerManager {
         try {
           const answer = await link.acceptOfferAndCreateAnswer(d.sdp);
           this.sigBus?.publish('answer', { sdp: answer }, from);
+          answerSent = true;
+          for (const c of queuedHostIce.splice(0)) {
+            this.sigBus?.publish('ice', { cand: c }, from);
+          }
+          // 补灌 offer 到达前抢跑的客户端 ICE 候选
+          const early = this._earlyHostIce?.get(from);
+          if (early) {
+            this._earlyHostIce.delete(from);
+            for (const c of early.cands) await link.addIce(c);
+          }
         } catch {
           link.close(false);
           this.hostPeers.delete(from);
@@ -1482,7 +1566,20 @@ export class MultiplayerManager {
 
       if (k === 'ice' && d?.cand) {
         const link = this.hostPeers.get(from);
-        if (link) await link.addIce(d.cand);
+        if (link) {
+          await link.addIce(d.cand);
+        } else {
+          // 缓存先于 offer 到达的早期 ICE 候选（最多 40 条，清理 20s 过期项）
+          const now = Date.now();
+          if (!this._earlyHostIce) this._earlyHostIce = new Map();
+          for (const [pid, ent] of this._earlyHostIce) {
+            if (now - ent.at > 20000) this._earlyHostIce.delete(pid);
+          }
+          let ent = this._earlyHostIce.get(from);
+          if (!ent) { ent = { cands: [], at: now }; this._earlyHostIce.set(from, ent); }
+          ent.at = now;
+          if (ent.cands.length < 40) ent.cands.push(d.cand);
+        }
         return;
       }
     }
@@ -1824,6 +1921,7 @@ export class MultiplayerManager {
     }
     for (const link of this.hostPeers.values()) link.close(false);
     this.hostPeers.clear();
+    if (this._earlyHostIce) this._earlyHostIce.clear();
     if (this._manualPendingLink) { this._manualPendingLink.close(false); this._manualPendingLink = null; }
     if (this.sigBus) { this.sigBus.close(); this.sigBus = null; }
     this.activeBrokers = [];

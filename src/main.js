@@ -35,7 +35,7 @@ const allowSoftwarePacer = !isTabletDevice && !isSafariWebKit;
 const DEFAULTS = {
   sens: 1.25, volume: 0.6, voice: true, rawInput: true, wheelJump: false, difficulty: 'normal',
   radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
-  resScale: 1.0, autoDrs: false,
+  resScale: 1.0, autoDrs: false, relayFallback: true,
   touchMode: 'auto', gyroMode: 'always', gyroSpace: 'player', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false, gyroCal: null,
   touchLayout: null, touchLayoutLibrary: [],
   targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
@@ -1038,6 +1038,12 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     </div>`;
 
   const bindManualOfflineHandlers = (m, roomForInvite) => {
+    const togRelay = m.querySelector('#mp-toggle-relay');
+    if (togRelay) togRelay.onclick = () => {
+      settings.relayFallback = !(settings.relayFallback !== false);
+      saveSettings();
+      drawUI();
+    };
     const togMan = m.querySelector('#mp-toggle-manual');
     if (togMan) togMan.onclick = () => { manualOpen = !manualOpen; drawUI(); };
     const mkInv = m.querySelector('#mp-mk-inv');
@@ -1148,7 +1154,11 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
         if (reason === 'no_signal') {
           connErr = '暂时连不上联机服务，请检查网络或关闭代理后重试（也可使用下方备用邀请码）。';
         } else if (reason === 'ice_failed' || reason === 'offer_error') {
-          connErr = `已找到房间 [${code}] 房主，但直连被当前网络拦截。建议：1) 双方在同一 Wi-Fi 时请关闭代理或点下方「同 Wi-Fi 快捷连接」；2) 异地联机若双方都开启了代理，请关闭后重试。`;
+          if (settings.relayFallback === false) {
+            connErr = `已找到房间 [${code}] 房主，但直连被当前网络拦截。可打开下方「直连不通自动中转」重试，或关闭代理后重试。`;
+          } else {
+            connErr = `已找到房间 [${code}] 房主，直连与中转均未连通，请点下方「查看详情」排查网络或检查服务器端口。`;
+          }
         } else {
           connErr = `未找到房间 [${code}] 的在线房主：请确认房主页面仍停留在房间大厅且房间号一致。`;
         }
@@ -1259,6 +1269,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             <button type="button" class="btn" id="mp-back" style="width:180px">← 返回主菜单</button>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               ${touchCtl.isTabletDevice ? `<button type="button" class="bknife-btn primary" id="mp-gyro-perm">🎯 陀螺仪瞄准：${touchCtl.gyroGranted ? '已开启' : '点此开启'}</button>` : ''}
+              ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-relay" style="padding:7px 12px;${settings.relayFallback !== false ? 'border-color:#8ee07a;color:#8ee07a;background:rgba(142,224,122,0.12)' : 'color:#aab2bf'}">🔄 直连不通自动中转：${settings.relayFallback !== false ? '已开' : '已关'}</button>` : ''}
               ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:7px 12px">🛡 备用邀请码</button>` : ''}
             </div>
           </div>
@@ -1469,6 +1480,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
                 <div class="mp-url">${shareUrl}</div>
                 <div style="display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap">
                   <button type="button" class="kb-btn" id="mp-copyurl" style="padding:5px 10px;font-size:11px">📋 复制房间链接</button>
+                  ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-relay" style="padding:5px 10px;font-size:11px;${settings.relayFallback !== false ? 'border-color:#8ee07a;color:#8ee07a;background:rgba(142,224,122,0.12)' : 'color:#aab2bf'}">🔄 自动中转：${settings.relayFallback !== false ? '开' : '关'}</button>` : ''}
                   ${isP2P ? `<button type="button" class="kb-btn" id="mp-toggle-manual" style="padding:5px 10px;font-size:11px">🛡 备用邀请码</button>` : ''}
                 </div>
               </div>
