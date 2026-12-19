@@ -52,8 +52,11 @@ function getLanIPs() {
   return [...new Set([...primary, ...secondary])];
 }
 
-// ---------------- 2. 动态版本哈希（用于 iPad / 网页客户端自动检测代码更新并无感热更）----------------
+// ---------------- 2. 动态版本哈希（5s 内存缓存，避免 1Hz ping 触发同步 fs.statSync 抖动）----------------
+let _cachedBuildVer = '', _cachedBuildVerAt = 0;
 function computeBuildVersion() {
+  const now = Date.now();
+  if (_cachedBuildVer && now - _cachedBuildVerAt < 5000) return _cachedBuildVer;
   const h = crypto.createHash('sha1');
   const watchFiles = ['index.html', 'dist/爆破行动.html'];
   const srcDir = path.join(root, 'src');
@@ -67,7 +70,9 @@ function computeBuildVersion() {
       h.update(`${rel}:${st.size}:${Math.floor(st.mtimeMs)};`);
     } catch { }
   }
-  return h.digest('hex').slice(0, 12);
+  _cachedBuildVer = h.digest('hex').slice(0, 12);
+  _cachedBuildVerAt = now;
+  return _cachedBuildVer;
 }
 
 // ---------------- 3. 自动生成带局域网 IP SAN 的自签名 HTTPS 证书（供 iPad 陀螺仪使用）----------------
@@ -262,8 +267,9 @@ class WsPeer {
     socket.on('error', () => this._onClose());
   }
 
-  sendRaw(payloadStr) {
+  sendRaw(payloadStr, droppable = false) {
     if (!this.alive || this.socket.destroyed) return;
+    if (droppable && this.socket.writableLength > 32768) return;
     const data = Buffer.from(payloadStr, 'utf8');
     const len = data.length;
     let head;
@@ -283,7 +289,7 @@ class WsPeer {
     } catch { this._onClose(); }
   }
 
-  send(obj) { this.sendRaw(JSON.stringify(obj)); }
+  send(obj, droppable = false) { this.sendRaw(JSON.stringify(obj), droppable); }
 
   _onData(chunk) {
     this._buf = this._buf.length ? Buffer.concat([this._buf, chunk]) : chunk;
@@ -417,10 +423,10 @@ function serializeRoom(rm) {
   };
 }
 
-function broadcastRoom(rm, obj, exceptPeer = null) {
+function broadcastRoom(rm, obj, exceptPeer = null, droppable = false) {
   const raw = JSON.stringify(obj);
   for (const p of rm.peers.values()) {
-    if (p !== exceptPeer) p.sendRaw(raw);
+    if (p !== exceptPeer) p.sendRaw(raw, droppable);
   }
 }
 
@@ -592,14 +598,14 @@ function handleWsMessage(peer, msg) {
       return;
     }
 
-    // Client -> Host 60Hz 输入与动作包（零拷贝极速直转给房主）
+    // Client -> Host 60Hz 输入与动作包（零拷贝极速直转给房主，拥塞时仅丢弃可替换 cmd）
     case 'cmd':
     case 'act': {
       const rm = peer.room;
       if (!rm || !rm.host || rm.host === peer) return;
       msg.from = peer.id;
       msg.ping = peer.pingMs;
-      rm.host.send(msg);
+      rm.host.send(msg, msg.t === 'cmd');
       return;
     }
 
@@ -626,18 +632,19 @@ function handleWsMessage(peer, msg) {
       return;
     }
 
-    // Host -> All Clients 高频世界快照与即时战斗事件（直转全房间或定向单发）
+    // Host -> All Clients 高频世界快照与即时战斗事件（直转全房间或定向单发，拥塞时丢弃旧快照）
     case 's':
     case 'm':
     case 'snap':
     case 'ev': {
       const rm = peer.room;
       if (!rm || rm.host !== peer) return;
+      const drop = msg.t === 's' || msg.t === 'snap';
       if (msg.to) {
         const target = rm.peers.get(msg.to);
-        if (target) target.send(msg);
+        if (target) target.send(msg, drop);
       } else {
-        broadcastRoom(rm, msg, peer);
+        broadcastRoom(rm, msg, peer, drop);
       }
       return;
     }

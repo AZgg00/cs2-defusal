@@ -252,7 +252,7 @@ function fire(game, p, w, it) {
 // 当远端客机开火时，按该玩家的实时 UDP RTT 将目标判定盒精确回溯到其扣下扳机那一帧的屏幕位置
 function withLagCompensation(game, shooter, fn) {
   if (game.netRole !== 'host' || !shooter?.isRemote || !(shooter.pingMs > 2)) return fn();
-  const rewindSec = Math.min(0.20, Math.max(0, (shooter.pingMs || 0) * 0.001));
+  const rewindSec = Math.min(0.24, Math.max(0, ((shooter.pingMs || 0) + (shooter.interpMs || 0)) * 0.001));
   const targetT = game.time - rewindSec;
   const saved = [];
   for (const p of game.players) {

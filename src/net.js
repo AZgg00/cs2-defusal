@@ -195,7 +195,7 @@ export class AutoUpdater {
       navigator.serviceWorker.register('./sw.js').catch(() => { });
     }
     this.check();
-    setInterval(() => this.check(), 8000);
+    setInterval(() => this.check(), 30000);
   }
 
   onNativeUpdateReady(info) {
@@ -218,6 +218,7 @@ export class AutoUpdater {
 
   async check() {
     if (window.__nativeHost?.isNative) return;
+    if (this.getState?.() === 'playing') return;
     const base = this.apiBase();
     for (const ep of [`${base}/api/version`, `${base}/version.json`]) {
       try {
@@ -769,7 +770,7 @@ class P2PPeerLink {
       if (this.ctrl.readyState === 'open' && this.udp.readyState === 'open') {
         this.opened = true;
         this._inspectRoute();
-        this._statsTimer = setInterval(() => this._inspectRoute(), 2200);
+        this._statsTimer = setInterval(() => this._inspectRoute(), 2500);
         this.onOpen?.(this);
       }
     };
@@ -971,13 +972,14 @@ class P2PPeerLink {
       const rem = stats.get(pair.remoteCandidateId);
       const addr = String(rem?.address || rem?.ip || loc?.address || '');
       const isV6 = addr.includes(':') && !addr.endsWith('.local');
-      const rType = rem?.candidateType || loc?.candidateType || '';
-      if (rType === 'relay' || loc?.candidateType === 'relay') this.routeDesc = '国内中转';
-      else if (rType === 'host') this.routeDesc = '同网直连';
-      else if (isV6) this.routeDesc = '跨网直连';
-      else if (rType === 'srflx' || rType === 'prflx') this.routeDesc = '跨网直连';
-      else this.routeDesc = '跨网直连';
+      this.routeDesc = rType === 'relay' || loc?.candidateType === 'relay' ? '国内中转'
+        : rType === 'host' ? '同网直连'
+        : '跨网直连';
       this.onRoute?.(this.routeDesc);
+      if (pair.nominated && this._statsTimer) {
+        clearInterval(this._statsTimer);
+        this._statsTimer = 0;
+      }
     } catch { }
   }
 
@@ -999,6 +1001,8 @@ class P2PPeerLink {
 // ----------------------------------------------------------------------
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const SLOT_LIST = ['primary', 'secondary', 'knife', 'grenade', 'c4'];
+const WEAP_IDS = Object.keys(WEAPONS);
+const WEAP_IDX = new Map(WEAP_IDS.map((k, i) => [k, i + 1]));
 
 export class MultiplayerManager {
   constructor({ game, settings, isTablet, onRoomUpdate, onMatchStart, onMatchStop, onHostMigrated, onVersion }) {
@@ -1061,8 +1065,18 @@ export class MultiplayerManager {
     this._prevA1 = false;
     this._prevA2 = false;
     this._prevJump = false;
+    this._jEdgeSeq = 0;
     this._prevReload = false;
     this._prevUse = false;
+    this._pingRoomTick = 0;
+    this._srvClockOff = null;
+    this._estServerTime = 0;
+    this._lastSnapSrvT = 0;
+    this._lastSnapRecvMs = 0;
+    this._snapInterval = 1 / 60;
+    this._snapJitter = 0.005;
+    this.interpDelay = 0.032;
+    this._playerById = new Map();
 
     this.remoteInputs = new Map(); // peerId -> cmdState
     this.clientMeta = new Map();   // player.id -> cached static metadata
@@ -1383,7 +1397,9 @@ export class MultiplayerManager {
       if (any) {
         this.pingMs = minRtt;
         this.jitterMs = maxJit;
-        this._syncP2PHostRoom(false);
+        if (!this.hostRoom?.inMatch || (++this._pingRoomTick % 8 === 0)) {
+          this._syncP2PHostRoom(false);
+        }
       } else {
         this.pingMs = 1;
         this.jitterMs = 0;
@@ -1583,6 +1599,7 @@ export class MultiplayerManager {
         this._lastSnapRecvAt = performance.now();
         if (wasInMatch) {
           this._lastSnapSeq = 0;
+          this._resetClientNetClock();
           this._startHostStallWatchdog();
           this.game.hud?.message('已自动连接新房主，对局继续', 2.4, true);
         }
@@ -2351,6 +2368,7 @@ export class MultiplayerManager {
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (preferUdp && this.ws.bufferedAmount > 32768) return;
       this.ws.send(JSON.stringify(obj));
     }
   }
@@ -2483,6 +2501,17 @@ export class MultiplayerManager {
     }
   }
 
+  _resetClientNetClock() {
+    this._srvClockOff = null;
+    this._estServerTime = 0;
+    this._lastSnapSrvT = 0;
+    this._lastSnapRecvMs = 0;
+    this._snapInterval = 1 / 60;
+    this._snapJitter = 0.005;
+    this.interpDelay = 0.032;
+    this._playerById.clear();
+  }
+
   _clientEnterMatch(rm) {
     const cfg = rm.config;
     const humans = rm.peers.map(p => ({
@@ -2497,6 +2526,7 @@ export class MultiplayerManager {
     }));
     this._lastSnapSeq = 0;
     this._lastSnapRecvAt = performance.now();
+    this._resetClientNetClock();
     this.clientMeta.clear();
     this._clearFlyMeshes();
     this.game.startCustomMatch({
@@ -2609,6 +2639,7 @@ export class MultiplayerManager {
           } else {
             this._lastSnapSeq = 0;
             this._lastSnapRecvAt = performance.now();
+            this._resetClientNetClock();
             g.hud?.message('房主已自动切换，对局继续', 2.4, true);
             this.onHostMigrated?.('client');
           }
@@ -2662,12 +2693,12 @@ export class MultiplayerManager {
 
       case 'cmd':
         if (this.game.netRole === 'host' && msg.from) {
-          const st = this.remoteInputs.get(msg.from) || { a1Pulse: 0, a2Pulse: 0, lastSeq: 0, seenA1s: undefined, seenA2s: undefined };
+          const st = this.remoteInputs.get(msg.from) || { a1Pulse: 0, a2Pulse: 0, jPulse: 0, lastSeq: 0, seenA1s: undefined, seenA2s: undefined, seenJs: undefined };
           // 无序 UDP 乱序旧包过滤：只接受更新序列号的输入帧
           if (msg.q && st.lastSeq && msg.q <= st.lastSeq) break;
           if (msg.q) st.lastSeq = msg.q;
 
-          // 单调边沿序列号抗丢包机制：即便前 1~2 个 UDP 包在 5G/Wi-Fi 空中丢失，只要后续任意一帧送达即可精确恢复单点开火/开镜脉冲！
+          // 单调边沿序列号抗丢包机制：即便前 1~2 个 UDP 包在 5G/Wi-Fi 空中丢失，只要后续任意一帧送达即可精确恢复单点开火/开镜/起跳脉冲！
           if (typeof msg.a1s === 'number') {
             if (st.seenA1s === undefined) st.seenA1s = msg.a1s - (msg.a1p ? 1 : 0);
             if (msg.a1s > st.seenA1s) {
@@ -2688,10 +2719,21 @@ export class MultiplayerManager {
             st.a2Pulse = (st.a2Pulse || 0) + msg.a2p;
           }
 
+          if (typeof msg.js === 'number') {
+            if (st.seenJs === undefined) st.seenJs = msg.js;
+            if (msg.js > st.seenJs) {
+              st.jPulse = Math.min(2, (st.jPulse || 0) + (msg.js - st.seenJs));
+              st.seenJs = msg.js;
+            }
+          }
+
           st.pkt = msg;
           this.remoteInputs.set(msg.from, st);
           const gp = this.game.players.find(x => x.peerId === msg.from);
-          if (gp && (msg.ping || msg.pg)) gp.pingMs = msg.ping || msg.pg;
+          if (gp) {
+            if (msg.ping || msg.pg) gp.pingMs = msg.ping || msg.pg;
+            gp.interpMs = typeof msg.it === 'number' ? Math.max(0, Math.min(120, msg.it)) : 0;
+          }
         }
         break;
 
@@ -2781,8 +2823,10 @@ export class MultiplayerManager {
       return { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: p.yaw, pitch: p.pitch, attack: false, attack2: false, reload: false, use: false };
     }
     const m = st.pkt;
+    p._ackedCmdSeq = st.lastSeq || 0;
     let attack = !!m.a1;
     let attack2 = !!m.a2;
+    let jump = !!m.j;
     if (st.a1Pulse > 0) {
       if (!p.attackHeld) { attack = true; st.a1Pulse--; }
       else attack = false;
@@ -2791,10 +2835,14 @@ export class MultiplayerManager {
       if (!p.attack2Held) { attack2 = true; st.a2Pulse--; }
       else attack2 = false;
     }
+    if (st.jPulse > 0 && !p.jumpHeld && p.onGround) {
+      jump = true;
+      st.jPulse--;
+    }
     return {
       forward: m.f || 0,
       side: m.s || 0,
-      jump: !!m.j,
+      jump,
       duck: !!m.d,
       walk: !!m.w,
       yaw: typeof m.yaw === 'number' ? m.yaw : p.yaw,
@@ -2877,18 +2925,18 @@ export class MultiplayerManager {
     if (this.transport === 'p2p' && this.hostPeers.size === 0) return;
 
     this._metaAcc += dt;
-    if (this._metaDirty || this._metaAcc >= 0.35) {
+    if (this._metaDirty || this._metaAcc >= 3.0) {
       this._metaDirty = false;
       this._metaAcc = 0;
       this._broadcastMeta();
     }
 
-    // 自适应高 Tick：1~2 名远端客机跑满 120Hz (8.3ms)，3~4 人 90Hz，5+ 人 60Hz
+    // 单 MTU 60Hz 黄金发包率（10人5v5压至 <1KB 不分片，60Hz/120Hz 房主零节拍抖动；5+ 客机自适应 45Hz）
     const peerN = this.transport === 'p2p' ? this.hostPeers.size : 1;
-    const tickInterval = peerN <= 2 ? (1 / 120) : peerN <= 4 ? (1 / 90) : (1 / 60);
+    const tickInterval = peerN <= 4 ? 0.0152 : (1 / 45);
     this._snapAcc += dt;
     if (this._snapAcc >= tickInterval) {
-      this._snapAcc = 0;
+      this._snapAcc = Math.min(tickInterval * 0.5, this._snapAcc - tickInterval);
       this._broadcastFastSnapshot();
     }
   }
@@ -2915,41 +2963,37 @@ export class MultiplayerManager {
     }, false);
   }
 
-  // 120Hz 纯数字/短 ID 紧凑快照（走 ordered:false, maxRetransmits:0 原生无阻塞 UDP 通道！）
+  // 紧凑 v2 单 MTU (<1000B 满编 5v5) 无阻塞 UDP 快照
   _broadcastFastSnapshot() {
     const g = this.game;
-    const pArr = g.players.map(p => [
-      p.id,
-      p.alive ? 1 : 0,
-      p.health,
-      p.armor,
-      p.helmet ? 1 : 0,
-      p.defuser ? 1 : 0,
-      p.money,
-      Math.round(p.pos.x * 100) / 100, Math.round(p.pos.y * 100) / 100, Math.round(p.pos.z * 100) / 100,
-      Math.round(p.vel.x * 10) / 10, Math.round(p.vel.y * 10) / 10, Math.round(p.vel.z * 10) / 10,
-      Math.round(p.yaw * 1000) / 1000, Math.round(p.pitch * 1000) / 1000, Math.round(p.duck * 100) / 100,
-      p.onGround ? 1 : 0,
-      Math.max(0, SLOT_LIST.indexOf(p.slot || 'secondary')),
-      p.inv.primary ? p.inv.primary.id : '',
-      p.inv.primary ? p.inv.primary.mag : 0,
-      p.inv.primary ? p.inv.primary.reserve : 0,
-      p.inv.secondary ? p.inv.secondary.id : '',
-      p.inv.secondary ? p.inv.secondary.mag : 0,
-      p.inv.secondary ? p.inv.secondary.reserve : 0,
-      p.inv.c4 ? 1 : 0,
-      Math.round(p.plantT * 100) / 100, Math.round(p.defuseT * 100) / 100,
-      p.zoom || 0,
-      p.reloadUntil > g.time ? Math.round((p.reloadUntil - g.time) * 100) / 100 : 0,
-      p.flashUntil > g.time ? Math.round((p.flashUntil - g.time) * 100) / 100 : 0,
-      Math.round((p.flashDur || 0) * 100) / 100,
-    ]);
+    const pArr = g.players.map(p => {
+      const slotIdx = Math.max(0, SLOT_LIST.indexOf(p.slot || 'secondary'));
+      const flg = (p.alive ? 1 : 0) | (p.helmet ? 2 : 0) | (p.defuser ? 4 : 0) | (p.onGround ? 8 : 0) | (p.inv.c4 ? 16 : 0) | ((slotIdx & 7) << 5) | (((p.zoom || 0) & 3) << 8);
+      const ack = p.isRemote ? (p._ackedCmdSeq || 0) : 0;
+      if (!p.alive) return [p.id, flg, 0, p.money, ack];
+      const priIdx = p.inv.primary ? (WEAP_IDX.get(p.inv.primary.id) || 0) : 0;
+      const secIdx = p.inv.secondary ? (WEAP_IDX.get(p.inv.secondary.id) || 0) : 0;
+      const rel = p.reloadUntil > g.time ? Math.round((p.reloadUntil - g.time) * 100) / 100 : 0;
+      const fls = p.flashUntil > g.time ? Math.round((p.flashUntil - g.time) * 100) / 100 : 0;
+      const fld = fls > 0 ? Math.round((p.flashDur || 0) * 100) / 100 : 0;
+      const pt = Math.round(p.plantT * 100) / 100, dt2 = Math.round(p.defuseT * 100) / 100;
+      const row = [
+        p.id, flg, p.health, p.armor, p.money,
+        Math.round(p.pos.x * 10) / 10, Math.round(p.pos.y * 10) / 10, Math.round(p.pos.z * 10) / 10,
+        Math.round(p.vel.x), Math.round(p.vel.y), Math.round(p.vel.z),
+        Math.round(p.yaw * 1000) / 1000, Math.round(p.pitch * 1000) / 1000, Math.round(p.duck * 100) / 100,
+        priIdx, p.inv.primary ? p.inv.primary.mag : 0, p.inv.primary ? p.inv.primary.reserve : 0,
+        secIdx, p.inv.secondary ? p.inv.secondary.mag : 0, p.inv.secondary ? p.inv.secondary.reserve : 0,
+        ack,
+      ];
+      if (pt || dt2 || rel || fls) row.push(pt, dt2, rel, fls, fld);
+      return row;
+    });
     const b = g.bomb;
     const bomb = [b.state, Math.round(b.pos.x * 10) / 10, Math.round(b.pos.y * 10) / 10, Math.round(b.pos.z * 10) / 10, b.site || '', Math.round(b.timer * 100) / 100, b.carrier?.id || 0];
-    const fly = g.grenades.list.map((n, idx) => [idx + '_' + n.id, n.id, Math.round(n.pos.x * 10) / 10, Math.round(n.pos.y * 10) / 10, Math.round(n.pos.z * 10) / 10]);
-
-    this.send({
+    const pkt = {
       t: 's',
+      v: 2,
       q: ++this._snapSeq,
       tm: Math.round(g.time * 1000) / 1000,
       rnd: g.round,
@@ -2958,9 +3002,13 @@ export class MultiplayerManager {
       pt: Math.round(g.phaseT * 100) / 100,
       rc: Math.round(g.roundClock * 100) / 100,
       b: bomb,
-      fly,
       p: pArr,
-    }, true); // preferUdp = true!
+    };
+    if (g.grenades.list.length) {
+      pkt.fly = g.grenades.list.map((n, idx) => [idx + '_' + n.id, n.id, Math.round(n.pos.x * 10) / 10, Math.round(n.pos.y * 10) / 10, Math.round(n.pos.z * 10) / 10]);
+    }
+
+    this.send(pkt, true); // preferUdp = true!
   }
 
   // ---------------- Client 端：120Hz + 0ms 边沿立即冲刷操作流 ----------------
@@ -2974,7 +3022,8 @@ export class MultiplayerManager {
     let urgentEdge = false;
     if (cmd.attack && !this._prevA1) { this._a1EdgeSeq++; urgentEdge = true; }
     if (cmd.attack2 && !this._prevA2) { this._a2EdgeSeq++; urgentEdge = true; }
-    if ((cmd.jump && !this._prevJump) || (cmd.reload && !this._prevReload) || (cmd.use && !this._prevUse)) {
+    if (cmd.jump && !this._prevJump) { this._jEdgeSeq++; urgentEdge = true; }
+    if ((cmd.reload && !this._prevReload) || (cmd.use && !this._prevUse)) {
       urgentEdge = true;
     }
     this._prevA1 = cmd.attack;
@@ -2983,17 +3032,35 @@ export class MultiplayerManager {
     this._prevReload = cmd.reload;
     this._prevUse = cmd.use;
 
-    // 120Hz 满频发送，且一旦发生开火/开镜/起跳/换弹/拆弹按键边沿，0ms 立即冲刷 UDP 包不等定时周期！
+    // 60Hz 黄金发包率 + 进位累加器（杜绝 120Hz 洪泛及归零节拍抖动）；按键边沿 0ms 立即冲刷
+    const cmdInterval = 0.0152;
     this._cmdAcc += dt;
-    if (!urgentEdge && this._cmdAcc < (1 / 120)) return;
-    this._cmdAcc = 0;
+    if (!urgentEdge && this._cmdAcc < cmdInterval) return;
+    this._cmdAcc = urgentEdge ? 0 : Math.min(cmdInterval * 0.5, this._cmdAcc - cmdInterval);
+
+    const q = ++this._cmdSeq;
+    const me = this.game.local;
+    if (me) {
+      let ring = me._predRing;
+      if (!ring) {
+        ring = me._predRing = new Array(128);
+        for (let i = 0; i < 128; i++) ring[i] = { seq: 0, t: 0, x: 0, y: 0, z: 0 };
+        me._predHead = 0; me._predCount = 0;
+      }
+      const slot = ring[me._predHead];
+      slot.seq = q; slot.t = performance.now();
+      slot.x = me.pos.x; slot.y = me.pos.y; slot.z = me.pos.z;
+      me._predHead = (me._predHead + 1) & 127;
+      if (me._predCount < 128) me._predCount++;
+    }
 
     this.send({
       t: 'cmd',
-      q: ++this._cmdSeq,
+      q,
       f: Math.round(cmd.forward * 100) / 100,
       s: Math.round(cmd.side * 100) / 100,
       j: cmd.jump ? 1 : 0,
+      js: this._jEdgeSeq,
       d: cmd.duck ? 1 : 0,
       w: cmd.walk ? 1 : 0,
       yaw: Math.round(cmd.yaw * 10000) / 10000,
@@ -3005,6 +3072,7 @@ export class MultiplayerManager {
       r: cmd.reload ? 1 : 0,
       u: cmd.use ? 1 : 0,
       pg: this.pingMs,
+      it: Math.round(this.interpDelay * 1000),
     }, true); // preferUdp = true!
   }
 
@@ -3050,6 +3118,7 @@ export class MultiplayerManager {
         const p = g.players[i];
         if (!seenIds.has(p.id) && p !== g.local) {
           if (p.model) g.scene.remove(p.model.root);
+          this._playerById.delete(p.id);
           g.players.splice(i, 1);
         }
       }
@@ -3062,12 +3131,42 @@ export class MultiplayerManager {
     // 严格单调序列号过滤：丢弃偶发乱序晚到的旧 UDP 包，彻底杜绝人物回弹抖动
     if (s.q && this._lastSnapSeq && s.q <= this._lastSnapSeq) return;
     if (s.q) this._lastSnapSeq = s.q;
-    this._lastSnapRecvAt = performance.now();
+    const nowMs = performance.now();
+    this._lastSnapRecvAt = nowMs;
 
     const g = this.game;
     const prevRound = g.round;
     const roundChanged = s.rnd !== prevRound;
-    g.time = s.tm;
+
+    // 非对称时钟滤波 + 到达抖动估计（绝不硬覆盖 g.time，消除网络抖动导致的时钟倒跳与开火预测卡顿）
+    const nowSec = nowMs * 0.001;
+    const srvT = s.tm;
+    if (this._lastSnapRecvMs > 0 && !roundChanged && srvT > this._lastSnapSrvT) {
+      const realGap = Math.max(0.002, Math.min(0.25, (nowMs - this._lastSnapRecvMs) * 0.001));
+      const srvGap = srvT - this._lastSnapSrvT;
+      if (srvGap > 0.002 && srvGap < 0.12) {
+        this._snapInterval = this._snapInterval * 0.85 + srvGap * 0.15;
+        const jit = Math.abs(realGap - srvGap);
+        this._snapJitter = this._snapJitter * 0.86 + jit * 0.14;
+      }
+    }
+    this._lastSnapRecvMs = nowMs;
+    this._lastSnapSrvT = srvT;
+
+    const rawOff = srvT - nowSec;
+    if (this._srvClockOff === null || roundChanged || Math.abs(rawOff - this._srvClockOff) > 0.25) {
+      this._srvClockOff = rawOff;
+      this._estServerTime = srvT;
+    } else if (rawOff > this._srvClockOff) {
+      this._srvClockOff += (rawOff - this._srvClockOff) * 0.18;
+    } else {
+      this._srvClockOff += (rawOff - this._srvClockOff) * 0.015;
+    }
+    if (roundChanged || !this._estServerTime || Math.abs(g.time - srvT) > 0.25) {
+      g.time = srvT;
+      this._estServerTime = srvT;
+    }
+
     g.round = s.rnd;
     g.phase = s.ph;
     g.freeze = !!s.frz;
@@ -3075,59 +3174,200 @@ export class MultiplayerManager {
     g.roundClock = s.rc;
     g.buyUntil = g.phase === 'freeze' ? g.time + g.phaseT + 20 : g.time + Math.max(0, 20 - (115 - g.roundClock));
 
+    const isV2 = s.v === 2;
+    const pById = this._playerById;
     for (const d of s.p) {
-      const [id, alive, hp, ar, helm, kit, money, x, y, z, vx, vy, vz, yaw, pitch, duck, gnd, slotIdx,
-        priId, priMag, priRes, secId, secMag, secRes, c4, plantT, defuseT, zoom, reloadRem, flashRem, flashDur] = d;
+      let id, alive, hp, ar, helm, kit, money, x, y, z, vx, vy, vz, yaw, pitch, duck, gnd, slotIdx,
+        priId, priMag, priRes, secId, secMag, secRes, c4, plantT, defuseT, zoom, reloadRem, flashRem, flashDur, ack = 0;
+      let hasPos = true;
+
+      if (isV2) {
+        id = d[0];
+        const flg = d[1];
+        alive = !!(flg & 1);
+        helm = !!(flg & 2);
+        kit = !!(flg & 4);
+        gnd = !!(flg & 8);
+        c4 = !!(flg & 16);
+        slotIdx = (flg >> 5) & 7;
+        zoom = (flg >> 8) & 3;
+        if (!alive) {
+          hp = d[2] || 0; ar = 0; money = d[3] || 0; ack = d[4] || 0;
+          hasPos = false;
+        } else {
+          hp = d[2]; ar = d[3]; money = d[4];
+          x = d[5]; y = d[6]; z = d[7];
+          vx = d[8]; vy = d[9]; vz = d[10];
+          yaw = d[11]; pitch = d[12]; duck = d[13];
+          priId = d[14] > 0 ? (WEAP_IDS[d[14] - 1] || '') : '';
+          priMag = d[15]; priRes = d[16];
+          secId = d[17] > 0 ? (WEAP_IDS[d[17] - 1] || '') : '';
+          secMag = d[18]; secRes = d[19];
+          ack = d[20] || 0;
+          plantT = d[21] || 0; defuseT = d[22] || 0;
+          reloadRem = d[23] || 0; flashRem = d[24] || 0; flashDur = d[25] || 0;
+        }
+      } else {
+        [id, alive, hp, ar, helm, kit, money, x, y, z, vx, vy, vz, yaw, pitch, duck, gnd, slotIdx,
+          priId, priMag, priRes, secId, secMag, secRes, c4, plantT, defuseT, zoom, reloadRem, flashRem, flashDur] = d;
+        alive = !!alive; helm = !!helm; kit = !!kit; gnd = !!gnd; c4 = !!c4;
+      }
 
       const meta = this.clientMeta.get(id);
-      let p = g.players.find(q => q.id === id || (meta?.peerId && q.peerId === meta.peerId));
+      let p = pById.get(id);
+      if (!p || p.id !== id) {
+        p = g.players.find(q => q.id === id || (meta?.peerId && q.peerId === meta.peerId));
+        if (p) pById.set(id, p);
+      }
       if (!p) {
         if (!meta) continue;
         p = new Player(meta.name, meta.team, !!meta.isBot);
         p.id = id;
         p.peerId = meta.peerId;
         p.isRemote = meta.peerId !== this.myId;
-        p.pos.set(x, y, z);
+        if (hasPos) p.pos.set(x, y, z);
         g.makeModel(p);
         g.players.push(p);
+        pById.set(id, p);
         if (meta.peerId && meta.peerId === this.myId) g.local = p;
       }
 
       const wasAlive = p.alive;
-      p.alive = !!alive;
+      p.alive = alive;
       if (p.alive && !wasAlive && p.model) p.model.resetPose?.();
-      p.health = hp; p.armor = ar; p.helmet = !!helm; p.defuser = !!kit; p.money = money;
+      p.health = hp; p.armor = ar; p.helmet = helm; p.defuser = kit; p.money = money;
       if (p.peerId === this.myId) p.pingMs = this.pingMs;
 
+      const isMe = p === g.local;
+      if (!hasPos) {
+        p.inv.c4 = c4;
+        if (isMe) { p._corrVec = null; p._predCount = 0; }
+        continue;
+      }
+
       p._authPos = (p._authPos || new THREE.Vector3()).set(x, y, z);
+      p._authVel = (p._authVel || new THREE.Vector3()).set(vx, vy, vz);
       p._snapAge = 0;
       const needSnap = (!wasAlive && p.alive) || roundChanged || !p._hadFirstSnap;
       p._hadFirstSnap = true;
       if (needSnap) {
         p.pos.set(x, y, z);
         p.vel.set(0, 0, 0);
+        p._snapCount = 0;
+        p._snapHead = 0;
+        if (isMe) {
+          if (p._corrVec) { p._corrVec.x = p._corrVec.y = p._corrVec.z = 0; }
+          p._predCount = 0;
+          p._lastAckHandled = 0;
+          p._idleSince = 0;
+        }
       }
 
-      const isMe = p === g.local;
       if (!isMe) {
         p.vel.set(vx, vy, vz);
         p._authYaw = yaw;
         p._authPitch = pitch;
-        p.duck = duck;
-        p.height = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * p.duck;
-        p.eye = MOVE.standEye + (MOVE.duckEye - MOVE.standEye) * p.duck;
-        p.onGround = !!gnd;
         p.zoom = zoom;
+        if (p.alive) {
+          let buf = p._snapBuf;
+          if (!buf) {
+            buf = p._snapBuf = new Array(16);
+            for (let i = 0; i < 16; i++) buf[i] = { t: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, duck: 0, gnd: true };
+            p._snapHead = 0; p._snapCount = 0;
+          }
+          const sl = buf[p._snapHead];
+          sl.t = srvT; sl.x = x; sl.y = y; sl.z = z;
+          sl.vx = vx; sl.vy = vy; sl.vz = vz;
+          sl.yaw = yaw; sl.pitch = pitch; sl.duck = duck; sl.gnd = gnd;
+          p._snapHead = (p._snapHead + 1) & 15;
+          if (p._snapCount < 16) p._snapCount++;
+        } else {
+          p.duck = duck;
+          p.height = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * p.duck;
+          p.eye = MOVE.standEye + (MOVE.duckEye - MOVE.standEye) * p.duck;
+          p.onGround = gnd;
+        }
       } else if (!p.alive) {
         p.pos.set(x, y, z);
         p.yaw = yaw; p.pitch = pitch;
+      } else if (!needSnap) {
+        // 序列号对齐预测纠偏（绝不用 1×RTT 前的旧权威坐标直接拉回当前玩家！）
+        const cv = p._corrVec || (p._corrVec = { x: 0, y: 0, z: 0 });
+        if (ack > 0 && ack !== p._lastAckHandled) {
+          p._lastAckHandled = ack;
+          const ring = p._predRing, cnt = p._predCount || 0;
+          let matched = null;
+          if (ring && cnt > 0) {
+            const head = p._predHead || 0;
+            for (let i = 0; i < cnt; i++) {
+              const e = ring[(head - 1 - i + 128) & 127];
+              if (e.seq === ack) { matched = e; break; }
+              if (e.seq < ack) {
+                if (ack - e.seq <= 2) matched = e;
+                break;
+              }
+            }
+          }
+          if (matched) {
+            const dx = x - matched.x, dy = y - matched.y, dz = z - matched.z;
+            const dist = Math.hypot(dx, dy, dz);
+            if (dist > 140) {
+              p.pos.set(x, y, z); p.vel.set(vx, vy, vz);
+              rescuePlayerFromSolid(p, g.world, g.map);
+              cv.x = cv.y = cv.z = 0;
+              p._predCount = 0;
+            } else if (p.standingOn != null && Math.abs(dy) < 3 && dist < 8) {
+              cv.x = cv.y = cv.z = 0;
+            } else if (dist > 2.8 || Math.abs(dy) > 2.2) {
+              cv.x = dx; cv.y = dy; cv.z = dz;
+            } else {
+              cv.x = cv.y = cv.z = 0;
+            }
+          }
+        } else if (!ack) {
+          // 兼容旧房主无 ack 回退：按 RTT 外推权威坐标后设死区
+          const rtt = Math.min(0.18, Math.max(0, (this.pingMs || 0) * 0.001));
+          const ex = x + vx * rtt, ey = y + (gnd ? 0 : vy * rtt), ez = z + vz * rtt;
+          const dx = ex - p.pos.x, dy = ey - p.pos.y, dz = ez - p.pos.z;
+          const dist = Math.hypot(dx, dy, dz);
+          const dead = Math.max(4.5, Math.hypot(vx, vz) * 0.035);
+          if (dist > 140) {
+            p.pos.set(x, y, z); p.vel.set(vx, vy, vz);
+            rescuePlayerFromSolid(p, g.world, g.map);
+            cv.x = cv.y = cv.z = 0;
+          } else if (dist > dead) {
+            cv.x = dx; cv.y = dy; cv.z = dz;
+          }
+        }
+        // 静止漂移保护：双方停稳超过 150ms 仍差 >2.5u 时柔和消除微小误差
+        if (Math.hypot(vx, vy, vz) < 1 && p.speed2D() < 1 && Math.abs(p.vel.y) < 1) {
+          if (!p._idleSince) p._idleSince = nowMs;
+          else if (nowMs - p._idleSince > 150) {
+            const dx = x - p.pos.x, dy = y - p.pos.y, dz = z - p.pos.z;
+            if (Math.hypot(dx, dy, dz) > 2.5) { cv.x = dx; cv.y = dy; cv.z = dz; }
+          }
+        } else {
+          p._idleSince = 0;
+        }
       }
 
       const priSkin = meta?.priSkin || p.inv.primary?.skin || p.skinFor?.(priId) || 'vanilla';
       const secSkin = meta?.secSkin || p.inv.secondary?.skin || p.skinFor?.(secId) || 'vanilla';
-      p.inv.primary = priId ? { id: priId, mag: priMag, reserve: priRes, skin: priSkin } : null;
-      p.inv.secondary = secId ? { id: secId, mag: secMag, reserve: secRes, skin: secSkin } : null;
-      p.inv.c4 = !!c4;
+      if (priId) {
+        if (p.inv.primary && p.inv.primary.id === priId) {
+          p.inv.primary.mag = priMag; p.inv.primary.reserve = priRes; p.inv.primary.skin = priSkin;
+        } else {
+          p.inv.primary = { id: priId, mag: priMag, reserve: priRes, skin: priSkin };
+        }
+      } else p.inv.primary = null;
+      if (secId) {
+        if (p.inv.secondary && p.inv.secondary.id === secId) {
+          p.inv.secondary.mag = secMag; p.inv.secondary.reserve = secRes; p.inv.secondary.skin = secSkin;
+        } else {
+          p.inv.secondary = { id: secId, mag: secMag, reserve: secRes, skin: secSkin };
+        }
+      } else p.inv.secondary = null;
+      p.inv.c4 = c4;
       p.plantT = plantT;
       p.defuseT = defuseT;
       p.reloadUntil = reloadRem > 0 ? g.time + reloadRem : 0;
@@ -3141,7 +3381,7 @@ export class MultiplayerManager {
     }
 
     if (s.b) this._syncBombOnClient(s.b);
-    if (Array.isArray(s.fly)) this._syncFlyOnClient(s.fly);
+    this._syncFlyOnClient(s.fly || []);
   }
 
   _syncBombOnClient(bombArr) {
@@ -3192,6 +3432,7 @@ export class MultiplayerManager {
   }
 
   _syncFlyOnClient(flyArr) {
+    if (!flyArr.length && !this.flyMeshes.size) return;
     const g = this.game;
     const activeKeys = new Set();
     for (const [uid, nid, nx, ny, nz] of flyArr) {
@@ -3199,9 +3440,16 @@ export class MultiplayerManager {
       let m = this.flyMeshes.get(uid);
       if (!m) {
         m = buildWorldGun(nid);
-        if (m) { m.scale.setScalar(1.3); g.scene.add(m); this.flyMeshes.set(uid, m); }
+        if (m) {
+          m.scale.setScalar(1.3);
+          m.position.set(nx, ny, nz);
+          m.userData._tpos = new THREE.Vector3(nx, ny, nz);
+          g.scene.add(m);
+          this.flyMeshes.set(uid, m);
+        }
+      } else {
+        m.userData._tpos = (m.userData._tpos || new THREE.Vector3()).set(nx, ny, nz);
       }
-      if (m) { m.position.set(nx, ny, nz); m.rotation.x += 0.18; m.rotation.y += 0.15; }
     }
     for (const [uid, m] of this.flyMeshes) {
       if (!activeKeys.has(uid)) { g.scene.remove(m); this.flyMeshes.delete(uid); }

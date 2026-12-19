@@ -17,7 +17,7 @@ const _bombLedGeo = new THREE.SphereGeometry(0.6, 6, 6);
 const _bombLedMat = new THREE.MeshBasicMaterial({ color: 0xff2020 });
 const _visState = { pos: null, yaw: 0, pitch: 0, speed: 0, duck: 0, onGround: true, alive: true, fireKick: 0, flinch: 0 };
 const _lockedCmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
-const LAG_BUF_CAP = 36;
+const LAG_BUF_CAP = 44;
 
 export class Game {
   constructor({ scene, world, map, effects, audio, hud }) {
@@ -386,44 +386,116 @@ export class Game {
     if (this.netRole === 'host' && !skipVisuals) this.net?.hostTick(visualDt);
   }
 
-  // 客户端 120Hz 本地移动预测 + 远端平滑插值（使 iPad / 客机端在 <50ms 延迟下获得零输入迟滞的满帧手感）
+  // 客户端 120Hz 本地移动预测 + 序列号纠偏 + 自适应抖动缓冲插值
   updateClient(dt, localCmd, skipVisuals = false, visualDt = dt) {
-    this.time += dt;
+    const net = this.net;
+    if (net && net._srvClockOff !== null) {
+      net._estServerTime += dt;
+      const targetSrvT = performance.now() * 0.001 + net._srvClockOff;
+      const drift = targetSrvT - net._estServerTime;
+      if (Math.abs(drift) > 0.25) net._estServerTime = targetSrvT;
+      else net._estServerTime += drift * Math.min(1, dt * 4);
+      const tDiff = net._estServerTime - this.time;
+      if (Math.abs(tDiff) > 0.25) this.time = net._estServerTime;
+      else this.time += Math.max(-dt * 0.2, Math.min(dt * 0.2, tDiff * 0.15));
+      const targetInterp = Math.max(0.026, Math.min(0.115, net._snapInterval * 1.55 + net._snapJitter * 2.2));
+      const maxStep = 0.04 * dt;
+      net.interpDelay += Math.max(-maxStep, Math.min(maxStep, targetInterp - net.interpDelay));
+    } else {
+      this.time += dt;
+    }
+    const renderT = (net && net._srvClockOff !== null) ? (net._estServerTime - net.interpDelay) : this.time;
     this.radioCooldown -= dt;
     this.shakeAmt = Math.max(0, this.shakeAmt - dt * 2);
     if (this.phase === 'freeze') this.phaseT = Math.max(0, this.phaseT - dt);
     else if (this.phase === 'live' && this.bomb.state !== 'planted') this.roundClock = Math.max(0, this.roundClock - dt);
 
     const me = this.local;
-    // 远端玩家与人机先插值并记录前一帧位置，以便本地玩家碰撞及站在移动队友头顶时精准跟随
-    const kPos = Math.min(1, 1 - Math.exp(-dt * 24));
+    // 远端玩家与人机采用时间轴环形快照插值（抗网络抖动/丢包零卡顿，短时丢包阻尼外推）
+    const kExtrap = Math.min(1, 1 - Math.exp(-dt * 20));
     const kAng = Math.min(1, 1 - Math.exp(-dt * 28));
     for (const p of this.players) {
       if (p === me || !p.alive) continue;
       p._prevX = p.pos.x; p._prevY = p.pos.y; p._prevZ = p.pos.z; p._prevH = p.height;
-      if (p._authPos) {
-        p._predPos = (p._predPos || p.pos.clone());
-        const leadT = Math.min(0.05, p._snapAge || 0);
-        p._predPos.set(
-          p._authPos.x + p.vel.x * leadT,
-          p._authPos.y + ((p.onGround && p.vel.y < 0) ? 0 : p.vel.y * leadT),
-          p._authPos.z + p.vel.z * leadT,
-        );
-        const minGy = this.map.groundAt(p._predPos.x, p._predPos.z);
-        if (p._predPos.y < minGy) p._predPos.y = minGy;
-        p._snapAge = (p._snapAge || 0) + dt;
-        if (p.pos.distanceTo(p._predPos) > 220) p.pos.copy(p._authPos);
-        else p.pos.lerp(p._predPos, kPos);
+      const buf = p._snapBuf, cnt = p._snapCount || 0;
+      if (buf && cnt >= 2) {
+        const cap = buf.length;
+        const head = p._snapHead || 0;
+        const oldest = buf[(head - cnt + cap) % cap];
+        const newest = buf[(head - 1 + cap) % cap];
+        if (renderT <= oldest.t) {
+          p.pos.set(oldest.x, oldest.y, oldest.z);
+          p.vel.set(oldest.vx, oldest.vy, oldest.vz);
+          p.yaw = oldest.yaw; p.pitch = oldest.pitch;
+          p.duck = oldest.duck; p.onGround = oldest.gnd;
+        } else if (renderT >= newest.t) {
+          const extra = Math.min(0.075, renderT - newest.t);
+          const damp = extra * (1 - extra / 0.16);
+          const tx = newest.x + newest.vx * damp;
+          const ty = newest.y + ((newest.gnd && newest.vy < 0) ? 0 : newest.vy * damp);
+          const tz = newest.z + newest.vz * damp;
+          const minGy = this.map.groundAt(tx, tz);
+          const cy = ty < minGy ? minGy : ty;
+          const dx = tx - p.pos.x, dy = cy - p.pos.y, dz = tz - p.pos.z;
+          if (dx * dx + dy * dy + dz * dz > 32400) p.pos.set(tx, cy, tz);
+          else {
+            p.pos.x += dx * kExtrap;
+            p.pos.y += dy * kExtrap;
+            p.pos.z += dz * kExtrap;
+          }
+          p.vel.set(newest.vx, newest.vy, newest.vz);
+          let dyaw = (newest.yaw - p.yaw) % (Math.PI * 2);
+          if (dyaw > Math.PI) dyaw -= Math.PI * 2; else if (dyaw < -Math.PI) dyaw += Math.PI * 2;
+          p.yaw += dyaw * kAng;
+          p.pitch += (newest.pitch - p.pitch) * kAng;
+          p.duck = newest.duck; p.onGround = newest.gnd;
+        } else {
+          let a = oldest, b = newest;
+          for (let i = cnt - 1; i >= 1; i--) {
+            const c1 = buf[(head - i - 1 + cap) % cap];
+            const c2 = buf[(head - i + cap) % cap];
+            if (renderT >= c1.t && renderT <= c2.t) { a = c1; b = c2; break; }
+          }
+          const span = b.t - a.t;
+          const t = span > 1e-5 ? Math.max(0, Math.min(1, (renderT - a.t) / span)) : 1;
+          const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+          if (dx * dx + dy * dy + dz * dz > 32400) {
+            p.pos.set(b.x, b.y, b.z);
+            p.yaw = b.yaw; p.pitch = b.pitch;
+          } else {
+            p.pos.set(a.x + dx * t, a.y + dy * t, a.z + dz * t);
+            let dyaw = (b.yaw - a.yaw) % (Math.PI * 2);
+            if (dyaw > Math.PI) dyaw -= Math.PI * 2; else if (dyaw < -Math.PI) dyaw += Math.PI * 2;
+            p.yaw = a.yaw + dyaw * t;
+            p.pitch = a.pitch + (b.pitch - a.pitch) * t;
+          }
+          p.vel.set(a.vx + (b.vx - a.vx) * t, a.vy + (b.vy - a.vy) * t, a.vz + (b.vz - a.vz) * t);
+          p.duck = a.duck + (b.duck - a.duck) * t;
+          p.onGround = t < 0.5 ? a.gnd : b.gnd;
+        }
+        p.height = MOVE.standHeight + (MOVE.duckHeight - MOVE.standHeight) * p.duck;
+        p.eye = MOVE.standEye + (MOVE.duckEye - MOVE.standEye) * p.duck;
+      } else if (p._authPos) {
+        p.pos.lerp(p._authPos, kExtrap);
+        if (typeof p._authYaw === 'number') {
+          let dy = (p._authYaw - p.yaw) % (Math.PI * 2);
+          if (dy > Math.PI) dy -= Math.PI * 2; else if (dy < -Math.PI) dy += Math.PI * 2;
+          p.yaw += dy * kAng;
+        }
+        if (typeof p._authPitch === 'number') p.pitch += (p._authPitch - p.pitch) * kAng;
       }
-      if (typeof p._authYaw === 'number') {
-        let dy = (p._authYaw - p.yaw) % (Math.PI * 2);
-        if (dy > Math.PI) dy -= Math.PI * 2; else if (dy < -Math.PI) dy += Math.PI * 2;
-        p.yaw += dy * kAng;
-      }
-      if (typeof p._authPitch === 'number') p.pitch += (p._authPitch - p.pitch) * kAng;
       p.fireKick = Math.max(0, p.fireKick - dt * 8);
       if (p.flinchT > 0) p.flinchT = Math.max(0, p.flinchT - dt * 5.5);
       this.footsteps(p, dt);
+    }
+
+    if (net?.flyMeshes?.size) {
+      const kf = Math.min(1, 1 - Math.exp(-dt * 28));
+      for (const m of net.flyMeshes.values()) {
+        const tp = m.userData._tpos;
+        if (tp) m.position.lerp(tp, kf);
+        m.rotation.x += dt * 10; m.rotation.y += dt * 8;
+      }
     }
 
     if (me && me.alive && localCmd) {
@@ -446,29 +518,39 @@ export class Game {
       me.landed = false; me.jumped = false;
       playerMove(me, mc, dt, this.world, this.players);
       resolvePlayerCollisions(this.players, this.world, dt, me);
-      // 与房主权威坐标柔和纠偏（禁止盲目 lerp 进实体地面/墙体）
-      if (me._authPos) {
-        const err = me.pos.distanceTo(me._authPos);
-        if (err > 150) {
-          me.pos.copy(me._authPos);
-          rescuePlayerFromSolid(me, this.world, this.map);
-        } else if (me.standingOn != null && Math.abs(me.pos.y - me._authPos.y) < 3 && err < 6) {
-          // 双人架人稳态下保留本地精确头部贴合
-        } else if (err > 1.8) {
-          const k = Math.min(1, 1 - Math.exp(-dt * 15));
-          const nx = me.pos.x + (me._authPos.x - me.pos.x) * k;
-          const ny = me.pos.y + (me._authPos.y - me.pos.y) * k;
-          const nz = me.pos.z + (me._authPos.z - me.pos.z) * k;
-          if (this.world.hullFits(nx, ny, nz, MOVE.halfWidth, me.height)) {
-            me.pos.set(nx, ny, nz);
-          } else {
-            const safeY = Math.max(ny, me._authPos.y, this.map.groundAt(nx, nz)) + 0.05;
-            if (this.world.hullFits(nx, safeY, nz, MOVE.halfWidth, me.height)) {
-              me.pos.set(nx, safeY, nz);
-            } else if (err > 56) {
-              me.pos.copy(me._authPos);
-              rescuePlayerFromSolid(me, this.world, this.map);
+      // 平滑释放序列号纠偏误差（禁止盲目 lerp 进墙体或地面，同时同步平移预测环形历史避免重复纠偏）
+      const cv = me._corrVec;
+      if (cv && (Math.abs(cv.x) > 0.02 || Math.abs(cv.y) > 0.02 || Math.abs(cv.z) > 0.02)) {
+        const k = Math.min(1, 1 - Math.exp(-dt * 18));
+        const sx = cv.x * k, sy = cv.y * k, sz = cv.z * k;
+        const nx = me.pos.x + sx, ny = me.pos.y + sy, nz = me.pos.z + sz;
+        if (this.world.hullFits(nx, ny, nz, MOVE.halfWidth, me.height)) {
+          me.pos.set(nx, ny, nz);
+          cv.x -= sx; cv.y -= sy; cv.z -= sz;
+          const ring = me._predRing, cnt = me._predCount || 0;
+          if (ring && cnt) {
+            const head = me._predHead || 0;
+            for (let i = 0; i < cnt; i++) {
+              const e = ring[(head - 1 - i + 128) & 127];
+              e.x += sx; e.y += sy; e.z += sz;
             }
+          }
+        } else {
+          const safeY = Math.max(ny, this.map.groundAt(nx, nz)) + 0.05;
+          if (this.world.hullFits(nx, safeY, nz, MOVE.halfWidth, me.height)) {
+            const actualSy = safeY - me.pos.y;
+            me.pos.set(nx, safeY, nz);
+            cv.x -= sx; cv.y -= actualSy; cv.z -= sz;
+            const ring = me._predRing, cnt = me._predCount || 0;
+            if (ring && cnt) {
+              const head = me._predHead || 0;
+              for (let i = 0; i < cnt; i++) {
+                const e = ring[(head - 1 - i + 128) & 127];
+                e.x += sx; e.y += actualSy; e.z += sz;
+              }
+            }
+          } else {
+            cv.x = cv.y = cv.z = 0;
           }
         }
       }
