@@ -20,6 +20,7 @@ import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_W
 import { rayPlayer } from './characters.js';
 import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout, detectTouchTablet } from './touch.js';
 import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
+import { PrivateAssist } from './assist.js';
 
 const DEG = Math.PI / 180;
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -286,7 +287,7 @@ let locked = false;
 const cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
 let wheelJumpT = 0;
 
-const uiModalOpen = () => hud.buyOpen || hud.knifeOpen;
+const uiModalOpen = () => hud.buyOpen || hud.knifeOpen || privAssist.isOpen();
 const isNativeApp = () => !!window.__nativeHost?.isNative;
 let nativePaused = false;
 const isDocHidden = () => isNativeApp() ? nativePaused : document.hidden;
@@ -317,6 +318,12 @@ hud.onModalChange = () => syncTouchUI();
 
 // ---------------- iPad 触屏 + 陀螺仪 & 低延迟联机 & 自动热更新初始化 ----------------
 let renderLobbyIfOpen = null;
+const privAssist = new PrivateAssist({
+  onPanelToggle: (open) => {
+    if (open && locked) exitLock();
+    syncTouchUI();
+  },
+});
 
 const touchCtl = new TouchGyroController({
   settings,
@@ -517,6 +524,7 @@ addEventListener('keydown', e => {
     keyCapture(e.code);
     return;
   }
+  if (privAssist.handleKeyDown(e)) return;
   const activeTag = document.activeElement?.tagName || '';
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(activeTag)) {
     if (e.code === 'Escape') document.activeElement.blur();
@@ -706,11 +714,19 @@ function buildCmd(dt) {
     return cmd;
   }
 
-  view.yaw -= lookDX * k + gdxDeg * DEG * zoomK;
-  view.pitch -= lookDY * k + gdyDeg * DEG * zoomK;
+  const frictionMul = privAssist.getTouchFrictionMul({
+    game, world, view, isTouch, touchAimAssist: settings.aimAssist !== false,
+  });
+  const adjTdx = tdx * frictionMul, adjTdy = tdy * frictionMul;
+  const adjGdx = gdxDeg * frictionMul, adjGdy = gdyDeg * frictionMul;
+  const adjLookDX = mouse.dx + adjTdx;
+  const adjLookDY = mouse.dy + adjTdy;
+
+  view.yaw -= adjLookDX * k + adjGdx * DEG * zoomK;
+  view.pitch -= adjLookDY * k + adjGdy * DEG * zoomK;
   view.pitch = Math.max(-89 * DEG, Math.min(89 * DEG, view.pitch));
-  vm._mdx = lookDX + gdxDeg * 16;
-  vm._mdy = lookDY + gdyDeg * 16;
+  vm._mdx = adjLookDX + adjGdx * 16;
+  vm._mdy = adjLookDY + adjGdy * 16;
   mouse.dx = 0; mouse.dy = 0;
 
   const kbF = (held('forward') ? 1 : 0) - (held('back') ? 1 : 0);
@@ -725,6 +741,13 @@ function buildCmd(dt) {
   cmd.attack2 = !blocked && (mouse.right || touchCtl.altHeld);
   cmd.reload = !blocked && (held('reload') || touchCtl.reloadPulse > 0);
   cmd.use = !blocked && (held('use') || touchCtl.useHeld);
+  if (!blocked) {
+    privAssist.applyAim(dt, {
+      game, world, view, cmd, isTouch, isScoped,
+      touchAimAssist: settings.aimAssist !== false,
+      lookMoved: !!(tdx || tdy || gdxDeg || gdyDeg),
+    });
+  }
   cmd.yaw = view.yaw; cmd.pitch = view.pitch;
   return cmd;
 }
@@ -1985,6 +2008,7 @@ function settingsMenu(back) {
   };
   bindBackTap($('#s-back'), doBack);
   bindBackTap($('#s-back-top'), doBack);
+  privAssist.bindSecretTrigger(m.querySelector('h2'));
   $('#s-keys').onclick = () => { upd(); saveSettings(); keybindMenu(() => settingsMenu(back)); };
 }
 
@@ -2482,7 +2506,7 @@ function renderStep(now) {
       spectating: view.spectating,
       specMode: view.specMode,
       specXray: view.specXray,
-      canSeeAll: canSpecEnemies(),
+      canSeeAll: canSpecEnemies() || privAssist.isRadarEspActive(),
       freePos: view.freePos,
       freeYaw: view.freeYaw,
       hideCross: !me.alive && (view.specMode !== 'first' || !view.spectating),
@@ -2500,6 +2524,7 @@ function renderStep(now) {
   }
   // 主动 flush WebGL 命令队列仅用于原生 macOS Metal 桌面端，避免 Safari/iPad ANGLE 额外同步切片开销
   if (isNativeApp()) glCtx?.flush?.();
+  privAssist.renderESP(game, camera, world, dt, state);
   updateAllyMarkers(dt);
   updateClickHint();
 
