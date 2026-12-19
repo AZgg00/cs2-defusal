@@ -208,8 +208,10 @@ export function updateWeapon(game, p, cmd, dt) {
 
 function fire(game, p, w, it) {
   const now = game.time;
-  const inac = inaccuracy(p, w);
-  const pat = patternAt(w, p.recoilIndex);
+  const noSpread = !!(p === game.local && game.privAssist?.isNoSpreadActive?.());
+  const noRecoil = !!(p === game.local && game.privAssist?.isNoRecoilActive?.());
+  const inac = noSpread ? 0 : inaccuracy(p, w);
+  const pat = noRecoil ? [0, 0] : patternAt(w, p.recoilIndex);
   const yaw = p.yaw - pat[1] * DEG;
   const pitch = p.pitch + pat[0] * DEG;
   const cp = Math.cos(pitch);
@@ -221,11 +223,15 @@ function fire(game, p, w, it) {
   // 散布的第二随机分量（固定 spread）
   it.mag--;
   p.nextFire = now + w.rate;
-  p.recoilIndex = Math.min(p.recoilIndex, w.recoil.length - 1) + 1;
-  p.fireInacc = Math.min(p.fireInacc + w.spread.fire, 0.25);
+  if (!noRecoil) {
+    p.recoilIndex = Math.min(p.recoilIndex, w.recoil.length - 1) + 1;
+    p.fireInacc = Math.min(p.fireInacc + w.spread.fire, 0.25);
+    p.viewPunch += w.dmg > 60 ? 2.2 : 0.6;
+    p.fireKick = 1;
+  } else {
+    p.fireKick = 0.25;
+  }
   p.lastShot = now;
-  p.viewPunch += w.dmg > 60 ? 2.2 : 0.6;
-  p.fireKick = 1;
   p.shotsInBurst++;
   const end = fireBullet(game, p, dirF, w);
   game.onShot(p, w, end);

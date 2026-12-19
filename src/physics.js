@@ -610,12 +610,16 @@ export function resolvePlayerCollisions(players, world, dt = 1 / 60, onlyPlayer 
         if (ox <= 0 || oz <= 0) continue;
 
         if (a.vel.y > 0 && a._prevY + a._prevH <= b._prevY + 8 && a.pos.y + a.height > b.pos.y && ox > 0.5 && oz > 0.5 && (!onlyPlayer || a === onlyPlayer)) {
-          a.pos.y = b.pos.y - a.height - EPS;
+          const targetY = b.pos.y - a.height - EPS;
+          const tr = world.traceHull(a.pos.x, a.pos.y, a.pos.z, a.pos.x, targetY, a.pos.z, hw, a.height);
+          a.pos.y = tr.y;
           a.vel.y = 0;
           continue;
         }
         if (b.vel.y > 0 && b._prevY + b._prevH <= a._prevY + 8 && b.pos.y + b.height > a.pos.y && ox > 0.5 && oz > 0.5 && (!onlyPlayer || b === onlyPlayer)) {
-          b.pos.y = a.pos.y - b.height - EPS;
+          const targetY = a.pos.y - b.height - EPS;
+          const tr = world.traceHull(b.pos.x, b.pos.y, b.pos.z, b.pos.x, targetY, b.pos.z, hw, b.height);
+          b.pos.y = tr.y;
           b.vel.y = 0;
           continue;
         }
@@ -652,6 +656,78 @@ export function resolvePlayerCollisions(players, world, dt = 1 / 60, onlyPlayer 
       }
     }
   }
+}
+
+const _rescueCand = [];
+const _RADIAL_DIRS = [
+  [1, 0], [-1, 0], [0, 1], [0, -1],
+  [0.7071, 0.7071], [-0.7071, 0.7071], [0.7071, -0.7071], [-0.7071, -0.7071],
+];
+const _RADIAL_RADII = [4, 10, 20, 36];
+
+export function rescuePlayerFromSolid(p, world, map) {
+  if (!p || !world) return false;
+  const hw = MOVE.halfWidth;
+  const h = p.height || MOVE.standHeight;
+  if (p.pos.y >= -70 && world.hullFits(p.pos.x, p.pos.y, p.pos.z, hw, h)) return false;
+
+  const x = p.pos.x, z = p.pos.z;
+  const groundY = map?.groundAt ? map.groundAt(x, z) : 0;
+  const maxLift = p.pos.y < -70 ? 256 : p.pos.y + 96;
+  const cands = [groundY + EPS];
+  if (p.pos.y < -70) cands.push(EPS);
+
+  world.query(x - hw, z - hw, x + hw, z + hw, _rescueCand);
+  for (let i = 0; i < _rescueCand.length; i++) {
+    const b = _rescueCand[i];
+    if (b.noCollide) continue;
+    const top = b.max[1];
+    if (top >= p.pos.y - 2 && top <= maxLift) cands.push(top + EPS);
+  }
+  cands.sort((a, b) => a - b);
+
+  let prev = -Infinity;
+  for (let i = 0; i < cands.length; i++) {
+    const y = cands[i];
+    if (y - prev < 0.05) continue;
+    prev = y;
+    if (y < -70) continue;
+    if (world.hullFits(x, y, z, hw, h)) {
+      p.pos.y = y;
+      if (p.vel.y < 0) p.vel.y = 0;
+      p.onGround = true;
+      return true;
+    }
+  }
+
+  for (let ri = 0; ri < _RADIAL_RADII.length; ri++) {
+    const rad = _RADIAL_RADII[ri];
+    for (let di = 0; di < _RADIAL_DIRS.length; di++) {
+      const nx = x + _RADIAL_DIRS[di][0] * rad;
+      const nz = z + _RADIAL_DIRS[di][1] * rad;
+      const ng = map?.groundAt ? map.groundAt(nx, nz) + EPS : EPS;
+      const ys = [p.pos.y, p.pos.y + 18, ng];
+      for (let yi = 0; yi < ys.length; yi++) {
+        const ny = ys[yi];
+        if (ny < -70) continue;
+        if (world.hullFits(nx, ny, nz, hw, h)) {
+          p.pos.set(nx, ny, nz);
+          if (p.vel.y < 0) p.vel.y = 0;
+          return true;
+        }
+      }
+    }
+  }
+
+  const sp = map?.spawns?.[p.team]?.[0] || map?.spawns?.CT?.[0];
+  if (sp) {
+    const sy = (map.groundAt ? map.groundAt(sp.x, sp.z) : sp.y) + 0.1;
+    p.pos.set(sp.x, sy, sp.z);
+    p.vel.set(0, 0, 0);
+    p.onGround = true;
+    return true;
+  }
+  return false;
 }
 
 export function separatePlayers(players, world) {

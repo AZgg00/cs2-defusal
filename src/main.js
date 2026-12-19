@@ -324,6 +324,7 @@ const privAssist = new PrivateAssist({
     syncTouchUI();
   },
 });
+game.privAssist = privAssist;
 
 const touchCtl = new TouchGyroController({
   settings,
@@ -408,7 +409,9 @@ const netMgr = new MultiplayerManager({
   },
   onMatchStart: () => { enterPlayingUI(); },
   onMatchStop: (reason) => {
-    if (state !== 'menu') {
+    if (!reason && netMgr.connected && netMgr.room) {
+      returnToLobby();
+    } else if (state !== 'menu') {
       mainMenu();
       if (reason) setTimeout(() => alert(reason), 50);
     } else {
@@ -444,6 +447,7 @@ window.__onNativeMouseBtn = (btn, down) => {
 };
 window.__onNativePauseRender = (paused) => {
   nativePaused = !!paused;
+  syncBgHostTicker();
   if (!nativePaused) restartLoop();
 };
 
@@ -741,6 +745,7 @@ function buildCmd(dt) {
   cmd.attack2 = !blocked && (mouse.right || touchCtl.altHeld);
   cmd.reload = !blocked && (held('reload') || touchCtl.reloadPulse > 0);
   cmd.use = !blocked && (held('use') || touchCtl.useHeld);
+  cmd.yaw = view.yaw; cmd.pitch = view.pitch;
   if (!blocked) {
     privAssist.applyAim(dt, {
       game, world, view, cmd, isTouch, isScoped,
@@ -748,7 +753,6 @@ function buildCmd(dt) {
       lookMoved: !!(tdx || tdy || gdxDeg || gdyDeg),
     });
   }
-  cmd.yaw = view.yaw; cmd.pitch = view.pitch;
   return cmd;
 }
 
@@ -809,6 +813,7 @@ function mainMenu() {
   renderLobbyIfOpen = null;
   pendingLobbyDraw = false;
   state = 'menu';
+  stopBgHostTicker();
   if (netMgr.connected) netMgr.disconnect(true);
   syncTouchUI();
   exitLock();
@@ -1623,15 +1628,37 @@ function enterPlayingUI() {
     vm.setTeam(game.local.team); vm.id = null; vm.setWeapon(game.local.activeId(), true, game.local.activeFinish());
   }
   document.getElementById('hud').classList.remove('hidden');
-  hud.board.classList.remove('final');
+  hud.board.classList.remove('final', 'show');
   hud.toggleBoard(false);
   state = 'playing';
   menuCamera = false;
   syncTouchUI();
   renderer.shadowMap.needsUpdate = true;
+  syncBgHostTicker();
   restartLoop();
   requestLock();
   updateClickHint();
+}
+
+function returnToLobby() {
+  hud.toggleBoard(false);
+  hud.board.classList.remove('final', 'show');
+  hud.toggleBuy(false);
+  hud.toggleKnives(false);
+  hud.toggleMap(false);
+  exitLock();
+  closeMenus();
+  game.netRole = 'offline';
+  state = 'menu';
+  stopBgHostTicker();
+  menuCamera = true;
+  document.getElementById('hud').classList.add('hidden');
+  syncTouchUI();
+  if (netMgr.connected && netMgr.room) {
+    multiplayerMenu('', 'choose', true);
+  } else {
+    mainMenu();
+  }
 }
 
 function startGame(team, diff, customOpts = null) {
@@ -1640,7 +1667,14 @@ function startGame(team, diff, customOpts = null) {
   game.phase = 'freeze';
   enterPlayingUI();
 }
-hud.onQuit = () => { hud.toggleBoard(false); hud.board.classList.remove('final'); exitLock(); mainMenu(); };
+hud.onQuit = () => { hud.toggleBoard(false); hud.board.classList.remove('final', 'show'); exitLock(); mainMenu(); };
+hud.onReturnLobby = () => {
+  if (netMgr.isHost()) netMgr.hostStopMatch();
+  returnToLobby();
+};
+hud.onRematch = () => {
+  if (netMgr.isHost()) netMgr.hostStartMatch();
+};
 
 function openPause(force = false) {
   if (state === 'paused' && !force) return;
@@ -1650,9 +1684,11 @@ function openPause(force = false) {
   const curT = game.local?.team || 'CT';
   const fsBtn = isNativeApp() ? `<button class="btn" id="p-fs">切换全屏</button>` : '';
   const mpLobbyBtn = netMgr.connected ? `<button class="btn" id="p-lobby">🌐 返回联机大厅</button>` : '';
+  const isOnlinePause = game.netRole === 'host' || game.netRole === 'client';
+  const pauseTitle = isOnlinePause ? '设置（联机进行中）' : (touchCtl.active ? '设置' : '已暂停');
   const m = showMenu(`
     <div class="panel" style="width:360px">
-      <h2>${touchCtl.active ? '设置' : '已暂停'} ${netMgr.connected ? `<small style="font-size:13px;color:#8ee07a">(${netMgr.pingMs}ms)</small>` : ''}</h2>
+      <h2>${pauseTitle} ${netMgr.connected ? `<small style="font-size:13px;color:#8ee07a">(${netMgr.pingMs}ms)</small>` : ''}</h2>
       <div class="btns" style="width:100%">
         <button class="btn primary" id="p-resume">继续游戏</button>
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">
@@ -1691,12 +1727,7 @@ function openPause(force = false) {
   const plb = m.querySelector('#p-lobby');
   if (plb) plb.onclick = () => {
     if (netMgr.isHost()) netMgr.hostStopMatch();
-    game.netRole = 'offline';
-    closeMenus();
-    state = 'menu';
-    document.getElementById('hud').classList.add('hidden');
-    menuCamera = true;
-    multiplayerMenu('', 'choose', true);
+    returnToLobby();
   };
   const pfs = m.querySelector('#p-fs'); if (pfs) pfs.onclick = () => window.__nativeHost.toggleFullscreen?.();
   m.querySelector('#p-quit').onclick = () => { closeMenus(); mainMenu(); };
@@ -2457,7 +2488,9 @@ function renderStep(now) {
     fpsAcc = 0; fpsN = 0;
   }
 
-  if (state === 'playing' && game.local) {
+  const isOnline = game.netRole === 'host' || game.netRole === 'client';
+  const shouldSim = !!(game.local && (state === 'playing' || (state === 'paused' && isOnline)));
+  if (shouldSim) {
     if (game.round !== lastRoundSeen) {
       lastRoundSeen = game.round;
       _lastSpec = null;
@@ -2473,7 +2506,9 @@ function renderStep(now) {
       if (locked) exitLock();
       if (!touchCtl.editing && !touchCtl.root.classList.contains('hidden')) syncTouchUI();
     }
-    const c = buildCmd(dt);
+    const c = state === 'playing'
+      ? buildCmd(dt)
+      : { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: view.yaw, pitch: view.pitch, attack: false, attack2: false, reload: false, use: false };
     // 60Hz/120Hz 全程恒定单步积分（避免 15.6ms 边界处在 1 步与 2 步间往复抖动），仅在 <45FPS 大帧间隔下启用安全子步进
     const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 45))));
     const h = dt / n;
@@ -2510,7 +2545,7 @@ function renderStep(now) {
       freePos: view.freePos,
       freeYaw: view.freeYaw,
       hideCross: !me.alive && (view.specMode !== 'first' || !view.spectating),
-      spread: fp && fp.alive ? inaccuracy(fp, fp.activeWeapon()) : 0,
+      spread: fp && fp.alive ? ((fp === me && privAssist.isNoSpreadActive()) ? 0 : inaccuracy(fp, fp.activeWeapon())) : 0,
       targetId,
     });
     touchCtl.updateHUDState(game, dt, view, canSpecEnemies());
@@ -2682,7 +2717,60 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
   pacerTimer = setTimeout(pump, 1);
 }
 
+// 后台房主保活时钟（Web Worker 避开 Chromium/WebKit 后台标签页/最小化对 rAF 与 setTimeout 的降频暂停）
+let bgHostWorker = null, bgHostWorkerUrl = '', bgHostFallbackTimer = 0, bgHostLast = 0;
+function stepBgHost() {
+  if (game.netRole !== 'host' || (state !== 'playing' && state !== 'paused') || !isDocHidden()) {
+    stopBgHostTicker();
+    return;
+  }
+  const now = performance.now();
+  const dt = Math.min(0.05, Math.max(0.004, (now - bgHostLast) / 1000));
+  bgHostLast = now;
+  const idleCmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: view.yaw, pitch: view.pitch, attack: false, attack2: false, reload: false, use: false };
+  const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 45))));
+  const h = dt / n;
+  try {
+    for (let i = 0; i < n; i++) game.update(h, idleCmd, true, dt);
+    netMgr.hostTick(dt);
+  } catch (err) {
+    console.error('[DEFUSAL] bgHost tick error:', err);
+  }
+}
+function startBgHostTicker() {
+  if (bgHostWorker || bgHostFallbackTimer) return;
+  bgHostLast = performance.now();
+  try {
+    if (!bgHostWorkerUrl) {
+      const blob = new Blob(['const id = setInterval(() => postMessage(0), 16); onmessage = () => clearInterval(id);'], { type: 'application/javascript' });
+      bgHostWorkerUrl = URL.createObjectURL(blob);
+    }
+    bgHostWorker = new Worker(bgHostWorkerUrl);
+    bgHostWorker.onmessage = stepBgHost;
+  } catch {
+    bgHostFallbackTimer = setInterval(stepBgHost, 16);
+  }
+}
+function stopBgHostTicker() {
+  if (bgHostWorker) {
+    try { bgHostWorker.postMessage(1); bgHostWorker.terminate(); } catch { }
+    bgHostWorker = null;
+  }
+  if (bgHostFallbackTimer) {
+    clearInterval(bgHostFallbackTimer);
+    bgHostFallbackTimer = 0;
+  }
+}
+function syncBgHostTicker() {
+  if (game.netRole === 'host' && (state === 'playing' || state === 'paused') && isDocHidden()) {
+    startBgHostTicker();
+  } else {
+    stopBgHostTicker();
+  }
+}
+
 function restartLoop() {
+  syncBgHostTicker();
   loopGen++;
   clearTimeout(pacerTimer);
   cancelAnimationFrame(pacerRaf);
@@ -2691,6 +2779,7 @@ function restartLoop() {
   startPacerLoop(loopGen, false);
 }
 document.addEventListener('visibilitychange', () => {
+  syncBgHostTicker();
   restartLoop();
 });
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);

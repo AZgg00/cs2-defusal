@@ -585,6 +585,14 @@ function handleWsMessage(peer, msg) {
       return;
     }
 
+    case 'matchEnded': {
+      const rm = peer.room;
+      if (!rm || rm.host !== peer) return;
+      rm.inMatch = false;
+      syncRoomState(rm);
+      return;
+    }
+
     // Client -> Host 60Hz 输入与动作包（零拷贝极速直转给房主）
     case 'cmd':
     case 'act': {

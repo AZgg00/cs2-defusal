@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { WEAPONS, GEAR, ROUND, ECON, GRENADE_LIMIT, BOT_NAMES, MOVE, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, GUN_AUDIO } from './config.js';
 import { Player, makeItem } from './entities.js';
-import { playerMove, resolvePlayerCollisions } from './physics.js';
+import { playerMove, resolvePlayerCollisions, rescuePlayerFromSolid } from './physics.js';
 import { updateWeapon, switchSlot, switchGrenade } from './weapons.js';
 import { CharacterModel } from './characters.js';
 import { BotBrain, TeamAI, botBuy } from './bots.js';
@@ -192,8 +192,10 @@ export class Game {
       p.inv.c4 = false;
       const sp = spawns[p.team][spawnIdx[p.team]++ % 5].clone();
       sp.x += (Math.random() - 0.5) * 30; sp.z += (Math.random() - 0.5) * 30;
+      sp.y = this.map.groundAt(sp.x, sp.z) + 0.1;
       const yaw = p.team === 'T' ? 0 : Math.PI + (Math.random() - 0.5) * 0.4;
       p.spawn(sp, yaw);
+      rescuePlayerFromSolid(p, this.world, this.map);
       p.model.resetPose ? p.model.resetPose() : (p.model.deathT = -1);
       p.model.root.visible = p !== this.local;
       p.roundPurchases = [];
@@ -249,7 +251,9 @@ export class Game {
       p.resetInventory();
       if (this.phase === 'freeze') {
         const sp = this.map.spawns[team][this.players.filter(x => x.team === team && x !== p).length % 5].clone();
+        sp.y = this.map.groundAt(sp.x, sp.z) + 0.1;
         p.spawn(sp, team === 'T' ? 0 : Math.PI);
+        rescuePlayerFromSolid(p, this.world, this.map);
         if (p.model) { p.model.resetPose ? p.model.resetPose() : (p.model.deathT = -1); p.model.root.visible = false; }
         this.onSwitch(p);
       } else {
@@ -321,6 +325,9 @@ export class Game {
     }
     // Pass 2：CS2 实体碰撞盒与双架/携带/禁三架解算（在武器与脚步之前执行，确保架人站稳后狙击不开镜取消）
     resolvePlayerCollisions(this.players, this.world, dt);
+    for (const p of this.players) {
+      if (p.alive) rescuePlayerFromSolid(p, this.world, this.map);
+    }
     // Pass 3：武器、拆弹/安包、脚步声与边界检查
     for (const p of this.players) {
       if (!p.alive) { p._tickCmd = null; continue; }
@@ -375,7 +382,14 @@ export class Game {
       p._prevX = p.pos.x; p._prevY = p.pos.y; p._prevZ = p.pos.z; p._prevH = p.height;
       if (p._authPos) {
         p._predPos = (p._predPos || p.pos.clone());
-        p._predPos.copy(p._authPos).addScaledVector(p.vel, Math.min(0.05, p._snapAge || 0));
+        const leadT = Math.min(0.05, p._snapAge || 0);
+        p._predPos.set(
+          p._authPos.x + p.vel.x * leadT,
+          p._authPos.y + ((p.onGround && p.vel.y < 0) ? 0 : p.vel.y * leadT),
+          p._authPos.z + p.vel.z * leadT,
+        );
+        const minGy = this.map.groundAt(p._predPos.x, p._predPos.z);
+        if (p._predPos.y < minGy) p._predPos.y = minGy;
         p._snapAge = (p._snapAge || 0) + dt;
         if (p.pos.distanceTo(p._predPos) > 220) p.pos.copy(p._authPos);
         else p.pos.lerp(p._predPos, kPos);
@@ -403,16 +417,33 @@ export class Game {
       me.landed = false; me.jumped = false;
       playerMove(me, mc, dt, this.world, this.players);
       resolvePlayerCollisions(this.players, this.world, dt, me);
-      // 与房主权威坐标柔和纠偏（大幅闪现如回合出生直接对齐，微小误差与双架高度同步平滑收敛不抖画面）
+      // 与房主权威坐标柔和纠偏（禁止盲目 lerp 进实体地面/墙体）
       if (me._authPos) {
         const err = me.pos.distanceTo(me._authPos);
-        if (err > 150) me.pos.copy(me._authPos);
-        else if (me.standingOn != null && Math.abs(me.pos.y - me._authPos.y) < 3 && err < 6) {
+        if (err > 150) {
+          me.pos.copy(me._authPos);
+          rescuePlayerFromSolid(me, this.world, this.map);
+        } else if (me.standingOn != null && Math.abs(me.pos.y - me._authPos.y) < 3 && err < 6) {
           // 双人架人稳态下保留本地精确头部贴合
         } else if (err > 1.8) {
-          me.pos.lerp(me._authPos, Math.min(1, 1 - Math.exp(-dt * 15)));
+          const k = Math.min(1, 1 - Math.exp(-dt * 15));
+          const nx = me.pos.x + (me._authPos.x - me.pos.x) * k;
+          const ny = me.pos.y + (me._authPos.y - me.pos.y) * k;
+          const nz = me.pos.z + (me._authPos.z - me.pos.z) * k;
+          if (this.world.hullFits(nx, ny, nz, MOVE.halfWidth, me.height)) {
+            me.pos.set(nx, ny, nz);
+          } else {
+            const safeY = Math.max(ny, me._authPos.y, this.map.groundAt(nx, nz)) + 0.05;
+            if (this.world.hullFits(nx, safeY, nz, MOVE.halfWidth, me.height)) {
+              me.pos.set(nx, safeY, nz);
+            } else if (err > 56) {
+              me.pos.copy(me._authPos);
+              rescuePlayerFromSolid(me, this.world, this.map);
+            }
+          }
         }
       }
+      rescuePlayerFromSolid(me, this.world, this.map);
       // 本地即时开镜、狙击枪禁跳镜与 0ms 客户端开火预测（消除跨网 1×RTT 开枪音画延迟）
       const w = me.activeWeapon();
       const it = me.activeItem();
@@ -433,9 +464,12 @@ export class Game {
           me._predNextFire = this.time + w.rate;
           me._predShotsPending = Math.min(6, (me._predShotsPending || 0) + 1);
           me._predShotAt = performance.now();
-          me.fireKick = 1;
-          me.viewPunch += w.dmg > 60 ? 2.2 : 0.6;
-          me.punchTarget.p = Math.min(9, me.punchTarget.p + (w.dmg > 60 ? 4 : 1.3));
+          const noRecoil = !!this.privAssist?.isNoRecoilActive?.();
+          me.fireKick = noRecoil ? 0.25 : 1;
+          if (!noRecoil) {
+            me.viewPunch += w.dmg > 60 ? 2.2 : 0.6;
+            me.punchTarget.p = Math.min(9, me.punchTarget.p + (w.dmg > 60 ? 4 : 1.3));
+          }
           if (w.scoped && me.zoom > 0) me.zoom = 0;
           this.onShot(me, w, null);
         }

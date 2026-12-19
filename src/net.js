@@ -13,6 +13,7 @@ import { Player } from './entities.js';
 import { WEAPONS, DEFAULT_WEAPON_SKINS, MOVE } from './config.js';
 import { switchSlot, switchGrenade } from './weapons.js';
 import { buildWorldGun } from './viewmodel.js';
+import { rescuePlayerFromSolid } from './physics.js';
 
 // ----------------------------------------------------------------------
 //  1. 零依赖标准 QR 二维码生成器（Byte 模式 · ECC-L · Version 1~5 自适应，最大 106 字节 URL）
@@ -2303,7 +2304,9 @@ export class MultiplayerManager {
               p.resetInventory();
               const idx = this.game.players.filter(x => x.team === p.team && x !== p).length % 5;
               const sp = this.game.map.spawns[p.team][idx].clone();
+              sp.y = this.game.map.groundAt(sp.x, sp.z) + 0.1;
               p.spawn(sp, p.team === 'T' ? 0 : Math.PI);
+              rescuePlayerFromSolid(p, this.game.world, this.game.map);
             } else {
               p.alive = false;
               p.health = 0;
@@ -2432,8 +2435,10 @@ export class MultiplayerManager {
     hp.money = g.startMoney;
     g.makeModel(hp);
     const sp = g.map.spawns[hp.team][g.players.filter(x => x.team === hp.team).length % 5].clone();
+    sp.y = g.map.groundAt(sp.x, sp.z) + 0.1;
     if (g.phase === 'freeze' || g.time - (g.roundStartTime || 0) < 12) {
       hp.spawn(sp, hp.team === 'T' ? 0 : Math.PI);
+      rescuePlayerFromSolid(hp, g.world, g.map);
     } else {
       hp.pos.copy(sp);
       hp.alive = false;
@@ -2528,6 +2533,14 @@ export class MultiplayerManager {
     if (ev.kind === 'kill' || ev.kind === 'roundStart' || ev.kind === 'roundEnd' || ev.kind === 'throw') {
       this._metaDirty = true;
     }
+    if (ev.kind === 'gameOver') {
+      if (this.transport === 'p2p' && this.hostRoom) {
+        this.hostRoom.inMatch = false;
+        this._syncP2PHostRoom(true);
+      } else {
+        this.send({ t: 'matchEnded' });
+      }
+    }
     this.send({ t: 'ev', ev }, false);
   }
 
@@ -2585,7 +2598,7 @@ export class MultiplayerManager {
       p.helmet ? 1 : 0,
       p.defuser ? 1 : 0,
       p.money,
-      +p.pos.x.toFixed(1), +p.pos.y.toFixed(1), +p.pos.z.toFixed(1),
+      +p.pos.x.toFixed(2), +p.pos.y.toFixed(2), +p.pos.z.toFixed(2),
       +p.vel.x.toFixed(1), +p.vel.y.toFixed(1), +p.vel.z.toFixed(1),
       +p.yaw.toFixed(3), +p.pitch.toFixed(3), +p.duck.toFixed(2),
       p.onGround ? 1 : 0,
@@ -2721,6 +2734,8 @@ export class MultiplayerManager {
     if (s.q) this._lastSnapSeq = s.q;
 
     const g = this.game;
+    const prevRound = g.round;
+    const roundChanged = s.rnd !== prevRound;
     g.time = s.tm;
     g.round = s.rnd;
     g.phase = s.ph;
@@ -2755,7 +2770,12 @@ export class MultiplayerManager {
 
       p._authPos = (p._authPos || new THREE.Vector3()).set(x, y, z);
       p._snapAge = 0;
-      if (!wasAlive && p.alive) p.pos.set(x, y, z);
+      const needSnap = (!wasAlive && p.alive) || roundChanged || !p._hadFirstSnap;
+      p._hadFirstSnap = true;
+      if (needSnap) {
+        p.pos.set(x, y, z);
+        p.vel.set(0, 0, 0);
+      }
 
       const isMe = p === g.local;
       if (!isMe) {
@@ -2860,6 +2880,7 @@ export class MultiplayerManager {
   // 兼容旧版完整帧快照
   _applyLegacySnapshotOnClient(s) {
     const g = this.game;
+    const roundChanged = s.rnd !== g.round;
     g.time = s.tm; g.round = s.rnd; g.phase = s.ph; g.freeze = !!s.frz; g.phaseT = s.pt; g.roundClock = s.rc;
     g.scores.CT = s.sc[0]; g.scores.T = s.sc[1];
     g.lossStreak.CT = s.ls[0]; g.lossStreak.T = s.ls[1];
@@ -2886,7 +2907,12 @@ export class MultiplayerManager {
       p.kills = k; p.deaths = deaths; p.assists = a; p.mvps = mvp; p.score = score;
       p._authPos = (p._authPos || new THREE.Vector3()).set(x, y, z);
       p._snapAge = 0;
-      if (!wasAlive && p.alive) p.pos.set(x, y, z);
+      const needSnap = (!wasAlive && p.alive) || roundChanged || !p._hadFirstSnap;
+      p._hadFirstSnap = true;
+      if (needSnap) {
+        p.pos.set(x, y, z);
+        p.vel.set(0, 0, 0);
+      }
       const isMe = p === g.local;
       if (!isMe) {
         p.vel.set(vx, vy, vz); p._authYaw = yaw; p._authPitch = pitch; p.duck = duck; p.onGround = !!gnd; p.zoom = zoom;
@@ -2944,10 +2970,13 @@ export class MultiplayerManager {
           }
           break;
         }
-        p.fireKick = 1;
+        const noRecoil = !!(p === g.local && g.privAssist?.isNoRecoilActive?.());
+        p.fireKick = noRecoil ? 0.25 : 1;
         if (p === g.local) {
-          p.viewPunch += w.dmg > 60 ? 2.2 : 0.6;
-          p.punchTarget.p = Math.min(9, p.punchTarget.p + (w.dmg > 60 ? 4 : 1.3));
+          if (!noRecoil) {
+            p.viewPunch += w.dmg > 60 ? 2.2 : 0.6;
+            p.punchTarget.p = Math.min(9, p.punchTarget.p + (w.dmg > 60 ? 4 : 1.3));
+          }
           if (w.scoped && p.zoom > 0) p.zoom = 0;
         }
         g.onShot(p, w, end);

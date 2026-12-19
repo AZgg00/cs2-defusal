@@ -775,13 +775,32 @@ export class HUD {
     const hist = g.history.map((w, i) => `<span class="${w.toLowerCase()} ${i === g.halfRounds - 1 ? 'half' : ''}"></span>`).join('');
     let head = '';
     if (final || g.phase === 'gameover') {
+      const isOnline = g.netRole === 'host' || g.netRole === 'client';
+      const isHost = g.netRole === 'host';
+      let titleHtml = '';
       if (me.team === 'SPEC') {
         const ct = g.scores.CT, t = g.scores.T;
         const lbl = ct > t ? '反恐精英获胜' : t > ct ? '恐怖分子获胜' : '平局';
-        head = `<div class="final-title">${lbl} <span>${ct} : ${t}</span></div><button type="button" class="btn" id="btn-again">返回主菜单</button>`;
+        titleHtml = `<div class="final-title">${lbl} <span>${ct} : ${t}</span></div>`;
       } else {
         const myScore = g.scores[me.team], op = g.scores[me.team === 'T' ? 'CT' : 'T'];
-        head = `<div class="final-title">${myScore > op ? '胜利' : myScore < op ? '失败' : '平局'} <span>${myScore} : ${op}</span></div><button type="button" class="btn" id="btn-again">返回主菜单</button>`;
+        titleHtml = `<div class="final-title">${myScore > op ? '胜利' : myScore < op ? '失败' : '平局'} <span>${myScore} : ${op}</span></div>`;
+      }
+      if (isOnline) {
+        const acts = isHost
+          ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:6px 0 8px">
+              <button type="button" class="btn primary" id="btn-rematch">🔄 原班再来一局</button>
+              <button type="button" class="btn" id="btn-lobby">🌐 返回房间大厅</button>
+              <button type="button" class="btn" id="btn-again">退出主菜单</button>
+            </div>`
+          : `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:6px 0 4px">
+              <button type="button" class="btn primary" id="btn-lobby">🌐 返回房间大厅</button>
+              <button type="button" class="btn" id="btn-again">退出主菜单</button>
+            </div>
+            <div style="font-size:12px;color:#8ee07a;margin-bottom:6px;text-align:center">房间已保留 · 等待房主开下一局或返回大厅</div>`;
+        head = `${titleHtml}${acts}`;
+      } else {
+        head = `${titleHtml}<button type="button" class="btn" id="btn-again">返回主菜单</button>`;
       }
     }
     this.board.innerHTML = `${head}
@@ -790,6 +809,10 @@ export class HUD {
       <table><thead><tr><th class="nm">玩家</th><th>金钱</th><th>击杀</th><th>助攻</th><th>死亡</th><th>MVP</th><th>得分</th><th>延迟</th></tr></thead>
       <tbody>${team(t).map(row).join('')}</tbody></table></div>`).join('')}
       ${specs.length ? `<div class="sb-spec">👁 观战席：${specs.map(p => p.name).join('、')}</div>` : ''}`;
+    const btnRematch = $('#btn-rematch', this.board);
+    if (btnRematch) bindCloseTap(btnRematch, () => this.onRematch?.());
+    const btnLobby = $('#btn-lobby', this.board);
+    if (btnLobby) bindCloseTap(btnLobby, () => this.onReturnLobby?.());
     const btn = $('#btn-again', this.board);
     if (btn) bindCloseTap(btn, () => this.onQuit?.());
   }
