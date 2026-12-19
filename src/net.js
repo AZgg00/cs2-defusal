@@ -307,6 +307,8 @@ function mqttPkt(type, body) {
   return out;
 }
 
+const PRIVATE_SIGNAL_WS = { name: 'Private-443', url: 'wss://net.andrewcs.top/df-sig' };
+
 const PUBLIC_MQTT_BROKERS = [
   { name: 'EMQX-CN', url: 'wss://broker-cn.emqx.io:8084/mqtt' },
   { name: 'EMQX-Global', url: 'wss://broker.emqx.io:8084/mqtt' },
@@ -367,7 +369,8 @@ class SignalingBus {
         if (!resolved) { resolved = true; resolve(true); }
       };
 
-      // 1) 多路公共 MQTT-over-WSS 信令竞速 + 443 端口 Ntfy 备份通道（最快的一路 ~250ms 即刻激活，其余路做热备去重）
+      // 1) 私有 443 WSS 信令（国内直连与代理环境均稳定互通）+ 多路公共 MQTT-over-WSS 竞速 + Ntfy 备份
+      this._openRelayWsLeg(PRIVATE_SIGNAL_WS.name, PRIVATE_SIGNAL_WS.url, markReady);
       for (const b of PUBLIC_MQTT_BROKERS) {
         this._openMqttLeg(b.name, b.url, markReady);
       }
@@ -482,8 +485,8 @@ class SignalingBus {
         clearInterval(leg.pingTimer);
         leg.pingTimer = 0;
         if (wasReady && !this.closed) this.onStatus?.(this.activeBrokerNames());
-        if (!this.closed && leg.retries < 5) {
-          const delay = Math.min(8000, 2000 * Math.pow(2, Math.min(2, leg.retries)));
+        if (!this.closed) {
+          const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(3, leg.retries)));
           leg.retries++;
           clearTimeout(leg.retryTimer);
           leg.retryTimer = setTimeout(dial, delay);
@@ -513,8 +516,11 @@ class SignalingBus {
           leg.lastWhoAt = now;
         }
         if (env.k === 'ice') {
-          if (leg.iceSent >= 20) return;
-          leg.iceSent++;
+          const isRelay = /typ relay/i.test(env.d?.cand?.candidate || '');
+          if (!isRelay) {
+            if (leg.iceSent >= 60) return;
+            leg.iceSent++;
+          }
         }
         try {
           fetch(`https://ntfy.sh/${ntfyTopic}`, { method: 'POST', body: JSON.stringify(env) }).catch(() => { });
@@ -557,8 +563,83 @@ class SignalingBus {
         const wasReady = leg.ready;
         leg.ready = false;
         if (wasReady && !this.closed) this.onStatus?.(this.activeBrokerNames());
-        if (!this.closed && leg.retries < 5) {
-          const delay = Math.min(8000, 2000 * Math.pow(2, Math.min(2, leg.retries)));
+        if (!this.closed) {
+          const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(3, leg.retries)));
+          leg.retries++;
+          clearTimeout(leg.retryTimer);
+          leg.retryTimer = setTimeout(dial, delay);
+        }
+      };
+      ws.onerror = () => { };
+    };
+    dial();
+  }
+
+  _openRelayWsLeg(name, wsUrl, onReady) {
+    const leg = {
+      name,
+      ready: false,
+      ws: null,
+      pingTimer: 0,
+      retryTimer: 0,
+      retries: 0,
+      send: (env) => {
+        const ws = leg.ws;
+        if (!leg.ready || !ws || ws.readyState !== WebSocket.OPEN) return;
+        try { ws.send(JSON.stringify({ t: 'rtcPub', room: this.roomCode, env })); } catch { }
+      },
+      close: () => {
+        leg.ready = false;
+        clearInterval(leg.pingTimer);
+        clearTimeout(leg.retryTimer);
+        leg.pingTimer = 0;
+        leg.retryTimer = 0;
+        try { leg.ws?.close(); } catch { }
+      },
+    };
+    this.legs.push(leg);
+
+    const dial = () => {
+      if (this.closed) return;
+      let ws;
+      try { ws = new WebSocket(wsUrl); } catch { return; }
+      leg.ws = ws;
+
+      ws.onopen = () => {
+        if (this.closed || leg.ws !== ws) { try { ws.close(); } catch { } return; }
+        leg.retries = 0;
+        try { ws.send(JSON.stringify({ t: 'rtcSub', room: this.roomCode })); } catch { }
+        clearInterval(leg.pingTimer);
+        leg.pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send('{"t":"ping"}'); } catch { }
+          }
+        }, 20000);
+      };
+
+      ws.onmessage = (ev) => {
+        if (this.closed || leg.ws !== ws) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.t === 'rtcSubAck') {
+            leg.ready = true;
+            onReady();
+          } else if (msg.t === 'rtcMsg' && msg.env) {
+            this._deliver(msg.env);
+          }
+        } catch { }
+      };
+
+      ws.onclose = () => {
+        if (leg.ws !== ws) return;
+        const wasReady = leg.ready;
+        leg.ready = false;
+        clearInterval(leg.pingTimer);
+        leg.pingTimer = 0;
+        if (wasReady && !this.closed) this.onStatus?.(this.activeBrokerNames());
+        if (!this.closed) {
+          const delays = [1500, 3000, 6000, 10000];
+          const delay = delays[Math.min(delays.length - 1, leg.retries)];
           leg.retries++;
           clearTimeout(leg.retryTimer);
           leg.retryTimer = setTimeout(dial, delay);
@@ -1222,7 +1303,7 @@ export class MultiplayerManager {
     if (rolePref === 'client') {
       // 未找到该房间号的在线房主：彻底清理本次信令连接，绝不残留假房主状态
       this.lastFailReason = 'host_not_found';
-      this.lastFailDiag = '超时未收到房主响应';
+      this.lastFailDiag = `超时未收到房主响应（已连信令: ${bus.activeBrokerNames().join(', ') || '无'}）`;
       if (this.sigBus === bus) { bus.close(); this.sigBus = null; this.activeBrokers = []; }
       this.p2pRole = '';
       this.room = null;
@@ -1328,7 +1409,7 @@ export class MultiplayerManager {
     const allowRelay = this.settings.relayFallback !== false && this._hasRelayServer();
 
     // 第 1 阶段：纯 P2P 直连（0 中转开销）
-    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 5200 });
+    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 3800 });
     if (res1.ok) return true;
     if (this.p2pRole !== 'client' || !this.sigBus || res1.aborted) {
       this.lastFailReason = this.lastFailReason || res1.reason || 'ice_failed';
@@ -1351,12 +1432,13 @@ export class MultiplayerManager {
     return false;
   }
 
-  _dialP2PAttempt(code, hostId, { useRelay = false, timeoutMs = 5200 } = {}) {
+  _dialP2PAttempt(code, hostId, { useRelay = false, timeoutMs = 3800 } = {}) {
     return new Promise(async (resolve) => {
       let settled = false;
       let retrying = false;
       let offerSent = false;
       let joinWaitTimer = 0;
+      const sid = randId('s', 6);
       const queuedIce = [];
       const finish = (res) => {
         if (settled) return;
@@ -1378,7 +1460,7 @@ export class MultiplayerManager {
             return;
           }
           for (const c of expanded) {
-            this.sigBus?.publish('ice', { cand: c }, hostId);
+            this.sigBus?.publish('ice', { cand: c, sid }, hostId);
           }
         },
         onRoute: (desc) => { this.routeLabel = desc; this.onRoomUpdate?.(this.room); },
@@ -1430,6 +1512,7 @@ export class MultiplayerManager {
           this._handleMessage(msg);
         },
       });
+      link.sid = sid;
       this.clientLink = link;
 
       const timer = setTimeout(() => {
@@ -1445,10 +1528,10 @@ export class MultiplayerManager {
       try {
         const offer = await link.createOffer();
         if (settled || retrying || this.clientLink !== link) return;
-        this.sigBus?.publish('offer', { sdp: offer, relay: useRelay }, hostId);
+        this.sigBus?.publish('offer', { sdp: offer, relay: useRelay, sid }, hostId);
         offerSent = true;
         for (const c of queuedIce.splice(0)) {
-          this.sigBus?.publish('ice', { cand: c }, hostId);
+          this.sigBus?.publish('ice', { cand: c, sid }, hostId);
         }
       } catch (err) {
         const diag = String(err?.message || err || 'createOffer failed');
@@ -1492,6 +1575,7 @@ export class MultiplayerManager {
         if (old) old.close(false);
 
         const useRelay = !!(d.relay && this.settings.relayFallback !== false && this._hasRelayServer());
+        const hostSid = String(d.sid || '');
         let answerSent = false;
         const queuedHostIce = [];
 
@@ -1506,7 +1590,7 @@ export class MultiplayerManager {
               return;
             }
             for (const c of expanded) {
-              this.sigBus?.publish('ice', { cand: c }, from);
+              this.sigBus?.publish('ice', { cand: c, sid: hostSid }, from);
             }
           },
           onRoute: (desc) => { this.routeLabel = desc; this.onRoomUpdate?.(this.room); },
@@ -1543,19 +1627,23 @@ export class MultiplayerManager {
             this.onRoomUpdate?.(this.room);
           }
         }, 15000);
+        link.sid = hostSid;
         this.hostPeers.set(from, link);
         try {
           const answer = await link.acceptOfferAndCreateAnswer(d.sdp);
-          this.sigBus?.publish('answer', { sdp: answer }, from);
+          this.sigBus?.publish('answer', { sdp: answer, sid: hostSid }, from);
           answerSent = true;
           for (const c of queuedHostIce.splice(0)) {
-            this.sigBus?.publish('ice', { cand: c }, from);
+            this.sigBus?.publish('ice', { cand: c, sid: hostSid }, from);
           }
-          // 补灌 offer 到达前抢跑的客户端 ICE 候选
+          // 补灌 offer 到达前抢跑的客户端 ICE 候选（仅匹配当前 sid）
           const early = this._earlyHostIce?.get(from);
           if (early) {
             this._earlyHostIce.delete(from);
-            for (const c of early.cands) await link.addIce(c);
+            for (const item of early.cands) {
+              if (item.sid && hostSid && item.sid !== hostSid) continue;
+              await link.addIce(item.cand);
+            }
           }
         } catch {
           link.close(false);
@@ -1566,7 +1654,9 @@ export class MultiplayerManager {
 
       if (k === 'ice' && d?.cand) {
         const link = this.hostPeers.get(from);
+        const iceSid = String(d.sid || '');
         if (link) {
+          if (iceSid && link.sid && iceSid !== link.sid) return;
           await link.addIce(d.cand);
         } else {
           // 缓存先于 offer 到达的早期 ICE 候选（最多 40 条，清理 20s 过期项）
@@ -1578,7 +1668,7 @@ export class MultiplayerManager {
           let ent = this._earlyHostIce.get(from);
           if (!ent) { ent = { cands: [], at: now }; this._earlyHostIce.set(from, ent); }
           ent.at = now;
-          if (ent.cands.length < 40) ent.cands.push(d.cand);
+          if (ent.cands.length < 40) ent.cands.push({ cand: d.cand, sid: iceSid });
         }
         return;
       }
@@ -1586,6 +1676,7 @@ export class MultiplayerManager {
 
     // 客机侧信令处理
     if (this.p2pRole === 'client' && this.clientLink && this.clientLink.peerId === from) {
+      if (d?.sid && this.clientLink.sid && d.sid !== this.clientLink.sid) return;
       if (k === 'answer' && d?.sdp) {
         try { await this.clientLink.acceptAnswer(d.sdp); } catch { }
       } else if (k === 'ice' && d?.cand) {
@@ -1607,7 +1698,7 @@ export class MultiplayerManager {
     const link = new P2PPeerLink({
       peerId: guestId,
       isInitiator: true,
-      rtcConfig: this._buildRtcConfig(),
+      rtcConfig: this._buildRtcConfig(this.settings.relayFallback !== false),
       onIce: (c) => {
         for (const item of this._expandLocalIce(c)) cands.push(item);
       },
@@ -1656,7 +1747,7 @@ export class MultiplayerManager {
     const link = new P2PPeerLink({
       peerId: raw.h,
       isInitiator: false,
-      rtcConfig: this._buildRtcConfig(),
+      rtcConfig: this._buildRtcConfig(this.settings.relayFallback !== false),
       onIce: (c) => {
         for (const item of this._expandLocalIce(c)) cands.push(item);
       },
