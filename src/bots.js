@@ -17,20 +17,20 @@ const _pEye = new THREE.Vector3(), _pFwd = new THREE.Vector3(), _pHead = new THR
 // 新版沙城（Dust2 / 沙漠灰立体结构）关键战术点位
 const SPOTS = {
   holdA: [
-    { c: [58, 12], look: [65, 28], alt: [44, 15] },   // A 平台箱后架 A 大道 + 轮巡 A 小
-    { c: [52, 8], look: [43, 15], alt: [66, 13] },    // A 包后点架 A 小走廊 + A 包斜坡
-    { c: [67, 6], look: [65, 34], alt: [48, 15] },    // 鹅位沙袋后远架 A 大与大坑
+    { c: [58, 12], look: [65, 28], alt: [44, 16] },   // A 平台箱后架 A 大道 + 轮巡 A 小
+    { c: [52, 8], look: [44, 16], alt: [66, 13] },    // A 包后点架 A 小走廊 + A 包斜坡
+    { c: [67, 6], look: [65, 34], alt: [48, 16] },    // 鹅位沙袋后远架 A 大与大坑
     { c: [62, 21], look: [58, 37], alt: [66, 44] },   // A 大十字路口/车位前顶架 A 门蓝箱
-    { c: [51, 17], look: [43, 15], alt: [56, 21] },   // A 平台南侧架 A 小与下方警家
+    { c: [51, 17], look: [44, 16], alt: [56, 21] },   // A 平台南侧架 A 小与下方警家
   ],
   holdB: [
-    { c: [7, 7], look: [9, 25], alt: [20, 19] },      // B 后平台沙袋架 B通口
-    { c: [16, 14], look: [9, 25], alt: [21, 19] },    // B 包点右侧交叉火力架 B通
+    { c: [7, 7], look: [9, 25], alt: [20, 18] },      // B 后平台沙袋架 B通口
+    { c: [16, 14], look: [9, 25], alt: [21, 18] },    // B 包点右侧交叉火力架 B通
     { c: [6, 16], look: [9, 25], alt: [20, 11] },     // B 左死角反架 B通 + 狗洞
-    { c: [18, 9], look: [9, 25], alt: [21, 19] },     // B 狗洞内侧架 B通与 B 门
+    { c: [18, 9], look: [9, 25], alt: [21, 18] },     // B 狗洞内侧架 B通与 B 门
   ],
   holdMid: [
-    { c: [30, 20], look: [33, 42], alt: [40, 29] },   // CT 中路中门后架中路与 A 小栈道
+    { c: [30, 20], look: [33, 42], alt: [37, 36] },   // CT 中路中门后架中路与 A 小拐口
     { c: [34, 22], look: [33, 48], alt: [29, 31] },   // 中门缝直架中路/暗道与 B1 口
   ],
   // T 抱团进攻路线（含集结点、推进路点 [x,z,upperBridge]、预瞄角、封烟点、爆闪点）
@@ -38,16 +38,16 @@ const SPOTS = {
     A_long: {
       site: 'A',
       rally: [56, 47],
-      next: [[57, 39], [64, 34], [65, 22], [66, 12], [58, 10]],
-      looks: [[57, 36], [65, 20], [55, 21], [56, 10], [45, 15]],
+      next: [[57, 42], [57, 39], [64, 34], [65, 22], [66, 12], [58, 10]],
+      looks: [[57, 39], [57, 36], [65, 20], [55, 21], [56, 10], [45, 16]],
       smoke: [57, 21], // 封警家斜坡过点烟
       flash: [64, 25], // A 大高闪清车位/平台
     },
     A_short: {
       site: 'A',
-      rally: [39, 37],
-      next: [[40, 28], [40, 21, true], [44, 15], [53, 12]],
-      looks: [[33, 25], [45, 15], [56, 10], [65, 8]],
+      rally: [38, 36],
+      next: [[41, 33], [41, 26], [40, 21, true], [44, 16], [53, 12]],
+      looks: [[41, 31], [40, 22], [45, 16], [56, 10], [65, 8]],
       smoke: [60, 14], // 封 A 平台边烟
       flash: [53, 11], // A 小爆闪清包点
     },
@@ -56,16 +56,16 @@ const SPOTS = {
       rally: [18, 51], // 后花园集结
       next: [[18, 42], [10, 35], [9, 25], [11, 14]], // 后花园 → B2 → B通 → B 包点
       looks: [[15, 39], [9, 25], [8, 8], [20, 18]],
-      smoke: [20, 19], // 封 B 门回防烟
+      smoke: [20, 18], // 封 B 门回防烟
       flash: [11, 16], // B通出洞闪
     },
     Mid_to_B: {
       site: 'B',
       rally: [18, 41], // B2 集结转 B1 夹击
-      next: [[18, 32], [27, 31], [33, 29], [33, 22], [22, 19], [14, 14]], // B2 → B1 → 中路 → 中门 → B门 → B包点
-      looks: [[24, 31], [33, 23], [24, 19], [12, 12], [8, 8], [8, 8]],
+      next: [[18, 32], [27, 31], [33, 29], [33, 25], [33, 22], [20, 18], [14, 14]], // B2 → B1 → 中路 → 中门 → B门 → B包点
+      looks: [[24, 31], [33, 25], [33, 22], [24, 19], [12, 12], [8, 8], [8, 8]],
       smoke: [39, 21], // 封警家桥洞中门过点烟
-      flash: [20, 19], // B 门闪光突破
+      flash: [20, 18], // B 门闪光突破
     },
   },
   // C4 安全下包点（靠近掩体后侧，绝不在空旷处裸下包）
@@ -74,37 +74,37 @@ const SPOTS = {
   // 下包后交叉火力守包位
   postA: [
     { c: [66, 47], look: [64, 14], alt: [59, 37] },   // A 大坑远架包点（经典大坑守包）
-    { c: [44, 14], look: [54, 11], alt: [40, 22] },   // A 小走廊架包点兼断 A 小
-    { c: [66, 6], look: [54, 17], alt: [47, 15] },    // 鹅位架警家与 A 小
-    { c: [52, 17], look: [56, 21], alt: [44, 15] },   // A 平台悬崖俯架下方警家回防
+    { c: [44, 16], look: [54, 11], alt: [40, 21] },   // A 小走廊架包点兼断 A 小
+    { c: [66, 6], look: [54, 17], alt: [47, 16] },    // 鹅位架警家与 A 小
+    { c: [52, 17], look: [56, 21], alt: [44, 16] },   // A 平台悬崖俯架下方警家回防
   ],
   postB: [
-    { c: [6, 6], look: [20, 19], alt: [20, 11] },     // B 后平台架 B 门与狗洞
-    { c: [9, 25], look: [20, 19], alt: [13, 12] },    // B通口藏身断拆包
-    { c: [17, 20], look: [20, 19], alt: [20, 11] },   // B 门内侧卡近点
+    { c: [6, 6], look: [20, 18], alt: [20, 11] },     // B 后平台架 B 门与狗洞
+    { c: [9, 25], look: [20, 18], alt: [13, 12] },    // B通口藏身断拆包
+    { c: [17, 20], look: [20, 18], alt: [20, 11] },   // B 门内侧卡近点
     { c: [6, 19], look: [20, 11], alt: [12, 11] },    // 废车旁架狗洞与包点
   ],
 };
 
-// 红线 (aim_redline) 1v1 / 多人对枪对称掩体点位（40×40 网格）
+// 红线 (aim_redline) 1v1 / 多人对枪对称掩体点位（40×40 网格，配合精简中轴与 h=57 头皮木箱）
 const REDLINE_SPOTS = {
   CT: [
-    { c: [19, 8],  look: [20, 29], alt: [15, 22] },   // CT 中路爆头箱架中轴
-    { c: [12, 12], look: [12, 26], alt: [20, 22] },   // CT 左前高掩体架左通道/中路
-    { c: [27, 12], look: [27, 26], alt: [20, 22] },   // CT 右前高掩体架右通道/中路
-    { c: [8, 12],  look: [8, 25],  alt: [12, 22] },   // 左通道拉出对枪
-    { c: [31, 12], look: [31, 25], alt: [27, 22] },   // 右通道拉出对枪
-    { c: [17, 17], look: [20, 29], alt: [24, 21] },   // 压前红线中左侧peek
-    { c: [22, 17], look: [20, 29], alt: [15, 21] },   // 压前红线中右侧peek
+    { c: [19, 8],  look: [20, 29], alt: [15, 22] },   // CT 中路头皮木箱架中轴
+    { c: [13, 8],  look: [13, 29], alt: [20, 22] },   // CT 左侧头皮位
+    { c: [26, 8],  look: [26, 29], alt: [20, 22] },   // CT 右侧头皮位
+    { c: [11, 17], look: [11, 26], alt: [20, 23] },   // 红线左前高掩体
+    { c: [28, 17], look: [28, 26], alt: [20, 23] },   // 红线右前高掩体
+    { c: [7, 17],  look: [7, 25],  alt: [15, 22] },   // 左通道拉出对枪
+    { c: [32, 17], look: [32, 25], alt: [24, 22] },   // 右通道拉出对枪
   ],
   T: [
-    { c: [20, 31], look: [19, 10], alt: [24, 17] },   // T 中路爆头箱架中轴
-    { c: [12, 27], look: [12, 13], alt: [19, 17] },   // T 左前高掩体架左通道/中路
-    { c: [27, 27], look: [27, 13], alt: [19, 17] },   // T 右前高掩体架右通道/中路
-    { c: [8, 27],  look: [8, 14],  alt: [12, 17] },   // 左通道拉出对枪
-    { c: [31, 27], look: [31, 14], alt: [27, 17] },   // 右通道拉出对枪
-    { c: [17, 22], look: [19, 10], alt: [24, 18] },   // 压前红线中左侧peek
-    { c: [22, 22], look: [19, 10], alt: [15, 18] },   // 压前红线中右侧peek
+    { c: [20, 31], look: [19, 10], alt: [24, 17] },   // T 中路头皮木箱架中轴
+    { c: [13, 31], look: [13, 10], alt: [19, 17] },   // T 左侧头皮位
+    { c: [26, 31], look: [26, 10], alt: [19, 17] },   // T 右侧头皮位
+    { c: [11, 22], look: [11, 13], alt: [19, 16] },   // 红线左前高掩体
+    { c: [28, 22], look: [28, 13], alt: [19, 16] },   // 红线右前高掩体
+    { c: [7, 22],  look: [7, 14],  alt: [15, 17] },   // 左通道拉出对枪
+    { c: [32, 22], look: [32, 14], alt: [24, 17] },   // 右通道拉出对枪
   ],
 };
 
@@ -146,8 +146,8 @@ export class TeamAI {
         { site: 'B', rush: false, lanes: ['B_rush', 'B_rush', 'Mid_to_B', 'Mid_to_B', 'Mid_to_B'] },
       ];
       const tac = tactics[Math.floor(Math.random() * tactics.length)];
-      // 快速集结抱团推进（Rush 局开局直冲，常规局集结 4~7 秒即同步投弹突破，绝不在家呆站）
-      const exec = tac.rush ? g.roundTime - 1.5 : g.roundTime - (6 + Math.random() * 5);
+      // 自主快速推进（Rush 局开局直冲，常规局集结 3~6.5 秒即同步执行，绝不依赖真人或原地发呆）
+      const exec = tac.rush ? g.roundTime - 1.5 : g.roundTime - (3 + Math.random() * 3.5);
       this.plan = {
         site: tac.site,
         exec,
@@ -177,7 +177,8 @@ export class TeamAI {
     }
   }
 
-  // 每 0.5s 动态感知真人 T 队友动向：真人往哪条路推进，T 人机自动抱团跟进护航与夹击！
+  // 轻度协同感知：人机坚持自身团队战术，绝不无脑跟着真人跑；
+  // 仅当真人主动前压且近期有位移时，最多派 1 名最近非携包队友做补枪协同
   updateTacticalSync() {
     const g = this.game;
     if (g.map?.mode === 'aim') return;
@@ -187,41 +188,47 @@ export class TeamAI {
 
     const humans = g.players.filter(p => p.team === 'T' && !p.isBot && p.alive);
     if (!humans.length) { this.plan.leader = null; return; }
-    // 优先跟随携带 C4 或推进最靠前的真人玩家
-    humans.sort((a, b) => (b.inv.c4 ? 1000 : 0) - (a.inv.c4 ? 1000 : 0) + (a.pos.z - b.pos.z) * -1);
     const h = humans[0];
+    if (!this._hLastPos) {
+      this._hLastPos = h.pos.clone();
+      this._hMovedAt = g.time;
+    } else if (Math.hypot(h.pos.x - this._hLastPos.x, h.pos.z - this._hLastPos.z) > 64) {
+      this._hLastPos.copy(h.pos);
+      this._hMovedAt = g.time;
+    }
     const [cx, cz] = g.map.cellOf(h.pos.x, h.pos.z);
-    if (cz >= 56) return; // 真人还在匪家买枪，保持原集结准备
+    // 真人挂机、停在匪家或 3 秒未移动时，人机 100% 独立执行战术
+    if (cz >= 54 || g.time - (this._hMovedAt || 0) > 3) {
+      this.plan.leader = null;
+      return;
+    }
+    if (cz < 24 || g.time - (h.lastShot || -10) < 1.5) this.plan.executing = true;
+    if (cz >= 50) return;
 
     let hRoute = null;
     if (cx >= 49) hRoute = 'A_long';
-    else if (cx >= 38 && cz <= 42) hRoute = 'A_short';
-    else if (cx <= 23 || (cx <= 30 && cz >= 44 && cz <= 59)) hRoute = 'B_rush'; // 后花园 / B2 / B通
-    else if (cx >= 16 && cx <= 30 && cz >= 29 && cz <= 37) hRoute = 'Mid_to_B'; // B1
-    else if (cx >= 32 && cx <= 36 && cz >= 51 && cz <= 62) hRoute = h.pos.x > 34.5 * 64 ? 'A_short' : 'Mid_to_B'; // 暗道
-    else if (cx >= 31 && cx <= 37 && cz <= 50) hRoute = h.pos.x > 34.5 * 64 ? 'A_short' : 'Mid_to_B';
+    else if (cx >= 37 && cz <= 38) hRoute = 'A_short';
+    else if (cx <= 23 && cz >= 34) hRoute = 'B_rush';
+    else if (cx >= 16 && cx <= 30 && cz >= 29 && cz <= 37) hRoute = 'Mid_to_B';
+    else if (cx >= 31 && cx <= 36 && cz <= 50) hRoute = h.pos.x > 34 * 64 ? 'A_short' : 'Mid_to_B';
     if (!hRoute) return;
 
     const newSite = SPOTS.routes[hRoute].site;
-    const bots = g.players.filter(p => p.team === 'T' && p.isBot && p.alive);
-    this.plan.leader = h;
-    if (this.plan.site !== newSite || !this.plan.humanSynced || this.plan.humanRoute !== hRoute) {
-      this.plan.site = newSite;
-      this.plan.humanRoute = hRoute;
-      this.plan.humanSynced = true;
-      const splitRoute = hRoute === 'A_long' ? 'A_short' : hRoute === 'A_short' ? 'A_long' : hRoute === 'B_rush' ? 'Mid_to_B' : 'B_rush';
-      // 距离真人较近的大部分队友直接与真人抱团同路推进，最多留 1 名远端队友走侧翼夹击
-      bots.sort((a, b) => a.pos.distanceTo(h.pos) - b.pos.distanceTo(h.pos));
-      bots.forEach((b, idx) => {
-        if (!b.brain) return;
-        const followMain = idx < Math.max(1, bots.length - 1) || b.pos.distanceTo(h.pos) < 900;
-        const nr = followMain ? hRoute : splitRoute;
-        if (b.brain.route !== nr) { b.brain.route = nr; b.brain.stage = 0; b.brain.siteSpot = null; b.brain.plantSpot = null; }
-        b.brain.escort = followMain;
-      });
+    const bots = g.players.filter(p => p.team === 'T' && p.isBot && p.alive && !p.inv.c4);
+    if (!bots.length) return;
+    bots.sort((a, b) => a.pos.distanceTo(h.pos) - b.pos.distanceTo(h.pos));
+    const buddy = bots[0];
+    // 最多仅 1 名最近非携包队友在 <900u 内补位协同，其余人机按各自路线独立作战
+    if (buddy.pos.distanceTo(h.pos) < 900 && buddy.brain && !buddy.brain.humanBuddySynced && buddy.brain.route !== hRoute) {
+      const buddyRoute = newSite === 'A' ? (hRoute === 'A_long' ? 'A_short' : 'A_long') : (hRoute === 'B_rush' ? 'Mid_to_B' : 'B_rush');
+      if (buddy.brain.route !== buddyRoute) {
+        buddy.brain.route = buddyRoute;
+        buddy.brain.stage = 0;
+        buddy.brain.siteSpot = null;
+      }
+      buddy.brain.humanBuddySynced = true;
     }
-    // 真人一旦越过前点，全队立即解除等待进入同步突击！
-    if (cz <= 46) this.plan.executing = true;
+    this.plan.leader = null;
   }
 
   // 共享交火/发现 C4/队友阵亡情报：驱动补枪 (Trade) 与 CT 智能回防
@@ -279,7 +286,7 @@ export class BotBrain {
     this.thinkT = ((this.p?.id || 0) * 0.017) % 0.09;
     this.hold = this.hold || null; this.route = this.route || null; this.stage = 0;
     this.plantSpot = null; this.postSpot = null; this.siteSpot = null;
-    this.escort = false; this.packOffset = 0; this.packRank = 0;
+    this.escort = false; this.humanBuddySynced = false; this.packOffset = 0; this.packRank = 0;
     this.scanAlt = false; this.scanT = 1.5 + Math.random() * 2;
     this.hurtUntil = 0;
     this.cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
@@ -829,23 +836,7 @@ export class BotBrain {
         }
       }
 
-      // 5) 跟随真人 T 玩家抱团推进（破点手走真人侧前方 130 单位探点，其余人机与携包者护卫左右翼）
-      if (plan.leader && plan.leader.alive && this.escort && !map.inSite(plan.leader.pos) && !map.inSite(p.pos)) {
-        const ld = plan.leader;
-        const dToLeader = p.pos.distanceTo(ld.pos);
-        if (dToLeader > 230) {
-          const lf = new THREE.Vector3(-Math.sin(ld.yaw), 0, -Math.cos(ld.yaw));
-          const lr = new THREE.Vector3(Math.cos(ld.yaw), 0, -Math.sin(ld.yaw));
-          const leadDist = (!p.inv.c4 && this.packRank === 0) ? 120 : -115 - this.packRank * 35;
-          const cand = ld.pos.clone().addScaledVector(lf, leadDist).addScaledVector(lr, this.packOffset);
-          const [cx, cz] = map.cellOf(cand.x, cand.z);
-          const dest = map.walkable(cx, cz) ? map.cellCenter(cx, cz, ld.pos.y > 25) : ld.pos.clone();
-          this.setGoal(dest, 'escort_' + (dest.x >> 6) + '_' + (dest.z >> 6), null, null, ld.pos.y > 25 && map.bridge[map.idx(cx, cz)] === 1);
-          return;
-        }
-      }
-
-      // 6) 携带 C4 者：二线跟进，不抢第一枪位；进包点且周围安全时立即找箱后下包
+      // 5) 携带 C4 者：二线跟进，不抢第一枪位；进包点且周围安全时立即找箱后下包
       const siteKey = rt.site || plan.site;
       const plantList = siteKey === 'A' ? SPOTS.plantA : SPOTS.plantB;
       if (p.inv.c4) {
@@ -884,9 +875,9 @@ export class BotBrain {
         this.tryUtility('exec');
       }
 
-      // 抱团队伍间距控制：领头人机若甩开同路队友超过 420 单位且未交火，放慢脚步等队友跟上同步拉枪线！
+      // 抱团队伍间距控制（仅开局前 12 秒生效，防止后期拖慢节奏或原地等待）
       const packMates = g.players.filter(q => q !== p && q.alive && q.team === 'T' && q.isBot && q.brain?.route === this.route);
-      if (packMates.length && this.stage < rt.next.length && !this.target) {
+      if (packMates.length && g.roundClock > g.roundTime - 12 && this.stage < rt.next.length && !this.target) {
         const nearestMateDist = Math.min(...packMates.map(q => p.pos.distanceTo(q.pos)));
         const closerToGoal = this.goal && packMates.every(q => p.pos.distanceTo(this.goal) + 180 < q.pos.distanceTo(this.goal));
         if (closerToGoal && nearestMateDist > 420) this.walkMode = true;
