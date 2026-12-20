@@ -37,15 +37,37 @@ export class Effects {
     this.tracerGeo = new THREE.BoxGeometry(0.5, 0.5, 1);
     this.tracerMat = new THREE.MeshBasicMaterial({ color: 0xffe2a0, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
 
-    // 预分配粒子池，避免战斗中创建/销毁材质触发 GC
+    // 预分配粒子池与弹道拖尾池，避免战斗中创建/销毁材质或几何体触发 GC 与着色器卡顿
     for (let i = 0; i < 90; i++) this.freeNormal.push(this._makePoolSprite(false));
     for (let i = 0; i < 60; i++) this.freeAdd.push(this._makePoolSprite(true));
+    for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(this.tracerGeo, this.tracerMat);
+      m.visible = false;
+      scene.add(m);
+      this.freeTracers.push(m);
+    }
 
     // 固定 2 盏动态点光源常驻场景（1 盏瞬时火光 + 1 盏燃烧区域光），防止 NUM_POINT_LIGHTS 变化触发全场景着色器重编译卡顿
     const flashL = new THREE.PointLight(0xffb060, 0, 320, 2); flashL.userData.t = 0; scene.add(flashL);
     const fireL = new THREE.PointLight(0xff7a30, 0, 480, 2); fireL.userData.t = 0; scene.add(fireL);
     this.lights.push(flashL);
     this.fireLight = fireL;
+  }
+
+  warmupForCompile() {
+    if (this.freeNormal[0]?.s) { this.freeNormal[0].s.position.set(0, -9000, 0); this.freeNormal[0].s.visible = true; }
+    if (this.freeAdd[0]?.s) { this.freeAdd[0].s.position.set(0, -9000, 0); this.freeAdd[0].s.visible = true; }
+    if (this.freeTracers[0]) { this.freeTracers[0].position.set(0, -9000, 0); this.freeTracers[0].visible = true; }
+    this.holes.count = 1;
+    this.bloods.count = 1;
+  }
+
+  endWarmup() {
+    if (this.freeNormal[0]?.s) this.freeNormal[0].s.visible = false;
+    if (this.freeAdd[0]?.s) this.freeAdd[0].s.visible = false;
+    if (this.freeTracers[0]) this.freeTracers[0].visible = false;
+    this.holes.count = 0;
+    this.bloods.count = 0;
   }
 
   // 兼容旧测试读取 decals.length
@@ -75,7 +97,7 @@ export class Effects {
     }
     const mat = p.s.material;
     const tex = opts.tex || this.tex.soft;
-    if (mat.map !== tex) { mat.map = tex; mat.needsUpdate = true; }
+    if (mat.map !== tex) mat.map = tex;
     mat.color.setHex(opts.color ?? 0xffffff);
     mat.opacity = opts.opacity ?? 1;
     mat.rotation = Math.random() * 6.28;

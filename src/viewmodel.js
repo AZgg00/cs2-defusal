@@ -571,7 +571,7 @@ export function buildWorldGun(id, finish = '') {
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.U, 2));
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = true;
+      mesh.castShadow = false;
       proto.add(mesh);
     }
     worldCache.set(key, proto);

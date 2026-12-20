@@ -17,7 +17,7 @@ import { ViewModel, warmupWorldGuns } from './viewmodel.js';
 import { skyTexture, warmupSkins } from './textures.js';
 import { switchSlot, switchGrenade, inaccuracy } from './weapons.js';
 import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
-import { rayPlayer } from './characters.js';
+import { CharacterModel, rayPlayer } from './characters.js';
 import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout, detectTouchTablet } from './touch.js';
 import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
 import { PrivateAssist } from './assist.js';
@@ -30,7 +30,7 @@ const isIOSChrome = /CriOS/i.test(uaStr);
 const isIOSAltBrowser = /CriOS|FxiOS|EdgiOS|OPiOS/i.test(uaStr);
 const isStandalonePWA = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true);
 const isSafariWebKit = /AppleWebKit/i.test(uaStr) && !/Chrome|CriOS|Firefox|FxiOS|Edg|EdgiOS|OPR|OPiOS/i.test(uaStr);
-const allowSoftwarePacer = !isTabletDevice && !isSafariWebKit;
+const allowSoftwarePacer = false;
 
 // ---------------- 设置 ----------------
 const DEFAULTS = {
@@ -289,12 +289,18 @@ function setupQuality() {
 }
 addEventListener('resize', resize); setupQuality();
 
-// 启动期在最终画质配置下一次性预热全部红皮贴图、第三人称枪模与 WebGL 着色器
+// 启动期在最终画质配置下一次性预热全部红皮贴图、第三人称角色/枪模、粒子/弹道/弹孔着色器（避免 Windows D3D11/ANGLE 首次交火编着色器卡顿）
 warmupSkins();
 warmupWorldGuns();
 vm.setTeam('CT'); vm.setWeapon('ak47', false, 'bloodsport');
+const _warmCT = new CharacterModel('CT', 'realistic'); _warmCT.setWeapon('m4a4', 'vanilla'); scene.add(_warmCT.root);
+const _warmT = new CharacterModel('T', 'realistic'); _warmT.setWeapon('ak47', 'vanilla'); scene.add(_warmT.root);
+effects.warmupForCompile();
 renderer.compile(scene, camera);
 renderer.compile(vm.scene, vm.camera);
+effects.endWarmup();
+scene.remove(_warmCT.root); _warmCT.dispose();
+scene.remove(_warmT.root); _warmT.dispose();
 document.getElementById('loading').remove();
 
 // ---------------- 输入 ----------------
@@ -498,7 +504,9 @@ addEventListener('mouseup', e => { if (e.button === 0) mouse.left = false; if (e
 addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mousemove', e => {
   if (isNativeApp() || !locked || state !== 'playing') return;
-  mouse.dx += e.movementX; mouse.dy += e.movementY;
+  const dx = e.movementX, dy = e.movementY;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.abs(dx) > 450 || Math.abs(dy) > 450) return;
+  mouse.dx += dx; mouse.dy += dy;
 });
 addEventListener('wheel', e => {
   if (!locked || state !== 'playing') return;
@@ -2336,7 +2344,7 @@ function updateAllyMarkers(dt) {
     const label = xrayOn ? `${p.name} · ${p.health}HP${p.inv.c4 ? ' · C4' : ''}` : (p.name + (p.inv.c4 ? ' · C4' : ''));
     if (el._name.textContent !== label) el._name.textContent = label;
     const sc = Math.max(0.62, Math.min(1, 900 / Math.max(1, dist)));
-    const tr = `translate(${(_amk.x * W2 + W2).toFixed(1)}px,${(-_amk.y * H2 + H2).toFixed(1)}px) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
+    const tr = `translate3d(${(_amk.x * W2 + W2).toFixed(1)}px,${(-_amk.y * H2 + H2).toFixed(1)}px,0) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
     if (el._tr !== tr) { el._tr = tr; el.style.transform = tr; }
     if (!el._vis) { el.style.display = ''; el._vis = true; }
   }
@@ -2587,8 +2595,8 @@ function renderStep(now) {
     const c = state === 'playing'
       ? buildCmd(dt)
       : { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: view.yaw, pitch: view.pitch, attack: false, attack2: false, reload: false, use: false };
-    // 60Hz/120Hz 全程恒定单步积分（避免 15.6ms 边界处在 1 步与 2 步间往复抖动），仅在 <45FPS 大帧间隔下启用安全子步进
-    const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 45))));
+    // 60Hz/120Hz 全程恒定单步积分（避免 15.6ms~25ms 波动边界处在 1 步与 2 步间往复抖动），仅在 <32FPS 大帧间隔下启用安全子步进
+    const n = Math.min(3, Math.max(1, Math.ceil(dt / (1 / 32))));
     const h = dt / n;
     for (let i = 0; i < n; i++) game.update(h, c, i < n - 1, dt);
     lastSimStepAt = now;
@@ -2634,7 +2642,13 @@ function renderStep(now) {
       if (!menuShadowRendered) { renderer.shadowMap.needsUpdate = true; menuShadowRendered = true; }
     } else {
       menuShadowRendered = false;
-      if (frameCount % shadowInterval === 0) renderer.shadowMap.needsUpdate = true;
+      let effShadowInt = shadowInterval;
+      if (!isNativeApp()) {
+        if (game.phase === 'freeze' && frameCount > 4) effShadowInt = 8;
+        else if (rafNativeHz >= 85) effShadowInt = Math.max(2, shadowInterval);
+        else effShadowInt = (avgFrameMs > 17.8 || avgWorkMs > 8.5) ? Math.max(2, shadowInterval) : shadowInterval;
+      }
+      if (frameCount % effShadowInt === 0) renderer.shadowMap.needsUpdate = true;
     }
   }
   renderer.clear();
