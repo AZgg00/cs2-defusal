@@ -1,27 +1,82 @@
 // ======================================================================
 //  安全防退化人机自适应学习引擎 (BotLearner)
 //  · 按地图独立持久化至 localStorage ('defusal-bot-brain-v1')
+//  · 5 级真实难度阈值体系（简单/普通/困难/大师 严格封顶；专家 无上限进化）
 //  · 四大防变傻铁律（全部代码强约束）：
-//      1. 能力硬底线：反应/散布/爆头加成严格单调不劣于基础难度
-//      2. 先验正则化：每回合向中性先验 1.0 收缩 3%，所有权重硬钳位 [0.65, 1.75]
-//      3. 探索率下限：保留 >= 22% 均匀探索（回滚期 35%），绝不锁死单一路线被针对
+//      1. 能力硬底线：各难度反应/散布/爆头加成严格单调不劣于该难度基线
+//      2. 先验正则化：每回合向中性先验 1.0 收缩 3%，权重按难度硬钳位
+//      3. 探索率下限：保留最低均匀探索（简单 >= 45%，常规 >= 22%，回滚期 35%）
 //      4. 回归保护：滚动胜率显著跌破历史最佳时自动向最佳快照 50/50 回滚并提升探索
 // ======================================================================
 
 const STORAGE_KEY = 'defusal-bot-brain-v1';
 
+export const DIFFICULTY_ORDER = Object.freeze(['easy', 'normal', 'hard', 'master', 'expert']);
+
+export const DIFF_CAPS = Object.freeze({
+  easy: {
+    label: '简单', maxLevel: 2, capRounds: 12, uncapped: false,
+    weightMin: 0.90, weightMax: 1.12,
+    reactionMulMin: 1.00, errMulMin: 1.00, errFloorMulMin: 1.00,
+    headBonusMax: 0.00, sprayBonusMax: 0.00,
+    allowDangerLook: false, maxHotspots: 0,
+    baseEpsilon: 0.45, laneScale: 0.15,
+    nextDiff: 'normal',
+  },
+  normal: {
+    label: '普通', maxLevel: 4, capRounds: 24, uncapped: false,
+    weightMin: 0.80, weightMax: 1.30,
+    reactionMulMin: 0.96, errMulMin: 0.95, errFloorMulMin: 0.92,
+    headBonusMax: 0.03, sprayBonusMax: 0.03,
+    allowDangerLook: false, maxHotspots: 0,
+    baseEpsilon: 0.30, laneScale: 0.22,
+    nextDiff: 'hard',
+  },
+  hard: {
+    label: '困难', maxLevel: 6, capRounds: 40, uncapped: false,
+    weightMin: 0.70, weightMax: 1.55,
+    reactionMulMin: 0.91, errMulMin: 0.90, errFloorMulMin: 0.82,
+    headBonusMax: 0.06, sprayBonusMax: 0.05,
+    allowDangerLook: true, maxHotspots: 12,
+    baseEpsilon: 0.24, laneScale: 0.28,
+    nextDiff: 'master',
+  },
+  master: {
+    label: '大师', maxLevel: 9, capRounds: 64, uncapped: false,
+    weightMin: 0.62, weightMax: 1.85,
+    reactionMulMin: 0.84, errMulMin: 0.82, errFloorMulMin: 0.65,
+    headBonusMax: 0.10, sprayBonusMax: 0.06,
+    allowDangerLook: true, maxHotspots: 20,
+    baseEpsilon: 0.22, laneScale: 0.32,
+    nextDiff: 'expert',
+  },
+  expert: {
+    label: '专家', maxLevel: Infinity, capRounds: Infinity, uncapped: true,
+    weightMin: 0.55, weightMax: 2.50,
+    reactionMulMin: 0.62, errMulMin: 0.38, errFloorMulMin: 0.15,
+    headBonusMax: 0.18, sprayBonusMax: 0.05,
+    allowDangerLook: true, maxHotspots: 40,
+    baseEpsilon: 0.18, laneScale: 0.38,
+    nextDiff: null,
+  },
+});
+
 export const DEFAULT_BOUNDS = Object.freeze({
-  weightMin: 0.65,
-  weightMax: 1.75,
-  reactionMulMin: 0.88,
+  weightMin: 0.55,
+  weightMax: 2.50,
+  reactionMulMin: 0.62,
   reactionMulMax: 1.0,
-  errMulMin: 0.88,
+  errMulMin: 0.38,
   errMulMax: 1.0,
+  errFloorMulMin: 0.15,
+  errFloorMulMax: 1.0,
   headBonusMin: 0,
-  headBonusMax: 0.08,
-  aimHeightMin: 0.92,
+  headBonusMax: 0.18,
+  sprayBonusMin: 0,
+  sprayBonusMax: 0.06,
+  aimHeightMin: 0.90,
   aimHeightMax: 1.0,
-  maxHotspots: 16,
+  maxHotspots: 40,
   baseEpsilon: 0.22,
   boostEpsilon: 0.35,
   recentWindow: 12,
@@ -42,10 +97,15 @@ const CT_FORMATIONS = Object.freeze({
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const anchor = (w) => clamp(1 + (w - 1) * DEFAULT_BOUNDS.elasticDecay, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
 
+function createEmptyDiffRounds() {
+  return { easy: 0, normal: 0, hard: 0, master: 0, expert: 0 };
+}
+
 function createEmptyMapMem() {
   return {
     rounds: 0,
     botWins: 0,
+    diffRounds: createEmptyDiffRounds(),
     recentResults: [],
     bestWinRate: 0.5,
     bestSnapshot: null,
@@ -84,6 +144,14 @@ function sanitizeMapMem(raw) {
   if (!raw || typeof raw !== 'object') return base;
   base.rounds = Math.max(0, Math.floor(Number(raw.rounds) || 0));
   base.botWins = Math.max(0, Math.min(base.rounds, Math.floor(Number(raw.botWins) || 0)));
+  if (raw.diffRounds && typeof raw.diffRounds === 'object') {
+    for (const d of DIFFICULTY_ORDER) {
+      base.diffRounds[d] = Math.max(0, Math.floor(Number(raw.diffRounds[d]) || 0));
+    }
+  } else if (base.rounds > 0) {
+    // 兼容旧版存档：既有回合数平滑归入 normal
+    base.diffRounds.normal = base.rounds;
+  }
   base.recentResults = Array.isArray(raw.recentResults)
     ? raw.recentResults.slice(-DEFAULT_BOUNDS.recentWindow).map(v => (v ? 1 : 0))
     : [];
@@ -137,7 +205,7 @@ export class BotLearner {
     this.rng = rng;
     this.enabled = true;
     this.maps = {};
-    this._roundSpotOutcomes = new Map(); // spotKey -> { wins, losses }
+    this._roundSpotOutcomes = new Map();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
     this._load();
   }
@@ -174,14 +242,19 @@ export class BotLearner {
   }
 
   reset(mapId = '') {
-    if (mapId) {
-      delete this.maps[mapId];
-    } else {
-      this.maps = {};
-    }
+    if (mapId) delete this.maps[mapId];
+    else this.maps = {};
     this._roundSpotOutcomes.clear();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
     this._save();
+  }
+
+  getDiffCap(difficulty = 'normal') {
+    return DIFF_CAPS[difficulty] || DIFF_CAPS.normal;
+  }
+
+  _diffKey(difficulty) {
+    return (difficulty && (difficulty in DIFF_CAPS)) ? difficulty : 'normal';
   }
 
   _mem(mapId = 'sandline') {
@@ -190,8 +263,9 @@ export class BotLearner {
     return this.maps[key];
   }
 
-  _epsilon(m) {
-    return m.exploreBoostRounds > 0 ? DEFAULT_BOUNDS.boostEpsilon : DEFAULT_BOUNDS.baseEpsilon;
+  _epsilon(m, cap) {
+    const base = cap?.baseEpsilon ?? DEFAULT_BOUNDS.baseEpsilon;
+    return m.exploreBoostRounds > 0 ? Math.max(base, DEFAULT_BOUNDS.boostEpsilon) : base;
   }
 
   _weightedIndex(weights, epsilon) {
@@ -221,29 +295,29 @@ export class BotLearner {
     }
     const cx = Math.floor(x / 64);
     const cz = Math.floor(z / 64);
-    if (cz >= 54 || cz <= 3) return null; // 忽略出生点
+    if (cz >= 54 || cz <= 3) return null;
     if (cx >= 43) return 'A';
     if (cx <= 22) return 'B';
     return 'mid';
   }
 
-  // ---------------- 决策采样接口 ----------------
-  pickTTactic(mapId, tactics) {
+  // ---------------- 决策采样接口（严格按当前难度阈值封顶） ----------------
+  pickTTactic(mapId, tactics, difficulty = 'normal') {
     if (!Array.isArray(tactics) || !tactics.length) return { index: 0, tactic: null };
     if (!this.enabled) {
       const index = Math.floor(this.rng() * tactics.length);
       return { index, tactic: tactics[index] };
     }
+    const cap = this.getDiffCap(difficulty);
     const m = this._mem(mapId);
-    const weights = tactics.map((_, i) => clamp(Number(m.tTactics[String(i)]) || 1, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax));
-    const index = this._weightedIndex(weights, this._epsilon(m));
+    const weights = tactics.map((_, i) => clamp(Number(m.tTactics[String(i)]) || 1, cap.weightMin, cap.weightMax));
+    const index = this._weightedIndex(weights, this._epsilon(m, cap));
     return { index, tactic: tactics[index] };
   }
 
-  pickCTFormation(mapId, botCount) {
+  pickCTFormation(mapId, botCount, difficulty = 'normal') {
     const n = Math.max(0, botCount | 0);
     if (n <= 2) {
-      // 少人局严格保证 A/B 双包点都有守卫，绝不空点
       const order = this.rng() < 0.5 ? ['A', 'B'] : ['B', 'A'];
       return { formation: 'c212', roleOrder: order };
     }
@@ -251,22 +325,23 @@ export class BotLearner {
       const base = n === 3 ? ['A', 'B', 'mid'] : [...CT_FORMATIONS.c212];
       return { formation: 'c212', roleOrder: base };
     }
+    const cap = this.getDiffCap(difficulty);
     const m = this._mem(mapId);
     const keys = ['c212', 'c3a', 'c3b', 'cmid'];
     const laneA = m.humanLanes.A || 1;
     const laneB = m.humanLanes.B || 1;
     const laneM = m.humanLanes.mid || 1;
+    const ls = cap.laneScale ?? 0.25;
     const weights = keys.map(k => {
-      let w = clamp(Number(m.ctFormations[k]) || 1, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
-      if (k === 'c3a') w *= clamp(1 + (laneA - laneB) * 0.28, 0.78, 1.45);
-      else if (k === 'c3b') w *= clamp(1 + (laneB - laneA) * 0.28, 0.78, 1.45);
-      else if (k === 'cmid') w *= clamp(1 + (laneM - 1) * 0.22, 0.85, 1.32);
-      return clamp(w, DEFAULT_BOUNDS.weightMin, 2.2);
+      let w = clamp(Number(m.ctFormations[k]) || 1, cap.weightMin, cap.weightMax);
+      if (k === 'c3a') w *= clamp(1 + (laneA - laneB) * ls, 0.80, 1.48);
+      else if (k === 'c3b') w *= clamp(1 + (laneB - laneA) * ls, 0.80, 1.48);
+      else if (k === 'cmid') w *= clamp(1 + (laneM - 1) * (ls * 0.8), 0.85, 1.35);
+      return clamp(w, cap.weightMin, cap.uncapped ? 2.8 : cap.weightMax * 1.15);
     });
-    const idx = this._weightedIndex(weights, this._epsilon(m));
+    const idx = this._weightedIndex(weights, this._epsilon(m, cap));
     const formation = keys[idx];
     const roleOrder = [...CT_FORMATIONS[formation]];
-    // 3 人局也强保 A/B 各 1 人
     if (n === 3) {
       const extra = formation === 'c3a' ? 'A' : formation === 'c3b' ? 'B' : 'mid';
       return { formation, roleOrder: ['A', 'B', extra] };
@@ -274,50 +349,76 @@ export class BotLearner {
     return { formation, roleOrder };
   }
 
-  pickWeightedSpot(mapId, groupKey, spots) {
+  pickWeightedSpot(mapId, groupKey, spots, difficulty = 'normal') {
     if (!Array.isArray(spots) || !spots.length) return [];
     const pool = spots.map((spot, idx) => ({ spot, key: `${groupKey}_${idx}`, idx }));
     if (!this.enabled) {
-      // 无放回随机洗牌
       for (let i = pool.length - 1; i > 0; i--) {
         const j = Math.floor(this.rng() * (i + 1));
         [pool[i], pool[j]] = [pool[j], pool[i]];
       }
       return pool;
     }
+    const cap = this.getDiffCap(difficulty);
     const m = this._mem(mapId);
-    const eps = this._epsilon(m);
+    const eps = this._epsilon(m, cap);
     const out = [];
     const rem = [...pool];
     while (rem.length) {
-      const weights = rem.map(item => clamp(Number(m.spots[item.key]) || 1, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax));
+      const weights = rem.map(item => clamp(Number(m.spots[item.key]) || 1, cap.weightMin, cap.weightMax));
       const pick = this._weightedIndex(weights, eps);
       out.push(rem.splice(pick, 1)[0]);
     }
     return out;
   }
 
-  // 严格不劣于基础难度的微调加成
-  getCombatBonus(mapId, botPos, target, isPreAimed = false) {
-    const neutral = { reactionMul: 1.0, errMul: 1.0, headBonus: 0, aimHeightScale: 1.0 };
+  // 严格按难度阈值封顶；专家模式无上限渐近进化
+  getCombatBonus(mapId, botPos, target, isPreAimed = false, difficulty = 'normal') {
+    const neutral = { reactionMul: 1.0, errMul: 1.0, errFloorMul: 1.0, headBonus: 0, sprayBonus: 0, aimHeightScale: 1.0 };
     if (!this.enabled || !target || target.isBot) return neutral;
+    const dk = this._diffKey(difficulty);
+    const cap = DIFF_CAPS[dk];
+    // 简单难度：枪法/反应绝对不因学习而变强，保持真实新手体验
+    if (dk === 'easy') return neutral;
+
     const m = this._mem(mapId);
-    const exp = clamp(m.rounds / 30, 0, 1); // 0..1 经验成熟度
-    if (exp <= 0) return neutral;
+    const ownRounds = m.diffRounds[dk] || 0;
+    const effRounds = cap.uncapped ? (ownRounds + m.rounds * 0.25) : Math.max(ownRounds, m.rounds * 0.35);
+    if (effRounds <= 0) return neutral;
+
+    const exp = cap.uncapped
+      ? (1 - 1 / (1 + effRounds / 28)) // 专家：无上限平滑渐近成长
+      : clamp(effRounds / cap.capRounds, 0, 1);
+
     const p = m.profile;
-    const reactionMul = clamp(1 - exp * (0.07 + (isPreAimed ? 0.04 : 0) + (p.fastRushRate > 0.55 ? 0.01 : 0)), DEFAULT_BOUNDS.reactionMulMin, DEFAULT_BOUNDS.reactionMulMax);
-    const errMul = clamp(1 - exp * (0.08 + (p.peekSpeed > 0.55 ? 0.04 : 0)), DEFAULT_BOUNDS.errMulMin, DEFAULT_BOUNDS.errMulMax);
-    const headBonus = clamp(exp * (0.04 + (p.crouchRate > 0.45 ? 0.04 : 0.02)), DEFAULT_BOUNDS.headBonusMin, DEFAULT_BOUNDS.headBonusMax);
-    const aimHeightScale = clamp(1 - exp * Math.max(0, p.crouchRate - 0.25) * 0.12, DEFAULT_BOUNDS.aimHeightMin, DEFAULT_BOUNDS.aimHeightMax);
-    return { reactionMul, errMul, headBonus, aimHeightScale };
+    const reactMaxDrop = 1 - cap.reactionMulMin;
+    const errMaxDrop = 1 - cap.errMulMin;
+    const floorMaxDrop = 1 - cap.errFloorMulMin;
+
+    const preAimBoost = isPreAimed ? 0.18 : 0;
+    const rushBoost = p.fastRushRate > 0.55 ? 0.08 : 0;
+    const peekBoost = p.peekSpeed > 0.55 ? 0.10 : 0;
+    const crouchBoost = p.crouchRate > 0.45 ? 0.15 : 0;
+
+    const reactionMul = clamp(1 - exp * reactMaxDrop * Math.min(1, 0.82 + preAimBoost + rushBoost), cap.reactionMulMin, 1.0);
+    const errMul = clamp(1 - exp * errMaxDrop * Math.min(1, 0.86 + peekBoost), cap.errMulMin, 1.0);
+    const errFloorMul = clamp(1 - exp * floorMaxDrop, cap.errFloorMulMin, 1.0);
+    const headBonus = clamp(exp * cap.headBonusMax * Math.min(1, 0.78 + crouchBoost), 0, cap.headBonusMax);
+    const sprayBonus = clamp(exp * cap.sprayBonusMax, 0, cap.sprayBonusMax);
+    const aimHeightScale = clamp(1 - exp * Math.max(0, p.crouchRate - 0.25) * (cap.uncapped ? 0.16 : 0.08), DEFAULT_BOUNDS.aimHeightMin, 1.0);
+    return { reactionMul, errMul, errFloorMul, headBonus, sprayBonus, aimHeightScale };
   }
 
-  getNearbyDangerLook(mapId, botPos, botTeam, forward) {
+  getNearbyDangerLook(mapId, botPos, botTeam, forward, difficulty = 'normal') {
     if (!this.enabled || !botPos || !forward) return null;
+    const cap = this.getDiffCap(difficulty);
+    if (!cap.allowDangerLook || cap.maxHotspots <= 0) return null;
     const m = this._mem(mapId);
     if (!m.hotspots.length) return null;
+    const limit = Math.min(m.hotspots.length, cap.maxHotspots);
     let best = null, bestScore = 0;
-    for (const h of m.hotspots) {
+    for (let i = 0; i < limit; i++) {
+      const h = m.hotspots[i];
       if (h.team === botTeam || h.heat < 1.2) continue;
       const dx = h.x - botPos.x, dz = h.z - botPos.z;
       const dist = Math.hypot(dx, dz);
@@ -330,10 +431,14 @@ export class BotLearner {
     return best ? { x: best.x, y: best.y + 56, z: best.z } : null;
   }
 
-  getEarlyUtilityUrgency(mapId) {
+  getEarlyUtilityUrgency(mapId, difficulty = 'normal') {
     if (!this.enabled) return 0;
+    const dk = this._diffKey(difficulty);
+    if (dk === 'easy') return 0;
     const m = this._mem(mapId);
-    return m.profile.samples >= 3 ? clamp(m.profile.fastRushRate, 0, 1) : 0;
+    if (m.profile.samples < 3) return 0;
+    const raw = clamp(m.profile.fastRushRate, 0, 1);
+    return dk === 'normal' ? Math.min(0.35, raw) : raw;
   }
 
   // ---------------- 在线事件采集与防退化更新 ----------------
@@ -341,7 +446,6 @@ export class BotLearner {
     if (!this.enabled || !attacker || !victim || attacker === victim || attacker.team === victim.team) return;
     const m = this._mem(mapId);
 
-    // 人类击杀机器人：记录高危埋伏点 + 人类交火风格 + 降低机器人白给点权重
     if (!attacker.isBot && victim.isBot) {
       const cx = Math.floor(attacker.pos.x / 64);
       const cz = Math.floor(attacker.pos.z / 64);
@@ -368,7 +472,6 @@ export class BotLearner {
         if (m.hotspots.length > DEFAULT_BOUNDS.maxHotspots) m.hotspots.length = DEFAULT_BOUNDS.maxHotspots;
       }
 
-      // 更新人类主攻方向热度
       const lane = this._classifyLane(mapId, victim.pos?.x, victim.pos?.z, map)
         || this._classifyLane(mapId, attacker.pos.x, attacker.pos.z, map);
       if (lane && attacker.team === 'T' && !this._roundHumanLaneHit[lane]) {
@@ -376,7 +479,6 @@ export class BotLearner {
         m.humanLanes[lane] = clamp((m.humanLanes[lane] || 1) + 0.16, 0.5, 4.0);
       }
 
-      // 更新人类交火习惯档案
       const pr = m.profile;
       const alpha = pr.samples < 6 ? 0.32 : 0.12;
       const isCrouching = (attacker.duck || 0) > 0.45 ? 1 : 0;
@@ -397,7 +499,6 @@ export class BotLearner {
       return;
     }
 
-    // 机器人击杀人类：小幅奖励该站位点
     if (attacker.isBot && !victim.isBot) {
       const sk = attacker.brain?.spotKey;
       if (sk) {
@@ -415,7 +516,7 @@ export class BotLearner {
     m.humanLanes[site] = clamp((m.humanLanes[site] || 1) + 0.24, 0.5, 4.0);
   }
 
-  recordRoundEnd({ mapId = 'sandline', winner, players = [], tTacticId = null, ctFormation = null }) {
+  recordRoundEnd({ mapId = 'sandline', winner, players = [], tTacticId = null, ctFormation = null, difficulty = 'normal' }) {
     if (!this.enabled || (winner !== 'CT' && winner !== 'T')) {
       this._roundSpotOutcomes.clear();
       this._roundHumanLaneHit = { A: false, B: false, mid: false };
@@ -429,7 +530,6 @@ export class BotLearner {
       return;
     }
 
-    // 确定“人机对抗人类”视角：若人类只在单边（最常见），判定该人类对立面为“人机方”
     const humanTeams = new Set(activeHumans.map(p => p.team));
     if (humanTeams.size !== 1) {
       this._roundSpotOutcomes.clear();
@@ -438,13 +538,14 @@ export class BotLearner {
     }
     const humanTeam = activeHumans[0].team;
     const botTeam = humanTeam === 'CT' ? 'T' : 'CT';
-    const hasOpposingBots = activeBots.some(p => p.team === botTeam);
-    if (!hasOpposingBots) {
+    if (!activeBots.some(p => p.team === botTeam)) {
       this._roundSpotOutcomes.clear();
       this._roundHumanLaneHit = { A: false, B: false, mid: false };
       return;
     }
 
+    const dk = this._diffKey(difficulty);
+    const cap = DIFF_CAPS[dk];
     const m = this._mem(mapId);
     const botWon = winner === botTeam;
 
@@ -459,25 +560,35 @@ export class BotLearner {
       .map(h => ({ ...h, heat: h.heat * DEFAULT_BOUNDS.hotspotDecay }))
       .filter(h => h.heat >= 0.4);
 
-    // 2. 奖励门控小步长更新（仅在明确结果上做 ±0.08 调整，严禁大跳）
+    // 2. 奖励门控小步长更新（非专家达上限后不再突破该难度权重上限）
+    const atCap = !cap.uncapped && (m.diffRounds[dk] || 0) >= cap.capRounds;
+    const wMin = atCap ? cap.weightMin : DEFAULT_BOUNDS.weightMin;
+    const wMax = atCap ? cap.weightMax : DEFAULT_BOUNDS.weightMax;
     const delta = botWon ? 0.08 : -0.07;
+
     if (botTeam === 'T' && tTacticId !== null && tTacticId !== undefined) {
       const k = String(tTacticId);
-      m.tTactics[k] = clamp((m.tTactics[k] || 1) + delta, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
+      const cur = m.tTactics[k] || 1;
+      const next = cur + delta;
+      m.tTactics[k] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
     }
     if (botTeam === 'CT' && ctFormation && (ctFormation in m.ctFormations)) {
-      m.ctFormations[ctFormation] = clamp((m.ctFormations[ctFormation] || 1) + delta, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
+      const cur = m.ctFormations[ctFormation] || 1;
+      const next = cur + delta;
+      m.ctFormations[ctFormation] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
     }
     for (const [sk, rec] of this._roundSpotOutcomes) {
       const cur = m.spots[sk] || 1;
-      const step = (rec.wins - rec.losses) * 0.06;
-      m.spots[sk] = clamp(cur + clamp(step, -0.09, 0.09), DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
+      const step = clamp((rec.wins - rec.losses) * 0.06, -0.09, 0.09);
+      const next = cur + step;
+      m.spots[sk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
     }
     this._roundSpotOutcomes.clear();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
 
-    // 3. 更新胜率统计 & 滚动窗口回归保护
+    // 3. 更新总回合 / 分难度回合 / 滚动胜率回归保护
     m.rounds++;
+    m.diffRounds[dk] = (m.diffRounds[dk] || 0) + 1;
     if (botWon) m.botWins++;
     if (m.exploreBoostRounds > 0) m.exploreBoostRounds--;
     m.recentResults.push(botWon ? 1 : 0);
@@ -494,7 +605,6 @@ export class BotLearner {
     } else if (m.recentResults.length >= DEFAULT_BOUNDS.guardMinSamples) {
       const threshold = Math.max(DEFAULT_BOUNDS.guardFloorWinRate, m.bestWinRate - DEFAULT_BOUNDS.guardDropMargin);
       if (wr < threshold) {
-        // 自动触发防退化保护：50/50 回拉至最佳历史策略快照（无快照则向中性 1.0 收缩）
         const snap = m.bestSnapshot;
         for (const k of Object.keys(m.tTactics)) {
           const ref = snap?.tTactics?.[k] ?? 1;
@@ -517,21 +627,48 @@ export class BotLearner {
     this._save();
   }
 
-  getStats(mapId = 'sandline') {
+  getStats(mapId = 'sandline', difficulty = 'normal') {
+    const dk = this._diffKey(difficulty);
+    const cap = DIFF_CAPS[dk];
     const allMaps = Object.values(this.maps);
     const totalRounds = allMaps.reduce((s, m) => s + (m.rounds || 0), 0);
     const m = this._mem(mapId);
+    const diffRounds = m.diffRounds[dk] || 0;
     const recentWinRate = m.recentResults.length
       ? Math.round((m.recentResults.reduce((s, v) => s + v, 0) / m.recentResults.length) * 100)
       : 50;
-    const level = Math.min(10, 1 + Math.floor(totalRounds / 10));
+    const uncapped = !!cap.uncapped;
+    let level, maxLevel, capped, progressPct;
+    if (uncapped) {
+      level = 1 + Math.floor(diffRounds / 8);
+      maxLevel = Infinity;
+      capped = false;
+      progressPct = Math.round((1 - 1 / (1 + diffRounds / 28)) * 100);
+    } else {
+      const step = Math.max(4, Math.floor(cap.capRounds / cap.maxLevel));
+      level = Math.min(cap.maxLevel, 1 + Math.floor(diffRounds / step));
+      maxLevel = cap.maxLevel;
+      capped = diffRounds >= cap.capRounds;
+      progressPct = Math.min(100, Math.round((diffRounds / cap.capRounds) * 100));
+    }
+    const nextDiff = cap.nextDiff;
     return {
       enabled: this.enabled,
+      difficulty: dk,
+      diffLabel: cap.label,
       totalRounds,
       mapRounds: m.rounds,
+      diffRounds,
+      capRounds: cap.capRounds,
       level,
+      maxLevel,
+      uncapped,
+      capped,
+      progressPct,
+      nextDiff,
+      nextDiffLabel: nextDiff ? DIFF_CAPS[nextDiff].label : null,
       recentWinRate,
-      hotspotCount: m.hotspots.length,
+      hotspotCount: cap.allowDangerLook ? Math.min(m.hotspots.length, cap.maxHotspots) : 0,
       guardTriggers: m.guardTriggers,
       exploreBoostRounds: m.exploreBoostRounds,
     };

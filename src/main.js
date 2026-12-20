@@ -1068,11 +1068,15 @@ function teamMenu() {
           </div>
         </div>
         <div class="row"><label>人机难度</label><div class="seg" id="diff">
-          ${['easy', 'normal', 'hard', 'expert'].map(d => `<button data-d="${d}" class="${d === diff ? 'on' : ''}">${{ easy: '简单', normal: '普通', hard: '困难', expert: '专家' }[d]}</button>`).join('')}
+          ${['easy', 'normal', 'hard', 'master', 'expert'].map(d => `<button data-d="${d}" class="${d === diff ? 'on' : ''}">${{ easy: '简单', normal: '普通', hard: '困难', master: '大师', expert: '专家(无上限)' }[d]}</button>`).join('')}
         </div></div>
         ${(() => {
-          const bst = game.botLearner?.getStats(mapId);
-          return bst ? `<div class="sub" style="margin:-4px 0 6px;color:${bst.enabled ? '#8ee07a' : '#8892a2'}">${bst.enabled ? `🤖 自适应训练已开启（等级 Lv.${bst.level} · 已训练 ${bst.totalRounds} 回合 · 防退化保护运行中）` : '🤖 自适应训练已关闭（可在设置中开启）'}</div>` : '';
+          const bst = game.botLearner?.getStats(mapId, diff);
+          if (!bst) return '';
+          if (!bst.enabled) return `<div class="sub" style="margin:-4px 0 6px;color:#8892a2">🤖 自适应训练已关闭（可在设置中开启）</div>`;
+          if (bst.uncapped) return `<div class="sub" style="margin:-4px 0 6px;color:#ff9b70">🔥 专家模式：无上限进化中（当前 Lv.${bst.level} · 已练 ${bst.diffRounds} 回合 · 防退化保护运行中）</div>`;
+          if (bst.capped) return `<div class="sub" style="margin:-4px 0 6px;color:#ffd24a;display:flex;align-items:center;gap:8px;flex-wrap:wrap">⚡ 「${bst.diffLabel}」已达学习上限 (Lv.${bst.level}/${bst.maxLevel}) · 不会继续变难，建议升级难度${bst.nextDiff ? `<button type="button" class="kb-btn" id="b-diff-up" data-up="${bst.nextDiff}" style="padding:3px 9px;color:#8ee07a;border-color:#8ee07a">升至「${bst.nextDiffLabel}」→</button>` : ''}</div>`;
+          return `<div class="sub" style="margin:-4px 0 6px;color:#8ee07a">🤖 「${bst.diffLabel}」自适应训练：Lv.${bst.level}/${bst.maxLevel}（已练 ${bst.diffRounds}/${bst.capRounds} 回合 · 达上限后封顶不超模）</div>`;
         })()}
         <div class="row"><label>起始金钱 / 赛制</label>
           <div class="seg" id="smoney">${[[800, '$800 竞技'], [16000, '$16000 满钱练枪']].map(([v, l]) => `<button data-m="${v}" class="${startMoney === v ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -1110,6 +1114,8 @@ function teamMenu() {
     m.querySelector('#eb-dec').onclick = () => { syncName(); preset = 'custom'; enemyBots = Math.max(0, enemyBots - 1); render(); };
     m.querySelector('#eb-inc').onclick = () => { syncName(); preset = 'custom'; enemyBots = Math.min(6, enemyBots + 1); render(); };
     m.querySelectorAll('#diff button').forEach(b => b.onclick = () => { syncName(); diff = b.dataset.d; render(); });
+    const diffUpBtn = m.querySelector('#b-diff-up');
+    if (diffUpBtn) diffUpBtn.onclick = () => { syncName(); diff = diffUpBtn.dataset.up; render(); };
     m.querySelectorAll('#smoney button').forEach(b => b.onclick = () => { syncName(); startMoney = +b.dataset.m; render(); });
     m.querySelectorAll('#srounds button').forEach(b => b.onclick = () => { syncName(); winRounds = +b.dataset.r; render(); });
     m.querySelectorAll('.team-card').forEach(c => c.onclick = () => {
@@ -1613,7 +1619,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
 
             <div class="row" style="margin-top:12px"><label style="width:92px">人机难度</label>
               <div class="seg" id="mp-diff">
-                ${['easy', 'normal', 'hard', 'expert'].map(d => `<button type="button" data-d="${d}" class="${cfg.difficulty === d ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${{ easy: '简单', normal: '普通', hard: '困难', expert: '专家' }[d]}</button>`).join('')}
+                ${['easy', 'normal', 'hard', 'master', 'expert'].map(d => `<button type="button" data-d="${d}" class="${cfg.difficulty === d ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${{ easy: '简单', normal: '普通', hard: '困难', master: '大师', expert: '专家(无上限)' }[d]}</button>`).join('')}
               </div>
             </div>
             <div class="row"><label style="width:92px">金钱 / 赛制</label>
@@ -1945,13 +1951,15 @@ function settingsMenu(back) {
     </div>
     <h2 style="font-size:18px;margin-top:16px">🤖 人机自适应训练</h2>
     ${(() => {
-      const bst = game.botLearner?.getStats(map?.id || 'sandline') || { enabled: true, totalRounds: 0, mapRounds: 0, level: 1, recentWinRate: 50, hotspotCount: 0, guardTriggers: 0 };
+      const curDiff = game.difficulty || s.difficulty || 'normal';
+      const bst = game.botLearner?.getStats(map?.id || 'sandline', curDiff) || { enabled: true, diffLabel: '普通', totalRounds: 0, mapRounds: 0, diffRounds: 0, capRounds: 24, level: 1, maxLevel: 4, uncapped: false, capped: false, recentWinRate: 50, hotspotCount: 0, guardTriggers: 0 };
+      const lvlTxt = bst.uncapped ? `Lv.${bst.level} / ∞ 无上限` : `Lv.${bst.level} / ${bst.maxLevel}${bst.capped ? ' (已封顶)' : ''}`;
       return `
       <div class="row"><label>自适应学习</label>
-        <div class="seg" id="s-botadapt">${[[true, '开启（越打越聪明）'], [false, '关闭']].map(([k, l]) => `<button type="button" data-ba="${k}" class="${(s.botAdaptive !== false) === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="seg" id="s-botadapt">${[[true, '开启（按难度封顶）'], [false, '关闭']].map(([k, l]) => `<button type="button" data-ba="${k}" class="${(s.botAdaptive !== false) === k ? 'on' : ''}">${l}</button>`).join('')}</div>
         <button type="button" class="bknife-btn" id="s-bot-reset" style="margin-left:10px">重置训练记忆</button>
       </div>
-      <div class="sub" id="s-bot-stats" style="margin:-2px 0 8px">当前等级：<b>Lv.${bst.level}</b> · 总训练 <b>${bst.totalRounds}</b> 回合（本图 ${bst.mapRounds} 回合）· 近期人机胜率 <b>${bst.recentWinRate}%</b> · 记忆高危点位 <b>${bst.hotspotCount}</b> 处 · 防退化回滚保护触发 <b>${bst.guardTriggers}</b> 次<br>仅在基础难度之上做有界战术学习（硬底线保护，绝不越打越傻），并保留探索随机性防套路。</div>`;
+      <div class="sub" id="s-bot-stats" style="margin:-2px 0 8px">当前「${bst.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${bst.totalRounds}</b> 回合（本图 ${bst.mapRounds} 回合）· 近期人机胜率 <b>${bst.recentWinRate}%</b> · 记忆高危点位 <b>${bst.hotspotCount}</b> 处 · 防退化回滚 <b>${bst.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。</div>`;
     })()}
     <h2 style="font-size:18px;margin-top:16px">📱 iPad 触屏与陀螺仪</h2>
     <div class="row"><label>下蹲按键模式</label><div class="seg" id="s-crouch">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-cm="${k}" class="${(s.crouchMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
@@ -2077,10 +2085,12 @@ function settingsMenu(back) {
   const botResetB = $('#s-bot-reset');
   if (botResetB) botResetB.onclick = () => {
     game.botLearner?.reset();
-    const st = game.botLearner?.getStats(map?.id || 'sandline');
+    const curDiff = game.difficulty || s.difficulty || 'normal';
+    const st = game.botLearner?.getStats(map?.id || 'sandline', curDiff);
     const stEl = $('#s-bot-stats');
     if (st && stEl) {
-      stEl.innerHTML = `已重置全部学习记忆！当前等级：<b>Lv.${st.level}</b> · 总训练 <b>${st.totalRounds}</b> 回合（本图 ${st.mapRounds} 回合）· 近期人机胜率 <b>${st.recentWinRate}%</b> · 记忆高危点位 <b>${st.hotspotCount}</b> 处 · 防退化回滚保护触发 <b>${st.guardTriggers}</b> 次<br>仅在基础难度之上做有界战术学习（硬底线保护，绝不越打越傻），并保留探索随机性防套路。`;
+      const lvlTxt = st.uncapped ? `Lv.${st.level} / ∞ 无上限` : `Lv.${st.level} / ${st.maxLevel}`;
+      stEl.innerHTML = `已重置全部学习记忆！当前「${st.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${st.totalRounds}</b> 回合（本图 ${st.mapRounds} 回合）· 近期人机胜率 <b>${st.recentWinRate}%</b> · 记忆高危点位 <b>${st.hotspotCount}</b> 处 · 防退化回滚 <b>${st.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。`;
     }
   };
   m.querySelectorAll('#s-aimassist button').forEach(b => b.onclick = () => {

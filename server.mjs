@@ -592,7 +592,7 @@ function handleWsMessage(peer, msg) {
       }
       if (typeof msg.botsCT === 'number') { rm.config.botsCT = Math.max(0, Math.min(6, msg.botsCT | 0)); rm.config.mode = 'custom'; rm.config.autoFill5v5 = false; }
       if (typeof msg.botsT === 'number') { rm.config.botsT = Math.max(0, Math.min(6, msg.botsT | 0)); rm.config.mode = 'custom'; rm.config.autoFill5v5 = false; }
-      if (msg.difficulty) rm.config.difficulty = msg.difficulty;
+      if (msg.difficulty && ['easy', 'normal', 'hard', 'master', 'expert'].includes(msg.difficulty)) rm.config.difficulty = msg.difficulty;
       if (typeof msg.startMoney === 'number') rm.config.startMoney = msg.startMoney;
       if (typeof msg.winRounds === 'number') rm.config.winRounds = msg.winRounds;
       if (msg.mapId === 'sandline' || msg.mapId === 'redline') rm.config.mapId = msg.mapId;

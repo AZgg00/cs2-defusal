@@ -2903,7 +2903,7 @@ export class MultiplayerManager {
       if (patch.mode && patch.mode !== c.mode) this._applyHostRoomPreset(patch.mode);
       if (typeof patch.botsCT === 'number') { c.botsCT = Math.max(0, Math.min(6, patch.botsCT | 0)); c.mode = 'custom'; c.autoFill5v5 = false; }
       if (typeof patch.botsT === 'number') { c.botsT = Math.max(0, Math.min(6, patch.botsT | 0)); c.mode = 'custom'; c.autoFill5v5 = false; }
-      if (patch.difficulty) c.difficulty = patch.difficulty;
+      if (patch.difficulty && ['easy', 'normal', 'hard', 'master', 'expert'].includes(patch.difficulty)) c.difficulty = patch.difficulty;
       if (typeof patch.startMoney === 'number') c.startMoney = patch.startMoney;
       if (typeof patch.winRounds === 'number') c.winRounds = patch.winRounds;
       if (patch.mapId === 'sandline' || patch.mapId === 'redline') c.mapId = patch.mapId;

@@ -1230,6 +1230,7 @@ export class Game {
         players: this.players,
         tTacticId: this.teamAI.T.plan?.tacticId ?? null,
         ctFormation: this.teamAI.CT.plan?.formation ?? null,
+        difficulty: this.difficulty || 'normal',
       });
     }
     if (this.netRole === 'host') {

@@ -108,11 +108,12 @@ const REDLINE_SPOTS = {
   ],
 };
 
-const SKILL = {
-  easy:   { reaction: [0.40, 0.65], smooth: 7,  maxTurn: 340, err: 4.8, head: 0.18, spray: 0.42, fov: 74, strafe: 0.25 },
-  normal: { reaction: [0.23, 0.40], smooth: 11, maxTurn: 520, err: 2.5, head: 0.42, spray: 0.68, fov: 84, strafe: 0.55 },
-  hard:   { reaction: [0.15, 0.26], smooth: 15, maxTurn: 740, err: 1.4, head: 0.60, spray: 0.84, fov: 90, strafe: 0.80 },
-  expert: { reaction: [0.10, 0.18], smooth: 20, maxTurn: 980, err: 0.75, head: 0.75, spray: 0.94, fov: 95, strafe: 0.95 },
+export const SKILL = {
+  easy:   { reaction: [0.62, 1.02], smooth: 5.5, maxTurn: 240, err: 7.2,  errFloor: 2.6,  errDecay: 1.4, head: 0.08, spray: 0.22, fov: 64, strafe: 0.10, burstPause: [0.44, 0.30], semiGap: 0.34, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.18, preAimCut: 1.00 },
+  normal: { reaction: [0.36, 0.58], smooth: 9.0, maxTurn: 420, err: 3.8,  errFloor: 1.15, errDecay: 2.3, head: 0.28, spray: 0.52, fov: 78, strafe: 0.38, burstPause: [0.34, 0.22], semiGap: 0.24, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.40, preAimCut: 0.85 },
+  hard:   { reaction: [0.20, 0.34], smooth: 14,  maxTurn: 680, err: 1.9,  errFloor: 0.42, errDecay: 3.4, head: 0.50, spray: 0.78, fov: 88, strafe: 0.72, burstPause: [0.26, 0.16], semiGap: 0.17, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.65, preAimCut: 0.72 },
+  master: { reaction: [0.13, 0.22], smooth: 18,  maxTurn: 880, err: 1.05, errFloor: 0.16, errDecay: 4.4, head: 0.66, spray: 0.90, fov: 93, strafe: 0.88, burstPause: [0.22, 0.13], semiGap: 0.14, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.85, preAimCut: 0.66 },
+  expert: { reaction: [0.10, 0.17], smooth: 21,  maxTurn: 1020,err: 0.75, errFloor: 0.08, errDecay: 5.0, head: 0.74, spray: 0.94, fov: 96, strafe: 0.95, burstPause: [0.19, 0.11], semiGap: 0.12, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.95, preAimCut: 0.62 },
 };
 
 export class TeamAI {
@@ -128,12 +129,13 @@ export class TeamAI {
     this.intel = [];
     const bots = g.players.filter(p => p.team === this.team && p.isBot);
     const mapId = g.map?.id || 'sandline';
+    const diff = g.difficulty || 'normal';
     const learner = g.botLearner;
     if (g.map?.mode === 'aim') {
       this.plan = { mode: 'aim', callout: null };
       const rawPool = REDLINE_SPOTS[this.team] || REDLINE_SPOTS.CT;
       const picked = learner
-        ? learner.pickWeightedSpot(mapId, 'red_' + this.team, rawPool)
+        ? learner.pickWeightedSpot(mapId, 'red_' + this.team, rawPool, diff)
         : shuffle([...rawPool]).map((spot, idx) => ({ spot, key: `red_${this.team}_${idx}` }));
       bots.forEach((p, i) => {
         if (!p.brain) return;
@@ -152,7 +154,7 @@ export class TeamAI {
         { site: 'B', rush: true,  lanes: ['B_rush', 'B_rush', 'B_rush', 'B_rush', 'B_rush'] },
         { site: 'B', rush: false, lanes: ['B_rush', 'B_rush', 'Mid_to_B', 'Mid_to_B', 'Mid_to_B'] },
       ];
-      const choice = learner ? learner.pickTTactic(mapId, tactics) : { index: Math.floor(Math.random() * tactics.length), tactic: null };
+      const choice = learner ? learner.pickTTactic(mapId, tactics, diff) : { index: Math.floor(Math.random() * tactics.length), tactic: null };
       const tac = choice.tactic || tactics[choice.index] || tactics[0];
       // 自主快速推进（Rush 局开局直冲，常规局集结 3~6.5 秒即同步执行，绝不依赖真人或原地发呆）
       const exec = tac.rush ? g.roundTime - 1.5 : g.roundTime - (3 + Math.random() * 3.5);
@@ -174,15 +176,15 @@ export class TeamAI {
         p.brain.packRank = i;
       });
     } else {
-      // CT 弹性阵型（按实际 CT 人机数与自适应热度分配，始终确保 A/B 双包点有守卫）
+      // CT 弹性阵型（按实际 CT 人机数与当前难度阈值分配，始终确保 A/B 双包点有守卫）
       const formPick = learner
-        ? learner.pickCTFormation(mapId, bots.length)
+        ? learner.pickCTFormation(mapId, bots.length, diff)
         : { formation: 'c212', roleOrder: bots.length <= 2 ? shuffle(['A', 'B']) : bots.length === 3 ? ['A', 'B', 'mid'] : ['A', 'B', 'mid', 'A', 'B'] };
       this.plan = { alert: null, defuserId: -1, callout: null, formation: formPick.formation };
       const roleOrder = formPick.roleOrder;
-      const usedA = learner ? learner.pickWeightedSpot(mapId, 'holdA', SPOTS.holdA).reverse() : shuffle([...SPOTS.holdA]).map((spot, idx) => ({ spot, key: `holdA_${idx}` }));
-      const usedB = learner ? learner.pickWeightedSpot(mapId, 'holdB', SPOTS.holdB).reverse() : shuffle([...SPOTS.holdB]).map((spot, idx) => ({ spot, key: `holdB_${idx}` }));
-      const usedM = learner ? learner.pickWeightedSpot(mapId, 'holdMid', SPOTS.holdMid).reverse() : shuffle([...SPOTS.holdMid]).map((spot, idx) => ({ spot, key: `holdMid_${idx}` }));
+      const usedA = learner ? learner.pickWeightedSpot(mapId, 'holdA', SPOTS.holdA, diff).reverse() : shuffle([...SPOTS.holdA]).map((spot, idx) => ({ spot, key: `holdA_${idx}` }));
+      const usedB = learner ? learner.pickWeightedSpot(mapId, 'holdB', SPOTS.holdB, diff).reverse() : shuffle([...SPOTS.holdB]).map((spot, idx) => ({ spot, key: `holdB_${idx}` }));
+      const usedM = learner ? learner.pickWeightedSpot(mapId, 'holdMid', SPOTS.holdMid, diff).reverse() : shuffle([...SPOTS.holdMid]).map((spot, idx) => ({ spot, key: `holdMid_${idx}` }));
       shuffle([...bots]).forEach((p, i) => {
         if (!p.brain) return;
         const role = roleOrder[i % roleOrder.length];
@@ -305,6 +307,7 @@ export class BotBrain {
     this.thinkT = ((this.p?.id || 0) * 0.017) % 0.09;
     this.hold = this.hold || null; this.route = this.route || null; this.spotKey = this.spotKey || ''; this.stage = 0;
     this.dangerLook = null; this.dangerCheckAt = 0; this._aimHeightScale = 1.0;
+    this._errFloorMul = 1.0; this._sprayBonus = 0;
     this.plantSpot = null; this.postSpot = null; this.siteSpot = null;
     this.escort = false; this.humanBuddySynced = false; this.packOffset = 0; this.packRank = 0;
     this.scanAlt = false; this.scanT = 1.5 + Math.random() * 2;
@@ -372,18 +375,25 @@ export class BotBrain {
       }
 
       let yaw = Math.atan2(-dx, -dz), pitch = Math.atan2(dy, Math.hypot(dx, dz));
-      yaw += p.punch.y * DEG * this.skill.spray;
-      pitch -= p.punch.p * DEG * this.skill.spray;
-      this.errYaw *= Math.exp(-dt * 4.0); this.errPitch *= Math.exp(-dt * 4.0);
-      this.desiredYaw = yaw + this.errYaw * DEG;
-      this.desiredPitch = pitch + this.errPitch * DEG;
+      const sprayK = Math.min(0.99, this.skill.spray + (this._sprayBonus || 0));
+      yaw += p.punch.y * DEG * sprayK;
+      pitch -= p.punch.p * DEG * sprayK;
+      const decay = this.skill.errDecay || 3.0;
+      this.errYaw *= Math.exp(-dt * decay);
+      this.errPitch *= Math.exp(-dt * decay);
+      const flr = (this.skill.errFloor || 0) * (this._errFloorMul || 1.0);
+      const swayY = flr > 0 ? Math.sin(g.time * 2.7 + p.id * 1.9) * flr : 0;
+      const swayP = flr > 0 ? Math.cos(g.time * 2.1 + p.id * 3.1) * flr * 0.6 : 0;
+      this.desiredYaw = yaw + (this.errYaw + swayY) * DEG;
+      this.desiredPitch = pitch + (this.errPitch + swayP) * DEG;
 
       const w = p.activeWeapon();
       // 狙击开镜（AWP / SSG 08 等均需落地才能开镜）
       if (w && w.scoped && p.zoom === 0 && !p.rezoom && g.time >= p.drawUntil && p.onGround) {
         cmd.attack2 = true;
       }
-      const aimErr = angDiff(p.yaw, yaw) ** 2 + (p.pitch - pitch) ** 2;
+      // 对比自身带误差的目标瞄准角而非真实敌人头心，避免低难度变成憋到锁死才开的激光枪
+      const aimErr = angDiff(p.yaw, this.desiredYaw) ** 2 + (p.pitch - this.desiredPitch) ** 2;
       const tol = Math.atan2(this.aimHead ? 7.5 : 12, dist) * 1.45 + (dist < 320 ? 0.045 : 0);
       const ready = g.time >= this.reactAt && g.time >= this.pauseUntil;
 
@@ -392,9 +402,9 @@ export class BotBrain {
         if (dist < 68) { if (dist < 48) cmd.attack2 = true; else cmd.attack = true; }
       } else {
         wantStop = true;
-        // 急停反跑 (Counter-Strafe)：高速移动刚遇敌时短暂反向制动迅速收拢准星
+        // 急停反跑 (Counter-Strafe)：仅困难及以上难度触发
         const spd = p.speed2D();
-        if (spd > (w?.speed || 220) * 0.38 && dist > 260) {
+        if (this.skill.counterStrafe && spd > (w?.speed || 220) * 0.38 && dist > 260) {
           moveDir = (this._brk || (this._brk = new THREE.Vector3())).set(-p.vel.x / spd, 0, -p.vel.z / spd);
           wantStop = false;
         } else if (this.skill.strafe > 0.35 && dist > 220) {
@@ -408,7 +418,7 @@ export class BotBrain {
             moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * this.jiggle, 0, -Math.sin(p.yaw) * this.jiggle);
           }
         }
-        if ((dist > 820 && w && w.auto && this.burst >= 2 && Math.random() < 0.035) || (p.health < 40 && dist > 450)) {
+        if (this.skill.crouchSpray && ((dist > 820 && w && w.auto && this.burst >= 2 && Math.random() < 0.035) || (p.health < 40 && dist > 450))) {
           this.crouchFight = true;
         }
         if (this.crouchFight) cmd.duck = true;
@@ -417,12 +427,22 @@ export class BotBrain {
           const steady = spd < w.speed * 0.4 || dist < 380 || (!w.auto && w.slot === 'secondary' && spd < 165);
           if (steady || dist < 520) {
             if (w.auto) {
-              const maxBurst = dist > 1650 ? 2 + (Math.random() * 2 | 0) : dist > 920 ? 4 + (Math.random() * 4 | 0) : 30;
+              const maxBurst = dist > 1650 ? 2 + (Math.random() * 2 | 0) : dist > 920 ? 4 + (Math.random() * 4 | 0) : (this.diff === 'easy' ? 4 + (Math.random() * 3 | 0) : 30);
               if (this.burst < maxBurst) cmd.attack = true;
               if (p.shotsInBurst > this.burstCount) { this.burstCount = p.shotsInBurst; this.burst++; }
-              if (this.burst >= maxBurst) { this.burst = 0; this.pauseUntil = g.time + (dist > 1650 ? 0.30 : 0.18) + Math.random() * 0.12; }
+              if (this.burst >= maxBurst) {
+                this.burst = 0;
+                const bp = this.skill.burstPause || [0.18, 0.12];
+                this.pauseUntil = g.time + (dist > 1650 ? bp[0] + 0.12 : bp[0]) + Math.random() * bp[1];
+                if (this.diff === 'easy' || this.diff === 'normal') {
+                  const re = this.skill.err * 0.45;
+                  this.errYaw += (Math.random() - 0.5) * re;
+                  this.errPitch += (Math.random() - 0.5) * re * 0.6;
+                }
+              }
             } else {
-              if (g.time - p.lastShot > (w.scoped ? 0.04 : 0.15 + Math.random() * 0.10)) cmd.attack = !p.attackHeld;
+              const sg = this.skill.semiGap || 0.15;
+              if (g.time - p.lastShot > (w.scoped ? Math.max(0.04, sg * 0.45) : sg + Math.random() * (sg * 0.65))) cmd.attack = !p.attackHeld;
             }
           }
         }
@@ -459,7 +479,7 @@ export class BotBrain {
       } else if (moveDir && (this.dangerLook || g.time >= (this.dangerCheckAt || 0))) {
         if (g.time >= (this.dangerCheckAt || 0)) {
           this.dangerCheckAt = g.time + 0.4;
-          const dl = g.botLearner?.getNearbyDangerLook(g.map?.id, p.pos, p.team, p.forward(_pFwd));
+          const dl = g.botLearner?.getNearbyDangerLook(g.map?.id, p.pos, p.team, p.forward(_pFwd), this.diff);
           if (dl) {
             const eye = p.eyePos(_a);
             const dx = dl.x - eye.x, dy = dl.y - eye.y, dz = dl.z - eye.z;
@@ -576,8 +596,8 @@ export class BotBrain {
           cmd.jump = true;
         }
 
-        // 智能双架 (Hard/Expert): 限定最长 1.4s + 6s 冷却，绝不永久蹲卡
-        if ((this.diff === 'hard' || this.diff === 'expert') && this.stuckT > 0.65 && g.time >= this._boostCooldown) {
+        // 智能双架 (Hard/Master/Expert): 限定最长 1.4s + 6s 冷却，绝不永久蹲卡
+        if (this.skill.doubleBoost && this.stuckT > 0.65 && g.time >= this._boostCooldown) {
           const ally = g.players.find(x => x.alive && x.team === p.team && x !== p && Math.abs(x.pos.y - p.pos.y) < 36 && p.pos.distanceToSquared(x.pos) < 2500);
           if (ally) {
             if (!this._boostUntil) this._boostUntil = g.time + 1.4;
@@ -779,11 +799,14 @@ export class BotBrain {
         const dir = _pDir.subVectors(best.pos, p.pos).normalize();
         const off = 1 - Math.max(0, dir.dot(fwd));
         const bonus = (!best.isBot && g.botLearner)
-          ? g.botLearner.getCombatBonus(g.map?.id, p.pos, best, off < 0.18)
-          : { reactionMul: 1, errMul: 1, headBonus: 0, aimHeightScale: 1 };
+          ? g.botLearner.getCombatBonus(g.map?.id, p.pos, best, off < 0.18, this.diff)
+          : { reactionMul: 1, errMul: 1, errFloorMul: 1, headBonus: 0, sprayBonus: 0, aimHeightScale: 1 };
         this._aimHeightScale = bonus.aimHeightScale || 1;
-        // 若早已在预瞄该角度，反应时间再缩短 35%，并叠加防退化有界学习加成
-        this.reactAt = g.time + r * (0.65 + off * 0.85) * bonus.reactionMul;
+        this._errFloorMul = bonus.errFloorMul ?? 1;
+        this._sprayBonus = bonus.sprayBonus || 0;
+        // 预瞄缩短反应比例按难度分级（简单不享预瞄加速，困难以上明显更快）
+        const preCut = this.skill.preAimCut ?? 0.85;
+        this.reactAt = g.time + r * (preCut + off * (1.5 - preCut)) * bonus.reactionMul;
         this.aimHead = Math.random() < Math.min(0.95, sk.head + bonus.headBonus);
         const e = sk.err * (0.55 + Math.random() * 0.8) * (1 + Math.min(1, best.speed2D() / 250) * 0.55) * bonus.errMul;
         this.errYaw = (Math.random() - 0.5) * 2 * e; this.errPitch = (Math.random() - 0.5) * e;
@@ -802,7 +825,7 @@ export class BotBrain {
     } else if (this.target) {
       this.target = null;
       // 敌人刚缩回掩体且手上有手雷/燃烧瓶时，概率丢道具清掩体
-      if (!this.nadeDone && this.lastSeen && Math.random() < 0.45) this.tryUtility('flush');
+      if (!this.nadeDone && this.lastSeen && Math.random() < 0.45 * (this.skill.utilityProb ?? 0.6)) this.tryUtility('flush');
     }
   }
 
@@ -917,8 +940,8 @@ export class BotBrain {
         return;
       }
 
-      // 同步投掷破点烟/闪（集结点附近第一名带烟/闪的队员负责封烟爆闪）
-      if (!this.nadeDone && this.stage <= 1 && Math.random() < 0.55) {
+    // 同步投掷破点烟/闪（频率按难度分级）
+      if (!this.nadeDone && this.stage <= 1 && Math.random() < 0.55 * (this.skill.utilityProb ?? 0.6)) {
         this.tryUtility('exec');
       }
 
@@ -972,8 +995,8 @@ export class BotBrain {
       }
 
       if (isDefuser) {
-        // 封烟强拆（Ninja / Smoke Defuse）：靠近炸弹且手上有烟雾弹时，先朝炸弹脚下近抛一颗烟雾弹再拆！
-        if (!this.defuseSmokeDone && d < 260 && timeLeft > need + 2.2 && !this.target && p.inv.grenades.includes('smokegrenade')) {
+        // 封烟强拆（Ninja / Smoke Defuse）：仅困难及以上难度触发
+        if (this.skill.smokeDefuse && !this.defuseSmokeDone && d < 260 && timeLeft > need + 2.2 && !this.target && p.inv.grenades.includes('smokegrenade')) {
           this.defuseSmokeDone = true;
           const gi = p.inv.grenades.indexOf('smokegrenade');
           p.inv.grenades.splice(gi, 1); p.inv.grenades.unshift('smokegrenade');
@@ -1041,8 +1064,9 @@ export class BotBrain {
       }
       this.setGoal(this.holdPos, 'hold_' + this.role, this.holdLook, this.holdAlt);
       if (this.atGoal && !this.nadeDone && (this.lastSeenRecent() || (this.lookAt && g.time < this.lookUntil))) {
-        const earlyUrg = g.botLearner?.getEarlyUtilityUrgency?.(g.map?.id) || 0;
-        if (earlyUrg > 0.55 || this.lastSeenRecent() || Math.random() < 0.65) this.tryUtility('hold');
+        const earlyUrg = g.botLearner?.getEarlyUtilityUrgency?.(g.map?.id, this.diff) || 0;
+        const uProb = this.skill.utilityProb ?? 0.65;
+        if (earlyUrg > 0.55 || ((this.lastSeenRecent() || Math.random() < 0.65) && Math.random() < uProb)) this.tryUtility('hold');
       }
     }
   }
