@@ -111,10 +111,11 @@ function createEmptyMapMem() {
     bestSnapshot: null,
     guardTriggers: 0,
     exploreBoostRounds: 0,
-    tTactics: { '0': 1, '1': 1, '2': 1, '3': 1 },
+    tTactics: { '0': 1, '1': 1, '2': 1, '3': 1, '4': 1, '5': 1 },
     ctFormations: { c212: 1, c3a: 1, c3b: 1, cmid: 1 },
     spots: {},
     humanLanes: { A: 1, B: 1, mid: 1 },
+    humanDefense: { A_long: 1, A_short: 1, B_rush: 1, Mid_to_B: 1 },
     hotspots: [],
     profile: { crouchRate: 0.2, peekSpeed: 0.4, fastRushRate: 0.3, samples: 0 },
   };
@@ -167,6 +168,12 @@ function sanitizeMapMem(raw) {
     B: Number.isFinite(+raw.humanLanes?.B) ? clamp(+raw.humanLanes.B, 0.5, 4.0) : 1,
     mid: Number.isFinite(+raw.humanLanes?.mid) ? clamp(+raw.humanLanes.mid, 0.5, 4.0) : 1,
   };
+  base.humanDefense = {
+    A_long: Number.isFinite(+raw.humanDefense?.A_long) ? clamp(+raw.humanDefense.A_long, 0.5, 4.0) : 1,
+    A_short: Number.isFinite(+raw.humanDefense?.A_short) ? clamp(+raw.humanDefense.A_short, 0.5, 4.0) : 1,
+    B_rush: Number.isFinite(+raw.humanDefense?.B_rush) ? clamp(+raw.humanDefense.B_rush, 0.5, 4.0) : 1,
+    Mid_to_B: Number.isFinite(+raw.humanDefense?.Mid_to_B) ? clamp(+raw.humanDefense.Mid_to_B, 0.5, 4.0) : 1,
+  };
   base.hotspots = Array.isArray(raw.hotspots)
     ? raw.hotspots
         .filter(h => h && Number.isFinite(+h.x) && Number.isFinite(+h.z) && Number.isFinite(+h.heat))
@@ -207,6 +214,7 @@ export class BotLearner {
     this.maps = {};
     this._roundSpotOutcomes = new Map();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
+    this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
     this._load();
   }
 
@@ -246,6 +254,7 @@ export class BotLearner {
     else this.maps = {};
     this._roundSpotOutcomes.clear();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
+    this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
     this._save();
   }
 
@@ -273,12 +282,16 @@ export class BotLearner {
     if (n <= 1) return 0;
     if (this.rng() < epsilon) return Math.floor(this.rng() * n);
     let total = 0;
-    for (let i = 0; i < n; i++) total += Math.max(0.05, weights[i]);
+    for (let i = 0; i < n; i++) total += weights[i] > 0 ? weights[i] : 0;
+    if (total <= 0) return Math.floor(this.rng() * n);
     let r = this.rng() * total;
     for (let i = 0; i < n; i++) {
-      r -= Math.max(0.05, weights[i]);
+      const w = weights[i] > 0 ? weights[i] : 0;
+      if (w <= 0) continue;
+      r -= w;
       if (r <= 0) return i;
     }
+    for (let i = n - 1; i >= 0; i--) if (weights[i] > 0) return i;
     return n - 1;
   }
 
@@ -301,17 +314,72 @@ export class BotLearner {
     return 'mid';
   }
 
+  _classifyAttackRoute(mapId, victim, attacker, map = null) {
+    if (mapId === 'redline') return null;
+    const valid = ['A_long', 'A_short', 'B_rush', 'Mid_to_B'];
+    const r = victim?.brain?.route;
+    if (r && valid.includes(r)) return r;
+    const pos = Number.isFinite(victim?.pos?.x) && Number.isFinite(victim?.pos?.z)
+      ? victim.pos
+      : attacker?.pos;
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return null;
+    const [cx, cz] = (map && typeof map.cellOf === 'function')
+      ? map.cellOf(pos.x, pos.z)
+      : [Math.floor(pos.x / 64), Math.floor(pos.z / 64)];
+    if (cz <= 3 || cz >= 54) return null;
+    if (cx >= 49) return 'A_long';
+    if (cx >= 37 && cx <= 48 && cz <= 47) return 'A_short';
+    if (cx <= 22 && cz <= 48) return 'B_rush';
+    return 'Mid_to_B';
+  }
+
   // ---------------- 决策采样接口（严格按当前难度阈值封顶） ----------------
-  pickTTactic(mapId, tactics, difficulty = 'normal') {
+  pickTTactic(mapId, tactics, difficulty = 'normal', history = null) {
     if (!Array.isArray(tactics) || !tactics.length) return { index: 0, tactic: null };
+    const recentTactics = Array.isArray(history?.recentTactics) ? history.recentTactics : [];
+    const recentSites = Array.isArray(history?.recentSites) ? history.recentSites : [];
+    const lastTac = recentTactics.length ? recentTactics[recentTactics.length - 1] : null;
+    const prevTac = recentTactics.length > 1 ? recentTactics[recentTactics.length - 2] : null;
+    const lastSite = recentSites.length ? recentSites[recentSites.length - 1] : null;
+    const prevSite = recentSites.length > 1 ? recentSites[recentSites.length - 2] : null;
+
+    const arOf = (t, i) => {
+      if (tactics.length > 1 && lastTac === i && prevTac === i) return 0;
+      let ar = 1.0;
+      if (lastTac === i) ar *= 0.25;
+      else if (prevTac === i) ar *= 0.62;
+      if (lastSite && prevSite && lastSite === prevSite && t?.site === lastSite) ar *= 0.32;
+      else if (lastSite && t?.site === lastSite) ar *= 0.72;
+      return ar;
+    };
+
     if (!this.enabled) {
-      const index = Math.floor(this.rng() * tactics.length);
+      const arWeights = tactics.map((t, i) => arOf(t, i));
+      const index = this._weightedIndex(arWeights, 0);
       return { index, tactic: tactics[index] };
     }
     const cap = this.getDiffCap(difficulty);
     const m = this._mem(mapId);
-    const weights = tactics.map((_, i) => clamp(Number(m.tTactics[String(i)]) || 1, cap.weightMin, cap.weightMax));
-    const index = this._weightedIndex(weights, this._epsilon(m, cap));
+    const hd = m.humanDefense || { A_long: 1, A_short: 1, B_rush: 1, Mid_to_B: 1 };
+    const allAvg = ((hd.A_long || 1) + (hd.A_short || 1) + (hd.B_rush || 1) + (hd.Mid_to_B || 1)) / 4;
+    const ls = cap.laneScale ?? 0.22;
+    const eps = this._epsilon(m, cap);
+
+    const finalWeights = tactics.map((t, i) => {
+      const ar = arOf(t, i);
+      if (ar <= 0) return 0;
+      let w = clamp(Number(m.tTactics[String(i)]) || 1, cap.weightMin, cap.weightMax);
+      const lead = Array.isArray(t?.lanes) && t.lanes.length
+        ? t.lanes.slice(0, 2)
+        : (t?.primaryLane ? [t.primaryLane] : []);
+      const validLead = lead.filter(k => k in hd);
+      if (validLead.length) {
+        const defAvg = validLead.reduce((s, k) => s + (hd[k] || 1), 0) / validLead.length;
+        w *= clamp(1 - (defAvg - allAvg) * (ls * 1.45), 0.48, 1.55);
+      }
+      return Math.max(0.06, ((1 - eps) * w + eps * 1.0) * ar);
+    });
+    const index = this._weightedIndex(finalWeights, 0);
     return { index, tactic: tactics[index] };
   }
 
@@ -349,10 +417,23 @@ export class BotLearner {
     return { formation, roleOrder };
   }
 
-  pickWeightedSpot(mapId, groupKey, spots, difficulty = 'normal') {
+  pickWeightedSpot(mapId, groupKey, spots, difficulty = 'normal', recentKeys = null) {
     if (!Array.isArray(spots) || !spots.length) return [];
     const pool = spots.map((spot, idx) => ({ spot, key: `${groupKey}_${idx}`, idx }));
+    const recentSet = recentKeys
+      ? (recentKeys instanceof Set ? recentKeys : new Set(recentKeys))
+      : null;
     if (!this.enabled) {
+      if (recentSet && recentSet.size) {
+        const out = [];
+        const rem = [...pool];
+        while (rem.length) {
+          const weights = rem.map(item => (recentSet.has(item.key) ? 0.35 : 1.0));
+          const pick = this._weightedIndex(weights, 0);
+          out.push(rem.splice(pick, 1)[0]);
+        }
+        return out;
+      }
       for (let i = pool.length - 1; i > 0; i--) {
         const j = Math.floor(this.rng() * (i + 1));
         [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -365,7 +446,10 @@ export class BotLearner {
     const out = [];
     const rem = [...pool];
     while (rem.length) {
-      const weights = rem.map(item => clamp(Number(m.spots[item.key]) || 1, cap.weightMin, cap.weightMax));
+      const weights = rem.map(item => {
+        const w = clamp(Number(m.spots[item.key]) || 1, cap.weightMin, cap.weightMax);
+        return recentSet?.has(item.key) ? w * 0.35 : w;
+      });
       const pick = this._weightedIndex(weights, eps);
       out.push(rem.splice(pick, 1)[0]);
     }
@@ -478,6 +562,14 @@ export class BotLearner {
         this._roundHumanLaneHit[lane] = true;
         m.humanLanes[lane] = clamp((m.humanLanes[lane] || 1) + 0.16, 0.5, 4.0);
       }
+      if (attacker.team === 'CT') {
+        const routeKey = this._classifyAttackRoute(mapId, victim, attacker, map);
+        if (routeKey && !this._roundHumanDefHit[routeKey]) {
+          this._roundHumanDefHit[routeKey] = true;
+          if (!m.humanDefense) m.humanDefense = { A_long: 1, A_short: 1, B_rush: 1, Mid_to_B: 1 };
+          m.humanDefense[routeKey] = clamp((m.humanDefense[routeKey] || 1) + 0.22, 0.5, 4.0);
+        }
+      }
 
       const pr = m.profile;
       const alpha = pr.samples < 6 ? 0.32 : 0.12;
@@ -520,6 +612,7 @@ export class BotLearner {
     if (!this.enabled || (winner !== 'CT' && winner !== 'T')) {
       this._roundSpotOutcomes.clear();
       this._roundHumanLaneHit = { A: false, B: false, mid: false };
+      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
       return;
     }
     const activeHumans = players.filter(p => !p.isBot && (p.team === 'CT' || p.team === 'T'));
@@ -527,6 +620,7 @@ export class BotLearner {
     if (!activeHumans.length || !activeBots.length) {
       this._roundSpotOutcomes.clear();
       this._roundHumanLaneHit = { A: false, B: false, mid: false };
+      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
       return;
     }
 
@@ -534,6 +628,7 @@ export class BotLearner {
     if (humanTeams.size !== 1) {
       this._roundSpotOutcomes.clear();
       this._roundHumanLaneHit = { A: false, B: false, mid: false };
+      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
       return;
     }
     const humanTeam = activeHumans[0].team;
@@ -541,6 +636,7 @@ export class BotLearner {
     if (!activeBots.some(p => p.team === botTeam)) {
       this._roundSpotOutcomes.clear();
       this._roundHumanLaneHit = { A: false, B: false, mid: false };
+      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
       return;
     }
 
@@ -556,6 +652,10 @@ export class BotLearner {
     m.humanLanes.A = clamp(1 + (m.humanLanes.A - 1) * 0.94, 0.5, 4.0);
     m.humanLanes.B = clamp(1 + (m.humanLanes.B - 1) * 0.94, 0.5, 4.0);
     m.humanLanes.mid = clamp(1 + (m.humanLanes.mid - 1) * 0.94, 0.5, 4.0);
+    if (!m.humanDefense) m.humanDefense = { A_long: 1, A_short: 1, B_rush: 1, Mid_to_B: 1 };
+    for (const k of ['A_long', 'A_short', 'B_rush', 'Mid_to_B']) {
+      m.humanDefense[k] = clamp(1 + ((m.humanDefense[k] || 1) - 1) * 0.93, 0.5, 4.0);
+    }
     m.hotspots = m.hotspots
       .map(h => ({ ...h, heat: h.heat * DEFAULT_BOUNDS.hotspotDecay }))
       .filter(h => h.heat >= 0.4);
@@ -585,6 +685,7 @@ export class BotLearner {
     }
     this._roundSpotOutcomes.clear();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
+    this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
 
     // 3. 更新总回合 / 分难度回合 / 滚动胜率回归保护
     m.rounds++;

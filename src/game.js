@@ -135,6 +135,8 @@ export class Game {
     this.lossStreak = { T: 0, CT: 0 };
     this.history = [];
     this.phase = 'freeze';
+    this.teamAI.T.resetMatch?.();
+    this.teamAI.CT.resetMatch?.();
     if (this.netRole === 'client') {
       this.round = 1;
       this.freeze = true;

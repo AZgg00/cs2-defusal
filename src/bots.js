@@ -109,12 +109,22 @@ const REDLINE_SPOTS = {
 };
 
 export const SKILL = {
-  easy:   { reaction: [0.62, 1.02], smooth: 5.5, maxTurn: 240, err: 7.2,  errFloor: 2.6,  errDecay: 1.4, head: 0.08, spray: 0.22, fov: 64, strafe: 0.10, burstPause: [0.44, 0.30], semiGap: 0.34, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.18, preAimCut: 1.00 },
-  normal: { reaction: [0.36, 0.58], smooth: 9.0, maxTurn: 420, err: 3.8,  errFloor: 1.15, errDecay: 2.3, head: 0.28, spray: 0.52, fov: 78, strafe: 0.38, burstPause: [0.34, 0.22], semiGap: 0.24, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.40, preAimCut: 0.85 },
-  hard:   { reaction: [0.20, 0.34], smooth: 14,  maxTurn: 680, err: 1.9,  errFloor: 0.42, errDecay: 3.4, head: 0.50, spray: 0.78, fov: 88, strafe: 0.72, burstPause: [0.26, 0.16], semiGap: 0.17, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.65, preAimCut: 0.72 },
-  master: { reaction: [0.13, 0.22], smooth: 18,  maxTurn: 880, err: 1.05, errFloor: 0.16, errDecay: 4.4, head: 0.66, spray: 0.90, fov: 93, strafe: 0.88, burstPause: [0.22, 0.13], semiGap: 0.14, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.85, preAimCut: 0.66 },
-  expert: { reaction: [0.10, 0.17], smooth: 21,  maxTurn: 1020,err: 0.75, errFloor: 0.08, errDecay: 5.0, head: 0.74, spray: 0.94, fov: 96, strafe: 0.95, burstPause: [0.19, 0.11], semiGap: 0.12, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.95, preAimCut: 0.62 },
+  easy:   { reaction: [0.62, 1.02], smooth: 5.5, maxTurn: 240, err: 7.2,  errFloor: 2.6,  errDecay: 1.4, head: 0.08, spray: 0.22, fov: 64, strafe: 0.10, burstPause: [0.44, 0.30], semiGap: 0.34, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.18, preAimCut: 1.00, tacticalPivot: 0 },
+  normal: { reaction: [0.36, 0.58], smooth: 9.0, maxTurn: 420, err: 3.8,  errFloor: 1.15, errDecay: 2.3, head: 0.28, spray: 0.52, fov: 78, strafe: 0.38, burstPause: [0.34, 0.22], semiGap: 0.24, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.40, preAimCut: 0.85, tacticalPivot: 0.45 },
+  hard:   { reaction: [0.20, 0.34], smooth: 14,  maxTurn: 680, err: 1.9,  errFloor: 0.42, errDecay: 3.4, head: 0.50, spray: 0.78, fov: 88, strafe: 0.72, burstPause: [0.26, 0.16], semiGap: 0.17, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.65, preAimCut: 0.72, tacticalPivot: 0.75 },
+  master: { reaction: [0.13, 0.22], smooth: 18,  maxTurn: 880, err: 1.05, errFloor: 0.16, errDecay: 4.4, head: 0.66, spray: 0.90, fov: 93, strafe: 0.88, burstPause: [0.22, 0.13], semiGap: 0.14, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.85, preAimCut: 0.66, tacticalPivot: 0.90 },
+  expert: { reaction: [0.10, 0.17], smooth: 21,  maxTurn: 1020,err: 0.75, errFloor: 0.08, errDecay: 5.0, head: 0.74, spray: 0.94, fov: 96, strafe: 0.95, burstPause: [0.19, 0.11], semiGap: 0.12, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.95, preAimCut: 0.62, tacticalPivot: 0.95 },
 };
+
+// 6 套均衡 CS2 团队战术：前 2 个槽位严格对称覆盖 A_long / A_short / B_rush / Mid_to_B（2v2 也全路线多样化）
+export const T_TACTICS = [
+  { id: '0', name: 'A_long_exec',  site: 'A', primaryLane: 'A_long',   rush: false, lanes: ['A_long',   'A_long',   'A_short',  'A_long',   'A_short'] },
+  { id: '1', name: 'A_short_push', site: 'A', primaryLane: 'A_short',  rush: false, lanes: ['A_short',  'A_short',  'A_long',   'A_short',  'A_long'] },
+  { id: '2', name: 'A_split',      site: 'A', primaryLane: 'A_short',  rush: false, lanes: ['A_short',  'A_long',   'A_long',   'A_short',  'A_long'] },
+  { id: '3', name: 'B_rush',       site: 'B', primaryLane: 'B_rush',   rush: true,  lanes: ['B_rush',   'B_rush',   'B_rush',   'Mid_to_B', 'B_rush'] },
+  { id: '4', name: 'B_split',      site: 'B', primaryLane: 'Mid_to_B', rush: false, lanes: ['Mid_to_B', 'B_rush',   'Mid_to_B', 'B_rush',   'Mid_to_B'] },
+  { id: '5', name: 'Mid_to_B',     site: 'B', primaryLane: 'Mid_to_B', rush: false, lanes: ['Mid_to_B', 'Mid_to_B', 'A_short',  'B_rush',   'A_long'] },
+];
 
 export class TeamAI {
   constructor(game, team) {
@@ -122,6 +132,15 @@ export class TeamAI {
     this.team = team;
     this.plan = null;
     this.intel = []; // { pos, t, site, c4 }
+    this.recentTactics = [];
+    this.recentSites = [];
+    this.recentHoldSpots = { A: [], B: [], mid: [] };
+  }
+
+  resetMatch() {
+    this.recentTactics = [];
+    this.recentSites = [];
+    this.recentHoldSpots = { A: [], B: [], mid: [] };
   }
 
   newRound() {
@@ -147,15 +166,23 @@ export class TeamAI {
       return;
     }
     if (this.team === 'T') {
-      // 4 套成熟 CS2 团队战术：A大爆弹(4+1)、A大A小同步夹A(3+2)、五人抱团Rush B、下通道中路夹B(3+2)
-      const tactics = [
-        { site: 'A', rush: false, lanes: ['A_long', 'A_long', 'A_long', 'A_long', 'A_short'] },
-        { site: 'A', rush: false, lanes: ['A_long', 'A_long', 'A_long', 'A_short', 'A_short'] },
-        { site: 'B', rush: true,  lanes: ['B_rush', 'B_rush', 'B_rush', 'B_rush', 'B_rush'] },
-        { site: 'B', rush: false, lanes: ['B_rush', 'B_rush', 'Mid_to_B', 'Mid_to_B', 'Mid_to_B'] },
-      ];
-      const choice = learner ? learner.pickTTactic(mapId, tactics, diff) : { index: Math.floor(Math.random() * tactics.length), tactic: null };
+      // 6 套均衡 CS2 团队战术：覆盖 A大/A小/夹A/Rush B/夹B/中路转B，2v2 到 5v5 全路线多样化
+      const tactics = T_TACTICS;
+      const history = { recentTactics: this.recentTactics, recentSites: this.recentSites };
+      let choice;
+      if (learner) {
+        choice = learner.pickTTactic(mapId, tactics, diff, history);
+      } else {
+        const last = this.recentTactics.length ? this.recentTactics[this.recentTactics.length - 1] : -1;
+        const pool = tactics.map((_, i) => i).filter(i => i !== last);
+        const idx = pool[Math.floor(Math.random() * pool.length)] ?? 0;
+        choice = { index: idx, tactic: tactics[idx] };
+      }
       const tac = choice.tactic || tactics[choice.index] || tactics[0];
+      this.recentTactics.push(choice.index);
+      if (this.recentTactics.length > 4) this.recentTactics.shift();
+      this.recentSites.push(tac.site);
+      if (this.recentSites.length > 4) this.recentSites.shift();
       // 自主快速推进（Rush 局开局直冲，常规局集结 3~6.5 秒即同步执行，绝不依赖真人或原地发呆）
       const exec = tac.rush ? g.roundTime - 1.5 : g.roundTime - (3 + Math.random() * 3.5);
       this.plan = {
@@ -167,6 +194,9 @@ export class TeamAI {
         leader: null,
         syncAt: 0,
         callout: null,
+        pivoted: false,
+        contacts: { A: new Set(), B: new Set(), mid: new Set() },
+        deathsAt: { A: 0, B: 0, mid: 0 },
       };
       shuffle([...bots]).forEach((p, i) => {
         if (!p.brain) return;
@@ -182,9 +212,10 @@ export class TeamAI {
         : { formation: 'c212', roleOrder: bots.length <= 2 ? shuffle(['A', 'B']) : bots.length === 3 ? ['A', 'B', 'mid'] : ['A', 'B', 'mid', 'A', 'B'] };
       this.plan = { alert: null, defuserId: -1, callout: null, formation: formPick.formation };
       const roleOrder = formPick.roleOrder;
-      const usedA = learner ? learner.pickWeightedSpot(mapId, 'holdA', SPOTS.holdA, diff).reverse() : shuffle([...SPOTS.holdA]).map((spot, idx) => ({ spot, key: `holdA_${idx}` }));
-      const usedB = learner ? learner.pickWeightedSpot(mapId, 'holdB', SPOTS.holdB, diff).reverse() : shuffle([...SPOTS.holdB]).map((spot, idx) => ({ spot, key: `holdB_${idx}` }));
-      const usedM = learner ? learner.pickWeightedSpot(mapId, 'holdMid', SPOTS.holdMid, diff).reverse() : shuffle([...SPOTS.holdMid]).map((spot, idx) => ({ spot, key: `holdMid_${idx}` }));
+      const usedA = learner ? learner.pickWeightedSpot(mapId, 'holdA', SPOTS.holdA, diff, this.recentHoldSpots.A).reverse() : shuffle([...SPOTS.holdA]).map((spot, idx) => ({ spot, key: `holdA_${idx}` }));
+      const usedB = learner ? learner.pickWeightedSpot(mapId, 'holdB', SPOTS.holdB, diff, this.recentHoldSpots.B).reverse() : shuffle([...SPOTS.holdB]).map((spot, idx) => ({ spot, key: `holdB_${idx}` }));
+      const usedM = learner ? learner.pickWeightedSpot(mapId, 'holdMid', SPOTS.holdMid, diff, this.recentHoldSpots.mid).reverse() : shuffle([...SPOTS.holdMid]).map((spot, idx) => ({ spot, key: `holdMid_${idx}` }));
+      const nextRecent = { A: [], B: [], mid: [] };
       shuffle([...bots]).forEach((p, i) => {
         if (!p.brain) return;
         const role = roleOrder[i % roleOrder.length];
@@ -194,7 +225,13 @@ export class TeamAI {
           : (usedM.pop() || { spot: SPOTS.holdMid[0], key: 'holdMid_0' });
         p.brain.hold = picked.spot;
         p.brain.spotKey = picked.key;
+        if (nextRecent[role]) nextRecent[role].push(picked.key);
       });
+      for (const r of ['A', 'B', 'mid']) {
+        if (nextRecent[r].length) {
+          this.recentHoldSpots[r] = nextRecent[r].slice(-2);
+        }
+      }
     }
   }
 
@@ -252,8 +289,8 @@ export class TeamAI {
     this.plan.leader = null;
   }
 
-  // 共享交火/发现 C4/队友阵亡情报：驱动补枪 (Trade) 与 CT 智能回防
-  report(enemyPos, enemy = null, kind = 'spot') {
+  // 共享交火/发现 C4/队友阵亡情报：驱动补枪 (Trade)、CT 智能回防与 T 局内转点常识
+  report(enemyPos, enemy = null, kind = 'spot', victim = null) {
     const g = this.game, m = g.map;
     if (!this.plan || !enemyPos) return;
     const area = m.areaName(enemyPos.x, enemyPos.z, enemyPos.y);
@@ -274,12 +311,85 @@ export class TeamAI {
           if (urgent) this.plan.alert.urgent = true;
         }
       }
+    } else if (this.team === 'T' && m?.mode !== 'aim' && this.plan.contacts && this.plan.deathsAt) {
+      const effSite = (site === 'A' || site === 'B')
+        ? site
+        : (victim?.brain?.route ? SPOTS.routes[victim.brain.route]?.site : site);
+      if (effSite === 'A' || effSite === 'B' || effSite === 'mid') {
+        const eid = enemy?.id || Math.round(g.time * 10);
+        this.plan.contacts[effSite].add(eid);
+        if (kind === 'death' && (effSite === 'A' || effSite === 'B')) {
+          this.plan.deathsAt[effSite]++;
+        }
+        this._considerTPivot(effSite, kind);
+      }
     }
+  }
+
+  _considerTPivot(contactSite, kind) {
+    const g = this.game, m = g.map;
+    if (this.team !== 'T' || !this.plan || this.plan.pivoted) return;
+    if (m?.mode === 'aim') return;
+    if (g.bomb?.state === 'planted' || g.bomb?.state === 'dropped') return;
+    if (!(g.roundClock > 34)) return;
+    if (contactSite !== this.plan.site) return;
+    const pivotChance = (SKILL[g.difficulty || 'normal'] || SKILL.normal).tacticalPivot || 0;
+    if (pivotChance <= 0) return;
+
+    const stacked = (this.plan.contacts?.[contactSite]?.size || 0) >= 2;
+    const earlyDeath = kind === 'death' && (this.plan.deathsAt?.[contactSite] || 0) >= 1 && g.roundClock > 45;
+    if (!stacked && !earlyDeath) return;
+
+    const carrierInSite = g.players.some(q => q.alive && q.team === 'T' && q.inv?.c4 && m.inSite(q.pos) === contactSite);
+    if (carrierInSite) return;
+
+    const eligible = g.players.filter(q =>
+      q.alive && q.team === 'T' && q.isBot && q.brain &&
+      m.inSite(q.pos) !== contactSite && !q.brain.target
+    );
+    if (!eligible.length) return;
+    if (Math.random() >= pivotChance) return;
+
+    const newSite = contactSite === 'A' ? 'B' : 'A';
+    this.plan.site = newSite;
+    this.plan.pivoted = true;
+    this.plan.executing = true;
+
+    eligible.forEach((bot, idx) => {
+      const [cx, cz] = m.cellOf(bot.pos.x, bot.pos.z);
+      let newRoute;
+      if (newSite === 'B') {
+        newRoute = (cx >= 26 && cx <= 46 && cz < 46) ? 'Mid_to_B' : (idx % 2 === 0 ? 'B_rush' : 'Mid_to_B');
+      } else {
+        newRoute = (cx >= 24 && cz < 46) ? 'A_short' : (idx % 2 === 0 ? 'A_short' : 'A_long');
+      }
+      const rt = SPOTS.routes[newRoute];
+      let bestStage = 0;
+      let bestD = Infinity;
+      if (rt?.next?.length) {
+        rt.next.forEach((wp, si) => {
+          const pt = m.cellCenter(wp[0], wp[1], !!wp[2]);
+          const d = Math.hypot(bot.pos.x - pt.x, bot.pos.z - pt.z);
+          if (d < bestD) { bestD = d; bestStage = si; }
+        });
+      }
+      const br = bot.brain;
+      br.route = newRoute;
+      br.stage = bestStage;
+      br.plantSpot = null;
+      br.siteSpot = null;
+      br.goalKey = '';
+      br.path = null;
+      br.repathAt = 0;
+      br.spotKey = `T_${this.plan.tacticId}_${newRoute}`;
+    });
+
+    g.radio?.(eligible[0], newSite === 'B' ? 'Rotating to B!' : 'Rotating to A!');
   }
 
   onTeammateKilled(victim, attacker) {
     const pos = attacker ? attacker.pos : victim.pos;
-    this.report(pos, attacker, 'death');
+    this.report(pos, attacker, 'death', victim);
   }
 }
 
