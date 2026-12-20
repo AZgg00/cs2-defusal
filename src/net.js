@@ -318,21 +318,24 @@ const PUBLIC_MQTT_BROKERS = [
   { name: 'HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },
 ];
 
-// 国内极速 STUN (拆分为独立对象以兼容 WebKit 并行查询多节点，辅助 NAT4 端口递增探测)
+// 国内极速裸 IPv4 STUN（绕过 Fake-IP DNS 198.18.x.x 劫持与失效域名节点，并行加速打洞）
 const RTC_CONFIG = {
   iceServers: [
-    { urls: 'stun:stun.miwifi.com:3478' },
-    { urls: 'stun:stun.hitv.com:3478' },
-    { urls: 'stun:stun.chat.bilibili.com:3478' },
+    { urls: 'stun:180.76.162.88:3478' },
+    { urls: 'stun:111.206.174.3:3478' },
+    { urls: 'stun:116.162.157.196:3478' },
+    { urls: 'stun:106.12.251.31:3478' },
     { urls: 'stun:8.148.74.240:3478' },
   ],
   iceCandidatePoolSize: 4,
   bundlePolicy: 'max-bundle',
 };
 
-// 国内阿里云武汉节点自建轻量 coturn 中转（仅在直连打洞失败且开启「自动中转」时启用）
+// 国内阿里云武汉节点自建轻量 coturn 中转（UDP 优先防队头阻塞；TCP 仅在 UDP 完全被封时作第三阶段兜底）
+const DEFAULT_RELAY_TURN_UDP = 'turn:8.148.74.240:3478?transport=udp';
+const DEFAULT_RELAY_TURN_TCP = 'turn:8.148.74.240:3478?transport=tcp';
 const DEFAULT_RELAY_TURN = {
-  urls: ['turn:8.148.74.240:3478', 'turn:8.148.74.240:3478?transport=tcp'],
+  urls: [DEFAULT_RELAY_TURN_UDP, DEFAULT_RELAY_TURN_TCP],
   username: 'dfturn',
   credential: 'CP8STJYSEz6wCvDc',
 };
@@ -754,6 +757,7 @@ class P2PPeerLink {
     this.closed = false;
     this.pingMs = 8;
     this.jitterMs = 1;
+    this._hasOwnRtt = false;
     this.routeDesc = '正在连接…';
     this._statsTimer = 0;
     this._staleTimer = 0;
@@ -829,16 +833,26 @@ class P2PPeerLink {
 
     // 硬件级纯 UDP 通道零排队回环测速：收到 'p' 立刻在当前微任务原路弹回 'o'
     if (msg.t === 'p') {
-      if (typeof msg.r === 'number' && msg.r > 0 && msg.r < 9999) this.pingMs = msg.r;
-      if (typeof msg.j === 'number' && msg.j >= 0 && msg.j < 999) this.jitterMs = msg.j;
+      if (!this._hasOwnRtt && typeof msg.r === 'number' && msg.r > 0 && msg.r < 9999) this.pingMs = msg.r;
+      if (!this._hasOwnRtt && typeof msg.j === 'number' && msg.j >= 0 && msg.j < 999) this.jitterMs = msg.j;
       this.sendUdpRaw(`{"t":"o","c":${Number(msg.c) || 0}}`);
       return;
     }
     if (msg.t === 'o') {
       const rtt = Math.max(1, +(performance.now() - msg.c).toFixed(1));
-      const diff = Math.abs(rtt - this.pingMs);
-      this.jitterMs = Math.max(0, Math.round(this.jitterMs * 0.7 + diff * 0.3));
-      this.pingMs = this.pingMs <= 1 ? Math.round(rtt) : Math.max(1, Math.round(this.pingMs * 0.6 + rtt * 0.4));
+      const wasInit = !this._hasOwnRtt;
+      this._hasOwnRtt = true;
+      // 抑制单次后台切标签/调度抖动产生的 >250ms 离群毛刺
+      const effRtt = (!wasInit && this.pingMs < 80 && rtt > 250) ? (this.pingMs * 0.8 + Math.min(rtt, 160) * 0.2) : rtt;
+      const diff = Math.abs(effRtt - this.pingMs);
+      this.jitterMs = wasInit ? Math.min(10, Math.round(diff * 0.3)) : Math.max(0, Math.round(this.jitterMs * 0.7 + diff * 0.3));
+      if (wasInit || this.pingMs <= 1) {
+        this.pingMs = Math.max(1, Math.round(effRtt));
+      } else if (effRtt < this.pingMs) {
+        this.pingMs = Math.max(1, Math.round(this.pingMs * 0.55 + effRtt * 0.45));
+      } else {
+        this.pingMs = Math.max(1, Math.round(this.pingMs * 0.7 + effRtt * 0.3));
+      }
       this.onMessage?.({ t: '_udpPong', rtt: this.pingMs, jitter: this.jitterMs }, this, true);
       return;
     }
@@ -901,8 +915,8 @@ class P2PPeerLink {
       if (this._seenRemoteCands.has(cs)) return;
       this._seenRemoteCands.add(cs);
       this._countCand(this.remoteCounts, cs);
-      const m = /^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)\s+typ\s+srflx\b/i.exec(cs);
-      if (m) {
+      const m = /^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)\s+typ\s+(?:srflx|relay)\b/i.exec(cs);
+      if (m && m[2] !== '8.148.74.240' && !m[2].startsWith('127.') && !m[2].startsWith('198.18.') && !m[2].startsWith('192.168.') && !m[2].startsWith('10.') && !/^172\.(1[6-9]|2\d|3[01])\./.test(m[2])) {
         const ip = m[2], port = +m[3];
         this._remoteSrflx.push({ ip, port, cand });
         this._maybeScheduleNat4Predict(ip);
@@ -1009,9 +1023,12 @@ class P2PPeerLink {
         (lType === 'relay' && locAddr === '8.148.74.240' && loc?.relatedAddress === '127.0.0.1')
       );
       const isRealRelay = isLocalRelayBridge || rType === 'relay' || (lType === 'relay' && !isLocalDirectBridge);
+      const remAddr = String(rem?.address || rem?.ip || '');
+      const remIsLan = remAddr.startsWith('10.') || remAddr.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(remAddr);
       this.routeDesc = isRealRelay
         ? (isLocalRelayBridge ? '国内中转(免代理)' : '国内中转')
         : (rType === 'host' && lType === 'host') ? '同网直连'
+        : (isLocalDirectBridge && remIsLan) ? '同网直连(免代理)'
         : (isLocalDirectBridge ? '跨网直连(免代理)' : '跨网直连');
       this.onRoute?.(this.routeDesc);
       if (pair.nominated && this._statsTimer) {
@@ -1282,14 +1299,22 @@ export class MultiplayerManager {
     return Boolean(this.settings.turnUrl?.trim() || DEFAULT_RELAY_TURN?.urls);
   }
 
-  _buildRtcConfig(useRelay = false) {
+  _normalizeRelayMode(relayMode = 'none') {
+    if (relayMode === 'tcp') return 'tcp';
+    if (relayMode === 'udp' || relayMode === true) return 'udp';
+    return 'none';
+  }
+
+  _buildRtcConfig(relayMode = 'none') {
+    const mode = this._normalizeRelayMode(relayMode);
     const nb = (typeof window !== 'undefined') ? window.__nativeHost?.netBridge : null;
     if (nb?.directTurnPort && nb?.user && nb?.pass) {
+      // 强制 relay 策略，彻底阻止 WebRTC 选用 Shadowrocket/VPN 的 utun10 host 候选导致高延迟绕路
       const iceServers = [
         { urls: `turn:127.0.0.1:${nb.directTurnPort}?transport=udp`, username: nb.user, credential: nb.pass },
       ];
-      if (!useRelay) {
-        return { iceServers, iceCandidatePoolSize: 2, bundlePolicy: 'max-bundle' };
+      if (mode === 'none') {
+        return { iceServers, iceTransportPolicy: 'relay', iceCandidatePoolSize: 2, bundlePolicy: 'max-bundle' };
       }
       const tUrl = this.settings.turnUrl?.trim();
       if (tUrl) {
@@ -1305,16 +1330,18 @@ export class MultiplayerManager {
           credential: DEFAULT_RELAY_TURN.credential,
         });
       }
-      iceServers.push({
-        urls: 'turn:8.148.74.240:3478?transport=tcp',
-        username: DEFAULT_RELAY_TURN.username,
-        credential: DEFAULT_RELAY_TURN.credential,
-      });
-      return { iceServers, iceCandidatePoolSize: 2, bundlePolicy: 'max-bundle' };
+      if (mode === 'tcp') {
+        iceServers.push({
+          urls: DEFAULT_RELAY_TURN_TCP,
+          username: DEFAULT_RELAY_TURN.username,
+          credential: DEFAULT_RELAY_TURN.credential,
+        });
+      }
+      return { iceServers, iceTransportPolicy: 'relay', iceCandidatePoolSize: 2, bundlePolicy: 'max-bundle' };
     }
 
     const iceServers = [...RTC_CONFIG.iceServers];
-    if (useRelay) {
+    if (mode !== 'none') {
       const tUrl = this.settings.turnUrl?.trim();
       if (tUrl) {
         const entry = { urls: tUrl };
@@ -1322,9 +1349,14 @@ export class MultiplayerManager {
         if (this.settings.turnPass?.trim()) entry.credential = this.settings.turnPass.trim();
         iceServers.push(entry);
       }
-      if (DEFAULT_RELAY_TURN?.urls) {
+      iceServers.push({
+        urls: DEFAULT_RELAY_TURN_UDP,
+        username: DEFAULT_RELAY_TURN.username,
+        credential: DEFAULT_RELAY_TURN.credential,
+      });
+      if (mode === 'tcp') {
         iceServers.push({
-          urls: [...DEFAULT_RELAY_TURN.urls],
+          urls: DEFAULT_RELAY_TURN_TCP,
           username: DEFAULT_RELAY_TURN.username,
           credential: DEFAULT_RELAY_TURN.credential,
         });
@@ -1351,7 +1383,7 @@ export class MultiplayerManager {
     return out;
   }
 
-  // 当 WebKit 隐藏真实内网 IP 为 mDNS `.local` 时，注入已知真实局域网 IPv4 候选以保证跨源/Mac↔iPad 零跳直连
+  // 当 WebKit 隐藏真实内网 IP 为 mDNS `.local` 或 Mac 原生桥走 DirectEn0TurnServer 时，注入真实局域网 IPv4 候选以实现 1~3ms 同网直连
   _expandLocalIce(cand) {
     if (!cand?.candidate) return [cand];
     const cs = cand.candidate;
@@ -1367,6 +1399,18 @@ export class MultiplayerManager {
         });
         list.push(cand);
         return list;
+      }
+    }
+    const nb = (typeof window !== 'undefined') ? window.__nativeHost?.netBridge : null;
+    if (nb?.physIp && /\btyp relay\b/i.test(cs) && /\braddr 127\.0\.0\.1\b/i.test(cs)) {
+      const m = /^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)\s+typ\s+relay\b/i.exec(cs);
+      if (m) {
+        const ip = m[2], pubPort = +m[3];
+        if (ip !== '8.148.74.240' && ip !== '127.0.0.1' && !ip.startsWith('198.18.')) {
+          const lanPort = (nb.allocPorts && nb.allocPorts[pubPort]) ? nb.allocPorts[pubPort] : pubPort;
+          const hostCand = `candidate:${m[1]}H 1 udp 2122260223 ${nb.physIp} ${lanPort} typ host generation 0`;
+          return [{ ...cand, candidate: hostCand }, cand];
+        }
       }
     }
     return [cand];
@@ -2006,8 +2050,8 @@ export class MultiplayerManager {
     this.p2pRole = 'client';
     const allowRelay = this.settings.relayFallback !== false && this._hasRelayServer();
 
-    // 第 1 阶段：纯 P2P 直连（0 中转开销）
-    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 4800, joinOpts });
+    // 第 1 阶段：纯 P2P 直连（en0 / 裸 IPv4 STUN，0 中转开销）
+    const res1 = await this._dialP2PAttempt(code, hostId, { relayMode: 'none', timeoutMs: 5600, joinOpts });
     if (res1.ok) return true;
     if (this.p2pRole !== 'client' || !this.sigBus || res1.aborted) {
       this.lastFailReason = this.lastFailReason || res1.reason || 'ice_failed';
@@ -2015,13 +2059,23 @@ export class MultiplayerManager {
       return false;
     }
 
-    // 第 2 阶段：若直连受阻且用户开启了自动中转，立即通过国内武汉 TURN 兜底
     if (allowRelay) {
-      this.onProgress?.('③ 直连受限，正在切换国内中转…');
-      const res2 = await this._dialP2PAttempt(code, hostId, { useRelay: true, timeoutMs: 9500, joinOpts });
+      // 第 2 阶段：纯 UDP 国内武汉中转（无 TCP 队头阻塞）
+      this.onProgress?.('③ 直连受限，正在切换国内 UDP 中转…');
+      const res2 = await this._dialP2PAttempt(code, hostId, { relayMode: 'udp', timeoutMs: 7000, joinOpts });
       if (res2.ok) return true;
-      this.lastFailReason = res2.reason || 'ice_failed';
-      this.lastFailDiag = `直连: ${res1.diag} | 中转: ${res2.diag}`;
+      if (this.p2pRole !== 'client' || !this.sigBus || res2.aborted) {
+        this.lastFailReason = this.lastFailReason || res2.reason || 'ice_failed';
+        this.lastFailDiag = `直连: ${res1.diag} | UDP中转: ${res2.diag}`;
+        return false;
+      }
+
+      // 第 3 阶段：TCP 中转最后兜底（仅在两端 UDP 完全被防火墙封锁时启用）
+      this.onProgress?.('④ UDP 受阻，正在尝试 TCP 备用中转…');
+      const res3 = await this._dialP2PAttempt(code, hostId, { relayMode: 'tcp', timeoutMs: 7500, joinOpts });
+      if (res3.ok) return true;
+      this.lastFailReason = res3.reason || 'ice_failed';
+      this.lastFailDiag = `直连: ${res1.diag} | UDP中转: ${res2.diag} | TCP中转: ${res3.diag}`;
       return false;
     }
 
@@ -2030,7 +2084,8 @@ export class MultiplayerManager {
     return false;
   }
 
-  _dialP2PAttempt(code, hostId, { useRelay = false, timeoutMs = 3800, joinOpts = {} } = {}) {
+  _dialP2PAttempt(code, hostId, { relayMode = 'none', useRelay = false, timeoutMs = 5600, joinOpts = {} } = {}) {
+    const mode = this._normalizeRelayMode(relayMode !== 'none' ? relayMode : useRelay);
     return new Promise(async (resolve) => {
       let settled = false;
       let retrying = false;
@@ -2050,7 +2105,7 @@ export class MultiplayerManager {
       const link = new P2PPeerLink({
         peerId: hostId,
         isInitiator: true,
-        rtcConfig: this._buildRtcConfig(useRelay),
+        rtcConfig: this._buildRtcConfig(mode),
         onIce: (cand) => {
           const expanded = this._expandLocalIce(cand);
           if (!offerSent) {
@@ -2136,7 +2191,7 @@ export class MultiplayerManager {
       try {
         const offer = await link.createOffer();
         if (settled || retrying || this.clientLink !== link) return;
-        this.sigBus?.publish('offer', { sdp: offer, relay: useRelay, sid }, hostId);
+        this.sigBus?.publish('offer', { sdp: offer, relay: mode !== 'none', relayMode: mode, sid }, hostId);
         offerSent = true;
         for (const c of queuedIce.splice(0)) {
           this.sigBus?.publish('ice', { cand: c, sid }, hostId);
@@ -2204,7 +2259,10 @@ export class MultiplayerManager {
         const old = this.hostPeers.get(from);
         if (old) old.close(false);
 
-        const useRelay = !!(d.relay && this.settings.relayFallback !== false && this._hasRelayServer());
+        const rawRelayMode = d.relayMode ? d.relayMode : (d.relay ? 'udp' : 'none');
+        const hostRelayMode = (rawRelayMode !== 'none' && this.settings.relayFallback !== false && this._hasRelayServer())
+          ? this._normalizeRelayMode(rawRelayMode)
+          : 'none';
         const hostSid = String(d.sid || '');
         let answerSent = false;
         const queuedHostIce = [];
@@ -2212,7 +2270,7 @@ export class MultiplayerManager {
         const link = new P2PPeerLink({
           peerId: from,
           isInitiator: false,
-          rtcConfig: this._buildRtcConfig(useRelay),
+          rtcConfig: this._buildRtcConfig(hostRelayMode),
           onIce: (cand) => {
             const expanded = this._expandLocalIce(cand);
             if (!answerSent) {
@@ -2878,8 +2936,9 @@ export class MultiplayerManager {
   hudBadgeText() {
     if (!this.connected || !this.room) return '';
     const modeLbl = { '1v1': '1v1单挑', '1vN': '1v多', '5v5': '5v5竞技', 'custom': '自定义联机' }[this.room.config?.mode] || '联机';
+    const routeTag = this.transport === 'ws' ? '' : (/中转/.test(this.routeLabel || '') ? '中转 ' : /直连/.test(this.routeLabel || '') ? '直连 ' : '');
     const jit = this.jitterMs > 0 ? ` ±${this.jitterMs}ms` : '';
-    return `${modeLbl} · ${this.pingMs}ms${jit}`;
+    return `${modeLbl} · ${routeTag}${this.pingMs}ms${jit}`;
   }
 
   setTeam(team) {
@@ -3453,10 +3512,11 @@ export class MultiplayerManager {
       this._broadcastMeta();
     }
 
-    // 智能发包率：超低延迟局域网 P2P (RTT<20ms 抖动<=5ms) 跑满 ~95Hz，公网/TURN/WS 稳跑 60Hz 防分片拥塞，5+ 客机 45Hz
+    // 智能发包率：超低延迟直连 P2P 跑 ~118Hz，中低延迟直连 (<65ms) ~90Hz，公网/中转/WS 稳跑 60Hz 防拥塞，5+ 客机 45Hz
     const peerN = this.transport === 'p2p' ? this.hostPeers.size : 1;
-    const ultraLan = this.transport === 'p2p' && peerN <= 2 && this.pingMs < 20 && this.jitterMs <= 5;
-    const tickInterval = ultraLan ? 0.0105 : peerN <= 4 ? 0.0152 : (1 / 45);
+    const ultraLan = this.transport === 'p2p' && peerN <= 2 && this.pingMs < 25 && this.jitterMs <= 6;
+    const fastP2P = this.transport === 'p2p' && peerN <= 3 && this.pingMs < 65 && this.jitterMs <= 14;
+    const tickInterval = ultraLan ? 0.0085 : fastP2P ? 0.011 : peerN <= 4 ? 0.0152 : (1 / 45);
     this._snapAcc += dt;
     if (this._snapAcc >= tickInterval) {
       this._snapAcc = Math.min(tickInterval * 0.5, this._snapAcc - tickInterval);
@@ -3559,9 +3619,10 @@ export class MultiplayerManager {
     this._prevReload = cmd.reload;
     this._prevUse = cmd.use;
 
-    // 超低延迟局域网 120Hz，公网/中转/WS 稳跑 60Hz（减半 TURN 上行包率防拥塞）；按键边沿仍 0ms 立即冲刷
-    const ultraLan = this.transport === 'p2p' && this.pingMs < 20 && this.jitterMs <= 5;
-    const cmdInterval = ultraLan ? 0.0078 : 0.0152;
+    // 超低延迟直连 128Hz，中低延迟直连 (<65ms) ~92Hz，公网/中转/WS 稳跑 60Hz；按键边沿仍 0ms 立即冲刷
+    const ultraLan = this.transport === 'p2p' && this.pingMs < 25 && this.jitterMs <= 6;
+    const fastP2P = this.transport === 'p2p' && this.pingMs < 65 && this.jitterMs <= 14;
+    const cmdInterval = ultraLan ? 0.0078 : fastP2P ? 0.0108 : 0.0152;
     this._cmdAcc += dt;
     if (!urgentEdge && this._cmdAcc < cmdInterval) return;
     this._cmdAcc = urgentEdge ? 0 : Math.min(cmdInterval * 0.5, this._cmdAcc - cmdInterval);
@@ -3690,7 +3751,7 @@ export class MultiplayerManager {
         const jit = Math.abs(realGap - srvGap);
         this._snapJitter = this._snapJitter * 0.86 + jit * 0.14;
         if (jit > this._snapJitterPeak) this._snapJitterPeak = this._snapJitterPeak * 0.5 + jit * 0.5;
-        else this._snapJitterPeak = this._snapJitterPeak * 0.992 + jit * 0.008;
+        else this._snapJitterPeak = this._snapJitterPeak * 0.975 + jit * 0.025;
       }
     }
     this._lastSnapRecvMs = nowMs;

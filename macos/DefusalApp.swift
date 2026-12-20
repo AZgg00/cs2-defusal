@@ -33,10 +33,11 @@ final class PhysicalNetBridge {
     private static let stunMagicBytes: [UInt8] = [0x21, 0x12, 0xA4, 0x42]
     private static let fpXor: UInt32 = 0x5354554E
     private static let stunSeeds: [(String, UInt16)] = [
-        ("111.206.174.3", 3478),    // stun.miwifi.com
-        ("116.162.157.196", 3478),  // stun.hitv.com
-        ("106.12.251.193", 3478),   // stun.chat.bilibili.com
-        ("8.148.74.240", 3478),     // backup
+        ("180.76.162.88", 3478),    // stun.chat.bilibili.com (~10ms)
+        ("111.206.174.3", 3478),    // stun.miwifi.com (~11ms)
+        ("116.162.157.196", 3478),  // stun.hitv.com (~29ms)
+        ("106.12.251.31", 3478),    // stun.chat.bilibili.com (~33ms)
+        ("8.148.74.240", 3478),     // backup (~43ms)
     ]
     private static let crc32Table: [UInt32] = {
         (0..<256).map { i -> UInt32 in
@@ -77,6 +78,7 @@ final class PhysicalNetBridge {
     private final class Allocation {
         let clientPort: UInt16
         let extFd: Int32
+        let localPort: UInt16
         let readSource: DispatchSourceRead
         let stunTxnId: [UInt8]
         var pendingAllocTxnId: [UInt8]
@@ -94,9 +96,10 @@ final class PhysicalNetBridge {
         var expiresAt: TimeInterval
         var closed = false
 
-        init(clientPort: UInt16, extFd: Int32, readSource: DispatchSourceRead, stunTxnId: [UInt8], allocTxnId: [UInt8], expiresAt: TimeInterval) {
+        init(clientPort: UInt16, extFd: Int32, localPort: UInt16, readSource: DispatchSourceRead, stunTxnId: [UInt8], allocTxnId: [UInt8], expiresAt: TimeInterval) {
             self.clientPort = clientPort
             self.extFd = extFd
+            self.localPort = localPort
             self.readSource = readSource
             self.stunTxnId = stunTxnId
             self.pendingAllocTxnId = allocTxnId
@@ -129,6 +132,8 @@ final class PhysicalNetBridge {
     private(set) var directTurnPort: UInt16 = 0
     private(set) var relayTurnPort: UInt16 = 0
     private(set) var physIfName: String = ""
+    private(set) var physIp: String = ""
+    var onAllocMapped: ((UInt16, UInt16) -> Void)?
 
     private var directFd: Int32 = -1
     private var relayFd: Int32 = -1
@@ -164,6 +169,15 @@ final class PhysicalNetBridge {
         let b2 = (ip >> 8) & 0xFF
         let b3 = ip & 0xFF
         return "\(b0).\(b1).\(b2).\(b3)"
+    }
+
+    private static func isPrivateLanIPv4(_ ip: UInt32) -> Bool {
+        let a = (ip >> 24) & 0xFF
+        let b = (ip >> 16) & 0xFF
+        if a == 10 { return true }
+        if a == 172 && b >= 16 && b <= 31 { return true }
+        if a == 192 && b == 168 { return true }
+        return false
     }
 
     private static func isPublicIPv4(_ ip: UInt32) -> Bool {
@@ -309,7 +323,9 @@ final class PhysicalNetBridge {
         self.directTurnPort = directSock.port
         self.relayFd = relaySock.fd
         self.relayTurnPort = relaySock.port
-        self.physIfName = Self.findPhysicalInterface()?.name ?? ""
+        let physInfo = Self.findPhysicalInterface()
+        self.physIfName = physInfo?.name ?? ""
+        self.physIp = physInfo?.ip ?? ""
 
         let dSrc = DispatchSource.makeReadSource(fileDescriptor: directSock.fd, queue: queue)
         dSrc.setEventHandler { [weak self] in self?.drainDirectListener() }
@@ -330,10 +346,15 @@ final class PhysicalNetBridge {
         timer.resume()
     }
 
+    func refreshPhysicalInterfaceInfo() -> (name: String, ip: String) {
+        let info = Self.findPhysicalInterface()
+        physIfName = info?.name ?? ""
+        physIp = info?.ip ?? ""
+        return (physIfName, physIp)
+    }
+
     func refreshPhysicalInterfaceName() -> String {
-        let name = Self.findPhysicalInterface()?.name ?? ""
-        physIfName = name
-        return name
+        return refreshPhysicalInterfaceInfo().name
     }
 
     func stop() {
@@ -730,6 +751,7 @@ final class PhysicalNetBridge {
             return
         }
         physIfName = phys.name
+        physIp = phys.ip
 
         let extFd = ext.fd
         let extSrc = DispatchSource.makeReadSource(fileDescriptor: extFd, queue: queue)
@@ -737,6 +759,7 @@ final class PhysicalNetBridge {
         let alloc = Allocation(
             clientPort: clientPort,
             extFd: extFd,
+            localPort: ext.port,
             readSource: extSrc,
             stunTxnId: stunTxn,
             allocTxnId: msg.txnId,
@@ -853,7 +876,7 @@ final class PhysicalNetBridge {
            !alloc.receivedFromPeers.contains(peer.ip),
            !alloc.pinholeScheduledPeers.contains(peer.ip) {
             alloc.pinholeScheduledPeers.insert(peer.ip)
-            queue.asyncAfter(deadline: .now() + .milliseconds(180)) { [weak self, weak alloc] in
+            queue.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self, weak alloc] in
                 guard let self = self, let a = alloc, !a.closed else { return }
                 self.startNat3PinholeOpener(a, peerIP: peer.ip)
             }
@@ -902,13 +925,13 @@ final class PhysicalNetBridge {
         var idx = 0
         let dummy: [UInt8] = [0x00, 0x00] // RFC 7983 demux 安全忽略，仅用于打通本机 NAT3 出站映射
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(12))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(8))
         timer.setEventHandler { [weak alloc] in
             guard let a = alloc, !a.closed, !a.receivedFromPeers.contains(peerIP) else {
                 timer.cancel()
                 return
             }
-            let end = min(probes.count, idx + 16)
+            let end = min(probes.count, idx + 24)
             while idx < end {
                 Self.sendUDPData(fd: a.extFd, data: dummy, toIP: peerIP, port: probes[idx])
                 idx += 1
@@ -948,11 +971,18 @@ final class PhysicalNetBridge {
                 alloc.discoveryTimer = nil
                 alloc.publicIP = mapped.ip
                 alloc.publicPort = mapped.port
+                onAllocMapped?(mapped.port, alloc.localPort)
                 sendAllocateSuccess(alloc, txnId: alloc.pendingAllocTxnId)
                 continue
             }
 
-            guard alloc.permissions.contains(srcIP) else { continue }
+            if !alloc.permissions.contains(srcIP) {
+                if Self.isPrivateLanIPv4(srcIP) {
+                    alloc.permissions.insert(srcIP)
+                } else {
+                    continue
+                }
+            }
             if !alloc.receivedFromPeers.contains(srcIP) {
                 alloc.receivedFromPeers.insert(srcIP)
                 alloc.cancelPinhole(for: srcIP)
@@ -1075,6 +1105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         if !isUpdateSelfTest {
             netBridge = PhysicalNetBridge()
+            netBridge?.onAllocMapped = { [weak self] pubPort, localPort in
+                DispatchQueue.main.async {
+                    guard let wv = self?.webView else { return }
+                    wv.evaluateJavaScript("if(window.__nativeHost?.netBridge?.allocPorts){window.__nativeHost.netBridge.allocPorts[\(pubPort)]=\(localPort);}", completionHandler: nil)
+                }
+            }
         }
 
         let config = WKWebViewConfiguration()
@@ -1421,10 +1457,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }()
         let netBridgeLit: String = {
             guard let nb = netBridge else { return "null" }
-            let phys = jsStringLiteral(nb.refreshPhysicalInterfaceName())
+            let info = nb.refreshPhysicalInterfaceInfo()
+            let phys = jsStringLiteral(info.name)
+            let physIp = jsStringLiteral(info.ip)
             let user = jsStringLiteral(nb.username)
             let pass = jsStringLiteral(nb.password)
-            return "{ directTurnPort: \(nb.directTurnPort), relayTurnPort: \(nb.relayTurnPort), user: \(user), pass: \(pass), physIf: \(phys) }"
+            return "{ directTurnPort: \(nb.directTurnPort), relayTurnPort: \(nb.relayTurnPort), user: \(user), pass: \(pass), physIf: \(phys), physIp: \(physIp), allocPorts: {} }"
         }()
         return """
         window.__nativeHost = {
@@ -1955,6 +1993,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
               post(false, { error: 'missing netBridge', nb });
               return;
             }
+            const readStats = async (pc) => {
+              const st = await pc.getStats();
+              let pair = null;
+              st.forEach((r) => {
+                if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded')) {
+                  if (!pair || r.nominated) pair = r;
+                }
+              });
+              const loc = pair ? st.get(pair.localCandidateId) : null;
+              const rem = pair ? st.get(pair.remoteCandidateId) : null;
+              return { loc: loc ? { type: loc.candidateType, addr: loc.address || loc.ip, port: loc.port, rel: loc.relatedAddress, url: loc.url } : null, rem: rem ? { type: rem.candidateType, addr: rem.address || rem.ip, port: rem.port } : null };
+            };
+            const measurePing = (dcA, dcB) => new Promise((resolve) => {
+              const t = setTimeout(() => resolve({ gotPong: false, pingMs: -1 }), 4000);
+              dcB.onmessage = (e) => { if (e.data === 'PING') dcB.send('PONG'); };
+              let samples = [], idx = 0, t0 = 0;
+              dcA.onmessage = (e) => {
+                if (e.data !== 'PONG') return;
+                samples.push(performance.now() - t0);
+                idx++;
+                if (idx >= 3) {
+                  clearTimeout(t);
+                  const minMs = Math.min(...samples);
+                  resolve({ gotPong: true, pingMs: +minMs.toFixed(1) });
+                } else {
+                  t0 = performance.now();
+                  dcA.send('PING');
+                }
+              };
+              t0 = performance.now();
+              dcA.send('PING');
+            });
+
+            // 1) Direct physical en0 LAN/direct test (both sides on directTurnPort with physIp:localPort rewrite)
+            const pcDirectA = new RTCPeerConnection({
+              iceServers: [{ urls: `turn:127.0.0.1:${nb.directTurnPort}?transport=udp`, username: nb.user, credential: nb.pass }],
+              iceTransportPolicy: 'relay',
+              bundlePolicy: 'max-bundle',
+            });
+            const pcDirectB = new RTCPeerConnection({
+              iceServers: [{ urls: `turn:127.0.0.1:${nb.directTurnPort}?transport=udp`, username: nb.user, credential: nb.pass }],
+              iceTransportPolicy: 'relay',
+              bundlePolicy: 'max-bundle',
+            });
+            const dcDA = pcDirectA.createDataChannel('udp', { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+            const dcDB = pcDirectB.createDataChannel('udp', { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+            const injectLan = (srcCand, dstPc) => {
+              dstPc.addIceCandidate(srcCand).catch(() => {});
+              const m = /^candidate:(\\S+)\\s+1\\s+udp\\s+\\d+\\s+(\\d{1,3}(?:\\.\\d{1,3}){3})\\s+(\\d+)\\s+typ\\s+relay\\b/i.exec(srcCand.candidate || '');
+              if (m && nb.physIp && m[2] !== nb.physIp && m[2] !== '8.148.74.240') {
+                const pubPort = +m[3];
+                const lanPort = nb.allocPorts?.[pubPort] || pubPort;
+                const hostCand = `candidate:${m[1]}H 1 udp 2122260223 ${nb.physIp} ${lanPort} typ host generation 0`;
+                dstPc.addIceCandidate({ candidate: hostCand, sdpMid: srcCand.sdpMid, sdpMLineIndex: srcCand.sdpMLineIndex }).catch(() => {});
+              }
+            };
+            pcDirectA.onicecandidate = (e) => { if (e.candidate) injectLan(e.candidate, pcDirectB); };
+            pcDirectB.onicecandidate = (e) => { if (e.candidate) injectLan(e.candidate, pcDirectA); };
+            const directOpen = Promise.all([
+              new Promise((res, rej) => { dcDA.onopen = res; setTimeout(() => rej(new Error('dcDA open timeout')), 8000); }),
+              new Promise((res, rej) => { dcDB.onopen = res; setTimeout(() => rej(new Error('dcDB open timeout')), 8000); }),
+            ]);
+            const offerD = await pcDirectA.createOffer();
+            await pcDirectA.setLocalDescription(offerD);
+            await pcDirectB.setRemoteDescription(offerD);
+            const answerD = await pcDirectB.createAnswer();
+            await pcDirectB.setLocalDescription(answerD);
+            await pcDirectA.setRemoteDescription(answerD);
+            await directOpen;
+            const directPing = await measurePing(dcDA, dcDB);
+            const sDA = await readStats(pcDirectA);
+            pcDirectA.close(); pcDirectB.close();
+
+            // 2) Relay fallback path (directTurnPort <-> relayTurnPort via 8.148.74.240)
             const pc1 = new RTCPeerConnection({
               iceServers: [{ urls: `turn:127.0.0.1:${nb.directTurnPort}?transport=udp`, username: nb.user, credential: nb.pass }],
               iceTransportPolicy: 'relay',
@@ -1984,34 +2096,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             await pc1.setRemoteDescription(answer);
 
             await dcOpen;
-            let pingMs = -1;
-            const gotPong = await new Promise((resolve) => {
-              const t = setTimeout(() => resolve(false), 4000);
-              dc2.onmessage = (e) => { if (e.data === 'PING') dc2.send('PONG'); };
-              dc1.onmessage = (e) => { if (e.data === 'PONG') { clearTimeout(t); pingMs = +(performance.now() - t0).toFixed(1); resolve(true); } };
-              const t0 = performance.now();
-              dc1.send('PING');
-            });
+            const relayPing = await measurePing(dc1, dc2);
 
-            const readStats = async (pc) => {
-              const st = await pc.getStats();
-              let pair = null;
-              st.forEach((r) => {
-                if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded')) {
-                  if (!pair || r.nominated) pair = r;
-                }
-              });
-              const loc = pair ? st.get(pair.localCandidateId) : null;
-              const rem = pair ? st.get(pair.remoteCandidateId) : null;
-              return { loc: loc ? { type: loc.candidateType, addr: loc.address || loc.ip, port: loc.port, rel: loc.relatedAddress, url: loc.url } : null, rem: rem ? { type: rem.candidateType, addr: rem.address || rem.ip, port: rem.port } : null };
-            };
             const s1 = await readStats(pc1);
             const s2 = await readStats(pc2);
             const directPubIp = s1.loc?.addr || '';
             const relayAddr = s2.loc?.addr || '';
-            const ok = gotPong && !!directPubIp && directPubIp !== '127.0.0.1' && !directPubIp.startsWith('198.18.') && directPubIp !== '8.148.74.240' && relayAddr === '8.148.74.240';
+            const ok = directPing.gotPong && directPing.pingMs < 20 && relayPing.gotPong && !!directPubIp && directPubIp !== '127.0.0.1' && !directPubIp.startsWith('198.18.') && directPubIp !== '8.148.74.240' && relayAddr === '8.148.74.240';
             pc1.close(); pc2.close();
-            post(ok, { physIf: nb.physIf, directTurnPort: nb.directTurnPort, relayTurnPort: nb.relayTurnPort, directPubIp, directPort: s1.loc?.port, relayAddr, relayPort: s2.loc?.port, pingMs, gotPong, s1, s2, c1Count: c1.length, c2Count: c2.length });
+            post(ok, { physIf: nb.physIf, physIp: nb.physIp, directTurnPort: nb.directTurnPort, relayTurnPort: nb.relayTurnPort, directPingMs: directPing.pingMs, directGotPong: directPing.gotPong, directPair: sDA, directPubIp, directPort: s1.loc?.port, relayAddr, relayPort: s2.loc?.port, pingMs: relayPing.pingMs, gotPong: relayPing.gotPong, s1, s2, c1Count: c1.length, c2Count: c2.length });
           } catch (err) {
             post(false, { error: String(err?.message || err) });
           }

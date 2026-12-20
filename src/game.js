@@ -484,10 +484,10 @@ export class Game {
       const tDiff = net._estServerTime - this.time;
       if (Math.abs(tDiff) > 0.25) this.time = net._estServerTime;
       else this.time += Math.max(-dt * 0.2, Math.min(dt * 0.2, tDiff * 0.15));
-      const minInterp = (net.pingMs || 0) > 35 ? 0.048 : 0.022;
-      const jitEst = Math.max(net._snapJitter || 0, net._snapJitterPeak || 0);
-      const targetInterp = Math.max(minInterp, Math.min(0.145, net._snapInterval * 1.65 + jitEst * 1.6));
-      const maxStep = (targetInterp > net.interpDelay ? 0.12 : 0.025) * dt;
+      const jitEst = Math.max(net._snapJitter || 0, (net._snapJitterPeak || 0) * 0.75);
+      const minInterp = jitEst > 0.014 ? 0.028 : 0.016;
+      const targetInterp = Math.max(minInterp, Math.min(0.085, net._snapInterval * 1.25 + jitEst * 1.35));
+      const maxStep = (targetInterp > net.interpDelay ? 0.10 : 0.045) * dt;
       net.interpDelay += Math.max(-maxStep, Math.min(maxStep, targetInterp - net.interpDelay));
     } else {
       this.time += dt;
