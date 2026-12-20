@@ -17,6 +17,12 @@ export class World {
     this.grid = { get size() { return 0; } };
     this.stamp = 0;
   }
+  clear() {
+    this.boxes.length = 0;
+    this._cells.fill(undefined);
+    this._overflow.clear();
+    this.stamp = 0;
+  }
   _getCell(cx, cz) {
     if (cx >= 0 && cx < GRID_N && cz >= 0 && cz < GRID_N) return this._cells[cz * GRID_N + cx];
     return this._overflow.get(cx * 4096 + cz);

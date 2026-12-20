@@ -7,7 +7,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { GameMap, C, W, H } from './map.js';
+import { GameMap, MAPS, C, W, H } from './map.js';
 import { World } from './physics.js';
 import { Effects, setSmokeCamera } from './effects.js';
 import { audio } from './audio.js';
@@ -148,7 +148,7 @@ sun.shadow.bias = -0.00035; sun.shadow.normalBias = 1.6;
 scene.add(sun); scene.add(sun.target);
 
 // ---------------- 世界 ----------------
-const map = new GameMap();
+let map = new GameMap('sandline');
 const world = new World();
 map.build(scene, world);
 const effects = new Effects(scene);
@@ -160,6 +160,29 @@ hud.audio = audio;
 hud.onSaveSettings = saveSettings;
 game.hud = hud;
 game.vm = vm;
+
+function loadMap(mapId = 'sandline') {
+  const targetId = MAPS[mapId] ? mapId : 'sandline';
+  if (map && map.id === targetId) return;
+  map?.dispose?.(scene);
+  world.clear();
+  map = new GameMap(targetId);
+  map.build(scene, world);
+  game.map = map;
+  CENTER.set(map.W * C / 2, 0, map.H * C / 2);
+  sun.position.copy(CENTER).add(new THREE.Vector3(-1500, 3800, 1700));
+  sun.target.position.copy(CENTER);
+  const half = targetId === 'redline' ? 1500 : 2380;
+  sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
+  sc.updateProjectionMatrix();
+  hud.radarImg = null;
+  hud._radarMapId = '';
+  hud.overviewImg = null;
+  hud._overviewMapId = '';
+  menuShadowRendered = false;
+  renderer.shadowMap.needsUpdate = true;
+}
+game.onLoadMap = loadMap;
 
 const _muzOut = new THREE.Vector3(), _muzLocal = new THREE.Vector3();
 game.getLocalMuzzle = () => {
@@ -491,7 +514,7 @@ addEventListener('wheel', e => {
 const KEY_ACTIONS = [
   ['forward', '前进', ['KeyW']], ['back', '后退', ['KeyS']], ['left', '向左', ['KeyA']], ['right', '向右', ['KeyD']],
   ['jump', '跳跃', ['Space']], ['duck', '下蹲', ['ControlLeft', 'KeyC']], ['walk', '静步', ['ShiftLeft']],
-  ['reload', '换弹', ['KeyR']], ['use', '使用 / 拾取 / 拆弹', ['KeyE']], ['drop', '丢弃武器', ['KeyG']], ['inspect', '检视武器', ['KeyF']],
+  ['reload', '换弹', ['KeyR']], ['use', '安放 C4 / 拆弹 / 拾取', ['KeyE']], ['drop', '丢弃武器', ['KeyG']], ['inspect', '检视武器', ['KeyF']],
   ['lastWeapon', '上一把武器', ['KeyQ']],
   ['slot1', '主武器', ['Digit1']], ['slot2', '副武器', ['Digit2']], ['slot3', '刀', ['Digit3']],
   ['slot4', '投掷物（循环）', ['Digit4']], ['slot5', 'C4 炸弹', ['Digit5']],
@@ -712,9 +735,10 @@ function buildCmd(dt) {
       const cp = Math.cos(view.freePitch), sy = Math.sin(view.freeYaw), cy = Math.cos(view.freeYaw);
       const fx = -sy * cp, fy = Math.sin(view.freePitch), fz = -cy * cp;
       const rx = cy, rz = -sy;
-      view.freePos.x = Math.max(-200, Math.min(4800, view.freePos.x + (fx * f + rx * s) * spd * dt));
+      const maxBound = (map?.W || 72) * C + 200;
+      view.freePos.x = Math.max(-200, Math.min(maxBound, view.freePos.x + (fx * f + rx * s) * spd * dt));
       view.freePos.y = Math.max(-80, Math.min(1500, view.freePos.y + (fy * f + up) * spd * dt));
-      view.freePos.z = Math.max(-200, Math.min(4800, view.freePos.z + (fz * f + rz * s) * spd * dt));
+      view.freePos.z = Math.max(-200, Math.min(maxBound, view.freePos.z + (fz * f + rz * s) * spd * dt));
     }
     mouse.dx = 0; mouse.dy = 0;
     vm._mdx = 0; vm._mdy = 0;
@@ -946,15 +970,24 @@ function knivesMenu(back) {
 function teamMenu() {
   audio.init();
   let diff = settings.difficulty;
-  let preset = '5v5';
-  let myBots = 4, enemyBots = 5, startMoney = 800, winRounds = 13;
+  let mapId = map?.id || 'sandline';
+  let preset = mapId === 'redline' ? '1v1' : '5v5';
+  let myBots = mapId === 'redline' ? 0 : 4;
+  let enemyBots = mapId === 'redline' ? 1 : 5;
+  let startMoney = mapId === 'redline' ? 16000 : 800;
+  let winRounds = mapId === 'redline' ? 9 : 13;
 
   const render = () => {
+    const isAim = mapId === 'redline';
     const m = showMenu(`
       <div class="panel" style="width:min(820px,94vw)">
         <div class="panel-head"><h2>单机 / 自定义人机比赛</h2><button type="button" class="btn btn-back-top" id="b-back-top">← 返回</button></div>
-        <div class="sub">地图：沙城（A门 · A大坑 · A包斜坡 · A小高架桥 + 警家在桥下）· 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
-        <div class="mp-modes" style="margin-top:14px">
+        <div class="sub">${isAim ? '地图：红线 (aim_redline) · 对称爆头掩体 / 红线中轴 / 双侧通道' : '地图：沙城（A门 · A大坑 · A包斜坡 · A小高架桥 + 警家在桥下）'} · 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
+        <div class="row" style="margin-top:12px"><label>选择地图</label><div class="seg" id="smap">
+          <button type="button" data-map="sandline" class="${mapId === 'sandline' ? 'on' : ''}">🏜 沙城 (Dust2 爆破)</button>
+          <button type="button" data-map="redline" class="${mapId === 'redline' ? 'on' : ''}">🔴 红线 (1v1 单挑)</button>
+        </div></div>
+        <div class="mp-modes" style="margin-top:12px">
           ${[
             ['5v5', '5v5 标准竞技', '4名队友 + 5名对手'],
             ['1v1', '1v1 皇城单挑', '0名队友 vs 1名对手'],
@@ -992,6 +1025,16 @@ function teamMenu() {
       render();
     });
     const syncName = () => { const v = m.querySelector('#pname')?.value.trim(); if (v) settings.name = v; };
+    m.querySelectorAll('#smap button').forEach(b => b.onclick = () => {
+      syncName();
+      const next = b.dataset.map;
+      if (next === mapId) return;
+      mapId = next;
+      loadMap(mapId);
+      if (mapId === 'redline') { preset = '1v1'; myBots = 0; enemyBots = 1; startMoney = 16000; winRounds = 9; }
+      else { preset = '5v5'; myBots = 4; enemyBots = 5; startMoney = 800; winRounds = 13; }
+      render();
+    });
     m.querySelector('#mb-dec').onclick = () => { syncName(); preset = 'custom'; myBots = Math.max(0, myBots - 1); render(); };
     m.querySelector('#mb-inc').onclick = () => { syncName(); preset = 'custom'; myBots = Math.min(5, myBots + 1); render(); };
     m.querySelector('#eb-dec').onclick = () => { syncName(); preset = 'custom'; enemyBots = Math.max(0, enemyBots - 1); render(); };
@@ -1013,12 +1056,14 @@ function teamMenu() {
             botsT: preset === '5v5' ? 5 : preset === '1v1' ? 1 : preset === '1vN' ? 5 : Math.max(0, enemyBots),
             startMoney,
             winRounds,
+            mapId,
           }
         : {
             botsCT: team === 'CT' ? myBots : enemyBots,
             botsT: team === 'T' ? myBots : enemyBots,
             startMoney,
             winRounds,
+            mapId,
           };
       startGame(team, diff, customOpts);
     });
@@ -1454,6 +1499,12 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
           <!-- 左栏：房间模式与阵营编队 -->
           <div class="mp-card">
             <h3><span>1. 对战模式与人机编队</span><small style="color:#aaa;font-weight:500">${isHost ? '你是房主，可自由配置' : '等待房主配置或直接选边'}</small></h3>
+            <div class="row" style="margin:0 0 10px"><label style="width:72px">对战地图</label>
+              <div class="seg" id="mp-map">
+                <button type="button" data-map="sandline" class="${(cfg.mapId || 'sandline') === 'sandline' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🏜 沙城 (爆破)</button>
+                <button type="button" data-map="redline" class="${cfg.mapId === 'redline' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🔴 红线 (1v1)</button>
+              </div>
+            </div>
             <div class="mp-modes">
               ${[
                 ['1v1', '1对1 单挑', '纯真人 PK (0人机)'],
@@ -1565,6 +1616,11 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     bindBackTap(m.querySelector('#mp-leave-room'), leaveToChooser);
     bindBackTap(m.querySelector('#mp-switch-room'), leaveToChooser);
 
+    m.querySelectorAll('#mp-map button').forEach(b => b.onclick = () => {
+      const next = b.dataset.map;
+      if (next === 'redline') netMgr.setConfig({ mapId: 'redline', mode: '1v1', startMoney: 16000, winRounds: 9 });
+      else netMgr.setConfig({ mapId: 'sandline' });
+    });
     m.querySelectorAll('.mp-mode').forEach(b => b.onclick = () => netMgr.setConfig({ mode: b.dataset.mm }));
     m.querySelectorAll('.mp-tjoin').forEach(b => b.onclick = () => netMgr.setTeam(b.dataset.jt));
     m.querySelectorAll('[data-bk]').forEach(b => b.onclick = () => {
@@ -1745,7 +1801,7 @@ function keysMenu(back) {
   const kb = a => (settings.keys[a] || []).map(keyLabel).join(' / ') || '未绑定';
   const k = [
     ['移动', [kb('forward'), kb('left'), kb('back'), kb('right')].join(' ')], ['跳跃', kb('jump')], ['蹲下', kb('duck')], ['静步', kb('walk')],
-    ['开火', '左键'], ['开镜 / 重击 / 近投', '右键'], ['换弹', kb('reload')], ['使用 / 拆弹 / 拾取', kb('use')],
+    ['开火', '左键'], ['开镜 / 重击 / 近投', '右键'], ['换弹', kb('reload')], ['安放 C4 / 拆弹 / 拾取', kb('use')],
     ['主武器 / 副武器 / 刀', `${kb('slot1')} / ${kb('slot2')} / ${kb('slot3')}`], ['投掷物循环 / C4', `${kb('slot4')} / ${kb('slot5')}`],
     ['高爆手雷 / 闪光弹', `${kb('nadeHe')} / ${kb('nadeFlash')}`], ['烟雾弹 / 燃烧瓶·弹', `${kb('nadeSmoke')} / ${kb('nadeFire')}`],
     ['上一把武器 / 丢弃', `${kb('lastWeapon')} / ${kb('drop')}`], ['雷达缩小 / 放大', `${kb('radarOut')} / ${kb('radarIn')}`],
@@ -1755,7 +1811,7 @@ function keysMenu(back) {
   const m = showMenu(`<div class="panel"><div class="panel-head"><h2>操作说明</h2><button type="button" class="btn btn-back-top" id="k-back-top">← 返回</button></div>
     <div class="sub">完全按 CS2 默认键位。按 <b>K</b> 可随时切换爪子刀、蝴蝶刀、M9 刺刀、刺刀、骷髅匕首、廓尔喀刀及 8 款经典涂装，按 <b>3</b> 切刀，按 <b>F</b> 触发专属转刀/甩刀检视动作。</div>
     <div class="keys">${k.map(([a, b]) => `<div><span>${a}</span><kbd>${b}</kbd></div>`).join('')}</div>
-    <div class="sub" style="margin-top:14px">投掷物：左键 = 远投，右键 = 近抛，左右键同时 = 中距离。安放 C4：切换到 C4 后在包点内按住左键 3.2 秒。拆弹：对准炸弹按住 E（10 秒，拆弹器 5 秒）。</div>
+    <div class="sub" style="margin-top:14px">投掷物：左键 = 远投，右键 = 近抛，左右键同时 = 中距离。安放 C4：包点内按住 E 自动切包安放，或切换到 C4 按住左键 3.2 秒。拆弹：对准炸弹按住 E（10 秒，拆弹器 5 秒）。</div>
     <div class="btns panel-foot" style="width:200px"><button type="button" class="btn" id="k-back">返回</button></div></div>`);
   bindBackTap(m.querySelector('#k-back'), back);
   bindBackTap(m.querySelector('#k-back-top'), back);
@@ -2311,7 +2367,9 @@ function updateCamera(dt) {
   if (menuCamera || !me) {
     menuT += dt * 0.05;
     const c = CENTER;
-    camera.position.set(c.x + Math.cos(menuT) * 1500, 900, c.z + Math.sin(menuT) * 1500);
+    const rad = map?.id === 'redline' ? 920 : 1500;
+    const hgt = map?.id === 'redline' ? 620 : 900;
+    camera.position.set(c.x + Math.cos(menuT) * rad, hgt, c.z + Math.sin(menuT) * rad);
     camera.lookAt(c.x, 0, c.z);
     if (Math.abs(camera.fov - BASE_VFOV) > 0.01) { camera.fov = BASE_VFOV; camera.updateProjectionMatrix(); }
     return;

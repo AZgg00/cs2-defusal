@@ -33,6 +33,7 @@ export class Player {
     this.model = null;
     this.flashUntil = 0; this.flashDur = 0;
     this.plantT = 0; this.defuseT = 0;
+    this.lastGrenadeId = null;
   }
 
   skinFor(id) {
@@ -43,6 +44,7 @@ export class Player {
     const secId = this.team === 'T' ? 'glock' : 'usp';
     this.inv = { primary: null, secondary: makeItem(secId, this.skinFor(secId)), knife: true, grenades: [], c4: false };
     this.slot = 'secondary'; this.lastSlot = 'knife';
+    this.lastGrenadeId = null;
     this.resetWeaponState();
   }
   resetWeaponState() {
@@ -150,6 +152,7 @@ export class Player {
     this._prevX = this.pos.x; this._prevY = this.pos.y; this._prevZ = this.pos.z;
     this._prevH = this.height; this._wasStandingOn = null; this._wasOnGround = false; this._tripleBlockedBy = null;
     this.plantT = 0; this.defuseT = 0; this.roundKills = 0; this.roundDamage = 0; this.roundCards.length = 0; this.dmgFrom.clear();
+    this.lastGrenadeId = null;
     this.refillAmmo();
     this.resetWeaponState();
     this.slot = this.bestSlot();

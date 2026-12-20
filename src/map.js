@@ -14,6 +14,10 @@ import { getMaterials, siteDecal, grimeDecal, posterDecal } from './textures.js'
 
 export const C = 64;
 export const W = 72, H = 72;
+export const MAPS = {
+  sandline: { id: 'sandline', name: '沙城 (Dust2)', short: '沙城', mode: 'defusal', W: 72, H: 72, desc: '经典三路立体爆破图 · A门/大坑/A小桥/暗道/后花园/B2/B1' },
+  redline: { id: 'redline', name: '红线 (aim_redline)', short: '红线', mode: 'aim', W: 40, H: 40, desc: 'CS2 经典 1v1 对枪地图 · 对称爆头掩体/红线中轴/双侧通道' },
+};
 const SOLID = 0, FLOOR = 1;
 
 function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -110,9 +114,12 @@ class Batch {
 }
 
 export class GameMap {
-  constructor() {
-    const N = W * H;
-    this.W = W; this.H = H;
+  constructor(mapId = 'sandline') {
+    this.id = MAPS[mapId] ? mapId : 'sandline';
+    this.meta = MAPS[this.id];
+    this.mode = this.meta.mode;
+    this.W = this.meta.W; this.H = this.meta.H;
+    const N = this.W * this.H;
     this.type = new Uint8Array(N);
     this.floorH = new Float32Array(N);
     this.rampId = new Int16Array(N).fill(-1);
@@ -122,10 +129,23 @@ export class GameMap {
     this.bridgeH = 64;
     this.zone = new Array(N).fill('');
     this.ramps = []; this.areas = []; this.crates = []; this.props = [];
-    this.define();
+    this.doorObstacles = [];
+    this.sites = {};
+    this.siteAreas = { A: [], B: [] };
+    this.group = null;
+    if (this.id === 'redline') this.defineRedline();
+    else this.defineSandline();
+    this._areaGrid = new Array(N).fill('');
+    for (let z = 0; z < this.H; z++) for (let x = 0; x < this.W; x++) {
+      for (let i = 0; i < this.areas.length; i++) {
+        const a = this.areas[i];
+        if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) { this._areaGrid[z * this.W + x] = a.name; break; }
+      }
+    }
+    this.buildNavGraph();
   }
-  idx(x, z) { return z * W + x; }
-  inside(x, z) { return x >= 0 && z >= 0 && x < W && z < H; }
+  idx(x, z) { return z * this.W + x; }
+  inside(x, z) { return x >= 0 && z >= 0 && x < this.W && z < this.H; }
   isFloor(x, z) { return this.inside(x, z) && this.type[this.idx(x, z)] === FLOOR; }
   isSolid(x, z) { return !this.isFloor(x, z); }
 
@@ -169,7 +189,68 @@ export class GameMap {
   cover(x0, z0, x1, z1, y) { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) this.ceil[this.idx(x, z)] = y; }
   area(name, x0, z0, x1, z1) { this.areas.push({ name, x0, z0, x1, z1 }); }
 
-  define() {
+  define() { this.defineSandline(); }
+
+  defineRedline() {
+    // CS2 经典 1v1 对枪地图「红线 aim_redline」（40×40 方形网格 = 2560×2560 单位，严格南北 + 东西双对称）
+    this.carve(6, 4, 33, 35, 0, 'arena');
+
+    const cr = (a, b, c, d, h, m = 'crate', blk = true) => this.crate(a, b, c, d, h, m, blk);
+
+    // 1) 双方后排出生点掩体与经典爆头线矮箱 (z=9..10 / z=29..30)
+    cr(10, 9, 11, 10, 112, 'redCrate');
+    cr(28, 9, 29, 10, 112, 'redCrate');
+    cr(10, 29, 11, 30, 112, 'redCrate');
+    cr(28, 29, 29, 30, 112, 'redCrate');
+
+    cr(18, 10, 21, 10, 46, 'crate');
+    cr(18, 29, 21, 29, 46, 'crate');
+
+    cr(12, 10, 12, 10, 46, 'crate');
+    cr(27, 10, 27, 10, 46, 'crate');
+    cr(12, 29, 12, 29, 46, 'crate');
+    cr(27, 29, 27, 29, 46, 'crate');
+
+    // 2) 中近距离交叉对枪掩体行 (z=14..15 / z=24..25)
+    cr(14, 14, 15, 15, 104, 'crate');
+    cr(24, 14, 25, 15, 104, 'crate');
+    cr(14, 24, 15, 25, 104, 'crate');
+    cr(24, 24, 25, 25, 104, 'crate');
+
+    cr(7, 14, 8, 14, 46, 'redCrate');
+    cr(31, 14, 32, 14, 46, 'redCrate');
+    cr(7, 25, 8, 25, 46, 'redCrate');
+    cr(31, 25, 32, 25, 46, 'redCrate');
+
+    // 3) 标志性红线中轴 (z=19..20)：两侧高掩体隔墙 + 宽阔中路长对枪通道 + 边沿爆头箱
+    cr(11, 19, 13, 20, 116, 'redCrate');
+    cr(26, 19, 28, 20, 116, 'redCrate');
+    cr(15, 19, 15, 20, 46, 'crate');
+    cr(24, 19, 24, 20, 46, 'crate');
+
+    // 报点区域
+    const A = (n, ...r) => this.area(n, ...r);
+    A('红线中路', 14, 17, 25, 22);
+    A('CT 出生点', 6, 4, 33, 9);
+    A('T 出生点', 6, 30, 33, 35);
+    A('左侧通道', 6, 10, 10, 29);
+    A('右侧通道', 29, 10, 33, 29);
+    A('CT 前点', 11, 10, 28, 16);
+    A('T 前点', 11, 23, 28, 29);
+
+    this.sites = {};
+    this.siteAreas = { A: [], B: [] };
+    this.buyZones = {
+      CT: { x0: 6 * C, z0: 4 * C, x1: 34 * C, z1: 11 * C },
+      T: { x0: 6 * C, z0: 28 * C, x1: 34 * C, z1: 36 * C },
+    };
+    this.spawns = {
+      CT: [[11, 6], [15, 6], [19, 6], [23, 6], [27, 6]].map(([x, z]) => this.cellCenter(x, z)),
+      T: [[11, 33], [15, 33], [19, 33], [23, 33], [27, 33]].map(([x, z]) => this.cellCenter(x, z)),
+    };
+  }
+
+  defineSandline() {
     // ================ 1. T 出生点 + 暗道 (Suicide) + 后花园 ================
     this.carve(26, 63, 48, 69, 28, 'tspawn');                // T 家高台（可直架中门缝）
     this.ramp(24, 60, 30, 62, '+z', 0, 28, 'tspawn');        // T 西侧下坡 → 后花园 / T 西庭
@@ -326,14 +407,6 @@ export class GameMap {
       // B门（净宽 124 单位，通行 cell (20,18)~(20,19)）
       { mn: [20 * C - 4, 0, 17 * C], mx: [20 * C + 4, 156, 17 * C + 68] },
     ];
-    this._areaGrid = new Array(W * H).fill('');
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
-      for (let i = 0; i < this.areas.length; i++) {
-        const a = this.areas[i];
-        if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) { this._areaGrid[z * W + x] = a.name; break; }
-      }
-    }
-    this.buildNavGraph();
   }
 
   cellCenter(x, z, upper = false) {
@@ -345,14 +418,14 @@ export class GameMap {
   walkable(x, z) { if (!this.inside(x, z)) return false; const i = this.idx(x, z); return this.type[i] === FLOOR && !this.blocked[i]; }
   areaName(px, pz, py = null) {
     const x = Math.floor(px / C), z = Math.floor(pz / C);
-    if (x < 0 || z < 0 || x >= W || z >= H) return '';
-    const i = z * W + x;
+    if (x < 0 || z < 0 || x >= this.W || z >= this.H) return '';
+    const i = z * this.W + x;
     if (this.bridge[i]) return (py !== null && py > 20) ? 'A 小道' : '警家 (CT)';
     return this._areaGrid[i];
   }
-  siteOfArea(name) { for (const k of ['A', 'B']) if (this.siteAreas[k].includes(name)) return k; return null; }
+  siteOfArea(name) { for (const k of ['A', 'B']) if (this.siteAreas[k]?.includes(name)) return k; return null; }
   inSite(pos) {
-    for (const k of ['A', 'B']) {
+    for (const k of Object.keys(this.sites)) {
       const s = this.sites[k];
       if (pos.x > s.x0 && pos.x < s.x1 && pos.z > s.z0 && pos.z < s.z1 && Math.abs(pos.y - s.y) < 42) return k;
     }
@@ -360,8 +433,22 @@ export class GameMap {
   }
   inBuyZone(team, pos) {
     const b = this.buyZones[team];
-    if (team === 'CT' && pos.y > 10) return false; // A 小桥面上不算警家购买区
+    if (!b) return false;
+    if (this.id === 'sandline' && team === 'CT' && pos.y > 10) return false; // A 小桥面上不算警家购买区
     return pos.x > b.x0 && pos.x < b.x1 && pos.z > b.z0 && pos.z < b.z1;
+  }
+
+  dispose(scene) {
+    if (!this.group) return;
+    scene.remove(this.group);
+    this.group.traverse(obj => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.userData?.disposeMat && obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach(m => m?.dispose?.());
+        else obj.material.dispose?.();
+      }
+    });
+    this.group = null;
   }
 
   // ==================================================================
@@ -369,13 +456,21 @@ export class GameMap {
   // ==================================================================
   build(scene, world) {
     const M = getMaterials();
-    M.lamp = new THREE.MeshStandardMaterial({ color: 0xffe0a0, emissive: 0xffc870, emissiveIntensity: 2.5 });
+    if (!M.lamp) M.lamp = new THREE.MeshStandardMaterial({ color: 0xffe0a0, emissive: 0xffc870, emissiveIntensity: 2.5 });
     const B = new Batch();
+    this.group = new THREE.Group();
+    if (this.id === 'redline') {
+      this.buildRedline(B, world, M, rng(20261220));
+      B.build(this.group, M);
+      scene.add(this.group);
+      return;
+    }
     const r = rng(20250218);
+    const mw = this.W, mh = this.H;
 
     // ---------------- 墙体：贪心合并成碰撞盒 ----------------
-    const rects = greedy(W, H, (x, z) => this.isSolid(x, z));
-    const wallH = new Float32Array(W * H), wallMat = new Array(W * H);
+    const rects = greedy(mw, mh, (x, z) => this.isSolid(x, z));
+    const wallH = new Float32Array(mw * mh), wallMat = new Array(mw * mh);
     const mats = ['sandstone', 'plaster', 'sandstone', 'plasterWarm', 'sandstoneDark', 'sandstoneLight'];
     for (const rc of rects) {
       const h = 304 + Math.floor(r() * 5) * 32;
@@ -390,7 +485,7 @@ export class GameMap {
     const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
     const LV = [0, 14, 44, 110];
     const LC = [0.42, 0.64, 0.85, 1.0];
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
       if (!this.isSolid(x, z) || !this.inside(x, z)) continue;
       const i = this.idx(x, z), top = wallH[i], mk = wallMat[i];
       for (const [dx, dz] of DIRS) {
@@ -460,7 +555,7 @@ export class GameMap {
       let n = occl(cx - 1, cz - 1, h) + occl(cx, cz - 1, h) + occl(cx - 1, cz, h) + occl(cx, cz, h);
       return AOT[Math.min(4, Math.round(n))];
     };
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
       const i = this.idx(x, z); if (this.type[i] !== FLOOR) continue;
       const mk = floorMat(i), cov = (this.ceil[i] > 0 || this.bridge[i]) ? 0.55 : 1;
       const x0 = x * C, x1 = (x + 1) * C, z0 = z * C, z1 = (z + 1) * C;
@@ -493,9 +588,9 @@ export class GameMap {
 
     // 地面碰撞（非坡道，按高度合并）
     const heights = new Set();
-    for (let i = 0; i < W * H; i++) if (this.type[i] === FLOOR && this.rampId[i] < 0) heights.add(this.floorH[i]);
+    for (let i = 0; i < mw * mh; i++) if (this.type[i] === FLOOR && this.rampId[i] < 0) heights.add(this.floorH[i]);
     for (const h of heights) {
-      for (const rc of greedy(W, H, (x, z) => { const i = this.idx(x, z); return this.type[i] === FLOOR && this.rampId[i] < 0 && this.floorH[i] === h; })) {
+      for (const rc of greedy(mw, mh, (x, z) => { const i = this.idx(x, z); return this.type[i] === FLOOR && this.rampId[i] < 0 && this.floorH[i] === h; })) {
         const zn = this.zone[this.idx(rc.x0, rc.z0)];
         const mat = (zn === 'b1' || zn === 'b2' || zn === 'btunnel' || zn === 'suicide' || zn === 'adoors' || zn === 'ctspawn' || zn === 'asite' || zn === 'short') ? 'stone' : 'sand';
         world.add([rc.x0 * C, -192, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], mat);
@@ -544,7 +639,7 @@ export class GameMap {
 
     // ---------------- 通道 / A 门大房顶棚 + 木梁 + 吊灯 ----------------
     const covered = (x, z) => this.isFloor(x, z) && this.ceil[this.idx(x, z)] > 0;
-    for (const rc of greedy(W, H, covered)) {
+    for (const rc of greedy(mw, mh, covered)) {
       const y = this.ceil[this.idx(rc.x0, rc.z0)];
       const mn = [rc.x0 * C, y, rc.z0 * C], mx = [(rc.x1 + 1) * C, 310, (rc.z1 + 1) * C];
       world.add(mn, mx, 'stone');
@@ -626,9 +721,9 @@ export class GameMap {
     for (const p of this.props) this.buildProp(B, world, p, r);
 
     // ---------------- 电线 ----------------
-    this.addWires(scene, r);
+    this.addWires(this.group, r);
 
-    B.build(scene, M);
+    B.build(this.group, M);
 
     // ---------------- 贴花（包点标识、战术路标箭头、墙面海报与地面风化）----------------
     const decalBatches = new Map();
@@ -669,7 +764,7 @@ export class GameMap {
     }
     const grime = [grimeDecal(1), grimeDecal(2, [70, 55, 40]), grimeDecal(3, [120, 100, 70])];
     for (let k = 0; k < 70; k++) {
-      const x = Math.floor(r() * W), z = Math.floor(r() * H);
+      const x = Math.floor(r() * mw), z = Math.floor(r() * mh);
       const i = this.idx(x, z);
       if (!this.isFloor(x, z) || this.rampId[i] >= 0 || this.bridge[i]) continue;
       const s = 120 + r() * 200;
@@ -684,7 +779,146 @@ export class GameMap {
       const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 1 }));
       m.receiveShadow = true;
       m.matrixAutoUpdate = false;
-      scene.add(m);
+      m.userData.disposeMat = true;
+      this.group.add(m);
+    }
+    scene.add(this.group);
+  }
+
+  buildRedline(B, world, M, r) {
+    const mw = this.W, mh = this.H;
+    const xMin = 6 * C, xMax = 34 * C, zMin = 4 * C, zMax = 36 * C;
+    const wallTop = 296;
+
+    // 外墙碰撞（贪心合并）
+    for (const rc of greedy(mw, mh, (x, z) => this.isSolid(x, z))) {
+      world.add([rc.x0 * C, -192, rc.z0 * C], [(rc.x1 + 1) * C, wallTop, (rc.z1 + 1) * C], 'stone');
+    }
+    // 地面碰撞
+    world.add([xMin, -192, zMin], [xMax, 0, zMax], 'stone');
+
+    // 地面块（含角落 AO 烘焙）
+    const occl = (x, z) => {
+      if (!this.inside(x, z)) return 1;
+      const i = this.idx(x, z);
+      if (this.type[i] !== FLOOR) return 1;
+      if (this.blocked[i]) return 0.65;
+      return 0;
+    };
+    const AOT = [1, 0.86, 0.72, 0.64, 0.56];
+    const cornerAO = (cx, cz) => AOT[Math.min(4, Math.round(occl(cx - 1, cz - 1) + occl(cx, cz - 1) + occl(cx - 1, cz) + occl(cx, cz)))];
+    for (let z = 4; z <= 35; z++) for (let x = 6; x <= 33; x++) {
+      const x0 = x * C, x1 = (x + 1) * C, z0 = z * C, z1 = (z + 1) * C;
+      B.wquad('arenaFloor', [x0, 0, z0], [x1, 0, z0], [x1, 0, z1], [x0, 0, z1], [0, 1, 0], 256,
+        [cornerAO(x, z), cornerAO(x + 1, z), cornerAO(x + 1, z + 1), cornerAO(x, z + 1)]);
+    }
+
+    // 标志性「红线」中轴地面条纹 + 双方前缘安全线
+    const midZ = 20 * C;
+    B.box('redPaint', [xMin + 2, -0.5, midZ - 8], [xMax - 2, 0.45, midZ + 8], { color: 1.0, uv: 128 });
+    B.box('redPaint', [xMin + 2, -0.5, 11 * C - 3], [xMax - 2, 0.35, 11 * C + 3], { color: 0.82, uv: 128 });
+    B.box('redPaint', [xMin + 2, -0.5, 29 * C - 3], [xMax - 2, 0.35, 29 * C + 3], { color: 0.82, uv: 128 });
+    // 两侧通道边界暗红线条
+    B.box('redPaint', [10 * C + 2, -0.5, zMin + 4], [10 * C + 6, 0.32, zMax - 4], { color: 0.58, uv: 128 });
+    B.box('redPaint', [30 * C - 6, -0.5, zMin + 4], [30 * C - 2, 0.32, zMax - 4], { color: 0.58, uv: 128 });
+
+    // 四面工业风高对比围墙（深灰护墙板 + 鲜红腰线 + 明亮冷灰水泥上部，突出人物轮廓）
+    const thick = 32;
+    const addArenaWall = (mn, mx, nx, nz) => {
+      const yBase = 56, yRed0 = 86, yRed1 = 100;
+      const wallBoxes = [
+        { k: 'arenaWallDark', y0: 0, y1: yBase, c: 0.92 },
+        { k: 'arenaWall', y0: yBase, y1: yRed0, c: 0.98 },
+        { k: 'redPaint', y0: yRed0, y1: yRed1, c: 1.0 },
+        { k: 'arenaWall', y0: yRed1, y1: wallTop - 10, c: 0.96 },
+        { k: 'metal', y0: wallTop - 10, y1: wallTop + 6, c: 0.72 },
+      ];
+      for (const wb of wallBoxes) {
+        const inset = wb.k === 'redPaint' ? 2.5 : wb.k === 'metal' ? 6 : 0;
+        const x0 = mn[0] - (nx < 0 ? inset : 0), x1 = mx[0] + (nx > 0 ? inset : 0);
+        const z0 = mn[2] - (nz < 0 ? inset : 0), z1 = mx[2] + (nz > 0 ? inset : 0);
+        B.box(wb.k, [x0, wb.y0, z0], [x1, wb.y1, z1], { uv: 256, ao: wb.y0 === 0 ? 0 : null, color: wb.c, bottom: wb.k === 'metal' });
+      }
+    };
+    addArenaWall([xMin, 0, zMin - thick], [xMax, wallTop, zMin], 0, 1);  // 北墙（CT 后方）
+    addArenaWall([xMin, 0, zMax], [xMax, wallTop, zMax + thick], 0, -1); // 南墙（T 后方）
+    addArenaWall([xMin - thick, 0, zMin - thick], [xMin, wallTop, zMax + thick], 1, 0); // 西墙
+    addArenaWall([xMax, 0, zMin - thick], [xMax + thick, wallTop, zMax + thick], -1, 0); // 东墙
+
+    // 侧墙钢立柱与露天顶棚钢桁架（自然阳光投射利落建筑阴影，保持高通透亮度）
+    for (let z = 6; z <= 34; z += 4) {
+      const pz = z * C;
+      B.box('metal', [xMin, 0, pz - 7], [xMin + 12, wallTop - 8, pz + 7], { uv: 96, ao: 0, color: 0.56 });
+      B.box('metal', [xMax - 12, 0, pz - 7], [xMax, wallTop - 8, pz + 7], { uv: 96, ao: 0, color: 0.56 });
+      if (z >= 10 && z <= 30 && (z - 10) % 5 === 0) {
+        B.box('metal', [xMin, wallTop - 16, pz - 6], [xMax, wallTop - 2, pz + 6], { uv: 96, bottom: true, color: 0.48 });
+      }
+    }
+    // 中轴两侧醒目红色钢梁柱
+    B.box('redPaint', [xMin + 1, 0, midZ - 10], [xMin + 15, wallTop - 8, midZ + 10], { uv: 96, ao: 0, color: 0.96 });
+    B.box('redPaint', [xMax - 15, 0, midZ - 10], [xMax - 1, wallTop - 8, midZ + 10], { uv: 96, ao: 0, color: 0.96 });
+
+    // 对称战术掩体箱（木箱可穿透，深灰钢箱带红线腰带为实心掩体）
+    for (const c of this.crates) {
+      const ins = c.h <= 50 ? 2 : 3;
+      const mn = [c.x0 * C + ins, 0, c.z0 * C + ins], mx = [(c.x1 + 1) * C - ins, c.h, (c.z1 + 1) * C - ins];
+      world.add(mn, mx, c.mat === 'redCrate' ? 'metal' : 'wood', { pen: c.mat !== 'redCrate' });
+      if (c.mat === 'redCrate') {
+        B.box('redCrate', mn, mx, { uv: 96, ao: 0, color: 0.92 });
+        B.box('metal', [mn[0] - 1.2, mx[1] - 4, mn[2] - 1.2], [mx[0] + 1.2, mx[1] + 0.6, mx[2] + 1.2], { uv: 64, color: 0.56 });
+        if (c.h >= 90) {
+          B.box('redPaint', [mn[0] - 1.4, 72, mn[2] - 1.4], [mx[0] + 1.4, 82, mx[2] + 1.4], { uv: 64, color: 1.0 });
+        } else {
+          B.box('redPaint', [mn[0] - 1.2, mx[1] - 10, mn[2] - 1.2], [mx[0] + 1.2, mx[1] - 5, mx[2] + 1.2], { uv: 64, color: 0.95 });
+        }
+      } else {
+        for (let z = c.z0; z <= c.z1; z++) for (let x = c.x0; x <= c.x1; x++) {
+          const layers = c.h >= 90 ? 2 : 1;
+          const lh = c.h / layers;
+          for (let k = 0; k < layers; k++) {
+            const sh = k > 0 ? 3 : 0;
+            const a = [x * C + ins + sh, k * lh, z * C + ins + sh];
+            const b = [(x + 1) * C - ins - sh, (k + 1) * lh, (z + 1) * C - ins - sh];
+            B.box('crate', a, b, { fit: true, ao: k === 0 ? 0 : null, color: 0.95 + (hash(x, z, k) - 0.5) * 0.08 });
+          }
+        }
+      }
+    }
+
+    // 柔和地面工业纹理贴花（避免纯色单调）
+    const grime = [grimeDecal(11, [35, 38, 44]), grimeDecal(12, [65, 68, 74])];
+    const dLists = new Map();
+    const tmpObj = new THREE.Object3D();
+    for (let k = 0; k < 28; k++) {
+      const tex = grime[k % grime.length];
+      let list = dLists.get(tex);
+      if (!list) dLists.set(tex, list = { P: [], N: [], U: [] });
+      const s = 140 + r() * 180;
+      const g = new THREE.PlaneGeometry(s, s);
+      const px = xMin + 120 + r() * (xMax - xMin - 240);
+      const pz = zMin + 120 + r() * (zMax - zMin - 240);
+      tmpObj.position.set(px, 0.28, pz); tmpObj.rotation.set(-Math.PI / 2, 0, r() * 6.28); tmpObj.updateMatrix();
+      g.applyMatrix4(tmpObj.matrix);
+      const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv, idx = g.index.array;
+      for (let i = 0; i < idx.length; i++) {
+        const vi = idx[i];
+        list.P.push(p.getX(vi), p.getY(vi), p.getZ(vi));
+        list.N.push(n.getX(vi), n.getY(vi), n.getZ(vi));
+        list.U.push(u.getX(vi), u.getY(vi));
+      }
+      g.dispose();
+    }
+    for (const [tex, d] of dLists) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(d.P, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(d.N, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(d.U, 2));
+      geo.computeBoundingSphere();
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, transparent: true, opacity: 0.45, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 1 }));
+      m.receiveShadow = true;
+      m.matrixAutoUpdate = false;
+      m.userData.disposeMat = true;
+      this.group.add(m);
     }
   }
 
@@ -734,7 +968,7 @@ export class GameMap {
   addWires(scene, r) {
     const pts = [];
     for (let k = 0; k < 400 && pts.length < 60; k++) {
-      const x = Math.floor(r() * W), z = Math.floor(r() * H);
+      const x = Math.floor(r() * this.W), z = Math.floor(r() * this.H);
       if (!this.isFloor(x, z) || this.ceil[this.idx(x, z)] > 0) continue;
       const horiz = r() < 0.5;
       let a = 0, b = 0;
@@ -754,7 +988,9 @@ export class GameMap {
       }
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x1c1812 })));
+    const line = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x1c1812 }));
+    line.userData.disposeMat = true;
+    scene.add(line);
   }
 
   buildProp(B, world, p, r) {
@@ -894,29 +1130,30 @@ export class GameMap {
   }
 
   buildNavGraph() {
-    const N = W * H, N2 = N * 2;
+    const mw = this.W, mh = this.H;
+    const N = mw * mh, N2 = N * 2;
     const nb = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
     const wpCache = new Float32Array(N);
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) wpCache[z * W + x] = this.wallPenalty(x, z);
+    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) wpCache[z * mw + x] = this.wallPenalty(x, z);
     const off = new Int32Array(N2 + 1);
     const nbrs = [];
     const costs = [];
     for (let cl = 0; cl < 2; cl++) {
-      for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
-        const cur = cl * N + z * W + x;
+      for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
+        const cur = cl * N + z * mw + x;
         off[cur] = nbrs.length;
         if (!this.nodeWalkable(x, z, cl)) continue;
         for (let k = 0; k < 8; k++) {
           const dx = nb[k][0], dz = nb[k][1], cost = nb[k][2];
           const nx = x + dx, nz = z + dz;
           if (!this.inside(nx, nz)) continue;
-          const ni0 = nz * W + nx;
+          const ni0 = nz * mw + nx;
           const maxL = this.bridge[ni0] ? 2 : 1;
           for (let nl = 0; nl < maxL; nl++) {
             if (!this.canStepNode(x, z, cl, nx, nz, nl)) continue;
             if (dx && dz) {
-              const ok1 = this.canStepNode(x, z, cl, x + dx, z, cl) || (this.bridge[z * W + x + dx] && this.canStepNode(x, z, cl, x + dx, z, nl));
-              const ok2 = this.canStepNode(x, z, cl, x, z + dz, cl) || (this.bridge[(z + dz) * W + x] && this.canStepNode(x, z, cl, x, z + dz, nl));
+              const ok1 = this.canStepNode(x, z, cl, x + dx, z, cl) || (this.bridge[z * mw + x + dx] && this.canStepNode(x, z, cl, x + dx, z, nl));
+              const ok2 = this.canStepNode(x, z, cl, x, z + dz, cl) || (this.bridge[(z + dz) * mw + x] && this.canStepNode(x, z, cl, x, z + dz, nl));
               if (!ok1 || !ok2) continue;
             }
             const pen = nl === 1 ? ((nx === 38 || nx === 42) ? 0.45 : 0) : wpCache[ni0];
@@ -933,13 +1170,14 @@ export class GameMap {
   }
 
   findPath(sx, sz, gx, gz, sy = null, gy = null) {
-    const N = W * H, N2 = N * 2;
+    const mw = this.W, mh = this.H;
+    const N = mw * mh, N2 = N * 2;
     let ax = Math.floor(sx / C), az = Math.floor(sz / C);
     let bx = Math.floor(gx / C), bz = Math.floor(gz / C);
     if (!this.walkable(bx, bz)) { const n = this.nearestWalkable(bx, bz); if (!n) return null; bx = n[0]; bz = n[1]; }
     if (!this.walkable(ax, az)) { const n = this.nearestWalkable(ax, az); if (!n) return null; ax = n[0]; az = n[1]; }
-    const startLayer = (this.bridge[az * W + ax] && sy !== null && sy > 20) ? 1 : 0;
-    const goalLayer = (this.bridge[bz * W + bx] && gy !== null && gy > 20) ? 1 : 0;
+    const startLayer = (this.bridge[az * mw + ax] && sy !== null && sy > 20) ? 1 : 0;
+    const goalLayer = (this.bridge[bz * mw + bx] && gy !== null && gy > 20) ? 1 : 0;
 
     // 邮票式 O(访问节点数) 初始化，替代每次清零 10,368 元素的 fill()
     const g = this._g || (this._g = new Float32Array(N2));
@@ -985,8 +1223,8 @@ export class GameMap {
       return top;
     };
 
-    const si = startLayer * N + az * W + ax;
-    const gi = goalLayer * N + bz * W + bx;
+    const si = startLayer * N + az * mw + ax;
+    const gi = goalLayer * N + bz * mw + bx;
     const sdx = Math.abs(bx - ax), sdz = Math.abs(bz - az);
     vis[si] = S; g[si] = 0; f[si] = sdx + sdz - 0.5857864376 * (sdx < sdz ? sdx : sdz); from[si] = -1;
     heapPush(si);
@@ -1007,7 +1245,7 @@ export class GameMap {
           vis[ni] = S;
           g[ni] = ng;
           const base = ni >= N ? ni - N : ni;
-          const nx = base % W, nz = (base / W) | 0;
+          const nx = base % mw, nz = (base / mw) | 0;
           const hx = Math.abs(bx - nx), hz = Math.abs(bz - nz);
           f[ni] = ng + hx + hz - 0.5857864376 * (hx < hz ? hx : hz);
           from[ni] = cur;
@@ -1021,7 +1259,7 @@ export class GameMap {
     nodes.reverse();
     const pts = nodes.map(n => {
       const l = n >= N ? 1 : 0, b = n - l * N;
-      return this.cellCenter(b % W, (b / W) | 0, l === 1);
+      return this.cellCenter(b % mw, (b / mw) | 0, l === 1);
     });
     const layers = nodes.map(n => (n >= N ? 1 : 0));
     const out = [pts[0]];
@@ -1051,7 +1289,7 @@ export class GameMap {
         const t = i / n;
         const cx = Math.floor((a.x + (b.x - a.x) * t) / C);
         const cz = Math.floor((a.z + (b.z - a.z) * t) / C);
-        if (cx < 0 || cz < 0 || cx >= W || cz >= H || !this.bridge[cz * W + cx]) return false;
+        if (cx < 0 || cz < 0 || cx >= this.W || cz >= this.H || !this.bridge[cz * this.W + cx]) return false;
       }
       return true;
     }
@@ -1094,12 +1332,52 @@ export class GameMap {
     return this.cellCenter(x0, z0);
   }
 
-  // 高清雷达底图（默认 px=8 即 576×576，比原版清晰 4 倍；全图总览 px=12）
+  // 高清雷达底图（默认 px=8；全图总览 px=12）
   renderRadar(pxOverride) {
     const px = pxOverride || 8;
-    const c = document.createElement('canvas'); c.width = W * px; c.height = H * px;
+    const mw = this.W, mh = this.H;
+    const c = document.createElement('canvas'); c.width = mw * px; c.height = mh * px;
     const ctx = c.getContext('2d');
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+    if (this.id === 'redline') {
+      for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
+        const i = this.idx(x, z);
+        if (this.type[i] !== FLOOR) continue;
+        ctx.fillStyle = 'rgb(122,128,136)';
+        ctx.fillRect(x * px, z * px, px + 0.5, px + 0.5);
+        if (this.blocked[i]) {
+          const isRed = this.crates.some(cr => cr.mat === 'redCrate' && x >= cr.x0 && x <= cr.x1 && z >= cr.z0 && z <= cr.z1);
+          ctx.fillStyle = isRed ? 'rgba(42,46,52,0.92)' : 'rgba(130,96,62,0.92)';
+          ctx.fillRect(x * px + 0.5, z * px + 0.5, px - 1, px - 1);
+          if (isRed) {
+            ctx.fillStyle = 'rgba(215,42,42,0.85)';
+            ctx.fillRect(x * px + 0.5, z * px + px * 0.42, px - 1, Math.max(1.2, px * 0.16));
+          }
+        }
+      }
+      // 标志性红色中轴线
+      ctx.fillStyle = 'rgba(225,42,42,0.95)';
+      ctx.fillRect(6 * px, 20 * px - Math.max(1.5, px * 0.22), 28 * px, Math.max(3, px * 0.44));
+      // 外墙白线轮廓
+      ctx.strokeStyle = 'rgba(255,255,255,0.78)'; ctx.lineWidth = Math.max(1.2, px / 4.2);
+      ctx.strokeRect(6 * px, 4 * px, 28 * px, 32 * px);
+      // 阵营与红线标识
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `800 ${Math.round(px * 2.4)}px "Helvetica Neue", Arial`;
+      ctx.fillStyle = 'rgba(120,185,255,0.95)'; ctx.fillText('CT', 20 * px, 6.8 * px);
+      ctx.fillStyle = 'rgba(245,200,95,0.95)'; ctx.fillText('T', 20 * px, 33.2 * px);
+      if (px >= 10) {
+        ctx.font = `700 ${Math.round(px * 1.4)}px "PingFang SC", "Helvetica Neue", Arial`;
+        ctx.fillStyle = 'rgba(0,0,0,0.8)'; ctx.fillText('红线中轴', 20 * px + 1, 20 * px + 1);
+        ctx.fillStyle = 'rgba(255,215,215,0.96)'; ctx.fillText('红线中轴', 20 * px, 20 * px);
+        ctx.font = `700 ${Math.round(px * 1.15)}px "PingFang SC", "Helvetica Neue", Arial`;
+        for (const [t, lx, lz] of [['左通道', 8.2, 20], ['右通道', 31.8, 20], ['CT前点', 20, 13], ['T前点', 20, 27]]) {
+          ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillText(t, lx * px + 1, lz * px + 1);
+          ctx.fillStyle = 'rgba(240,244,248,0.92)'; ctx.fillText(t, lx * px, lz * px);
+        }
+      }
+      return c;
+    }
+    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
       const i = this.idx(x, z);
       if (this.type[i] !== FLOOR) continue;
       const h = this.floorH[i];
@@ -1121,7 +1399,7 @@ export class GameMap {
     // 悬崖/高台分界线（A 平台悬崖、A 大坑边、A 小栈道边）
     ctx.strokeStyle = 'rgba(40,32,22,0.65)'; ctx.lineWidth = Math.max(1, px / 6);
     ctx.beginPath();
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
       const i = this.idx(x, z);
       if (this.type[i] !== FLOOR) continue;
       if (this.isFloor(x + 1, z) && Math.abs(this.floorH[i] - this.floorH[this.idx(x + 1, z)]) > 22) {
@@ -1136,7 +1414,7 @@ export class GameMap {
     // 外墙白线轮廓
     ctx.strokeStyle = 'rgba(255,255,255,0.68)'; ctx.lineWidth = Math.max(1.1, px / 4.8);
     ctx.beginPath();
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
       if (this.type[this.idx(x, z)] !== FLOOR) continue;
       if (this.isSolid(x + 1, z)) { ctx.moveTo((x + 1) * px, z * px); ctx.lineTo((x + 1) * px, (z + 1) * px); }
       if (this.isSolid(x - 1, z)) { ctx.moveTo(x * px, z * px); ctx.lineTo(x * px, (z + 1) * px); }

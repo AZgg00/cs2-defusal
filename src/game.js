@@ -36,6 +36,7 @@ export class Game {
     this.netRole = 'offline'; // 'offline' | 'host' | 'client'
     this.localPingMs = 1;
     this.bomb = { state: 'none', pos: new THREE.Vector3(), carrier: null, site: null, timer: 0, mesh: null };
+    this.onLoadMap = null;
     this.vm = null;
     this.spectating = null;
     this.specMode = 'first';
@@ -68,11 +69,14 @@ export class Game {
       difficulty,
       startMoney: customOpts?.startMoney ?? ECON.start,
       winRounds: customOpts?.winRounds ?? ROUND.winRounds,
+      mapId: customOpts?.mapId || this.map?.id || 'sandline',
       characterStyle,
     });
   }
 
   startCustomMatch(opts = {}) {
+    const reqMapId = opts.mapId || 'sandline';
+    if (this.map?.id !== reqMapId && this.onLoadMap) this.onLoadMap(reqMapId);
     for (const p of this.players) {
       if (p.model) { this.scene.remove(p.model.root); p.model.dispose?.(); p.model = null; }
     }
@@ -175,8 +179,14 @@ export class Game {
     this.grenades.clear();
     for (const d of this.dropped) this.scene.remove(d.mesh);
     this.dropped = [];
+    const isAim = this.map?.mode === 'aim';
+    if (this.round === 1 || this.round === this.halfRounds + 1) {
+      // keep standard starting money on round 1 / half swap
+    } else if (isAim && this.startMoney >= 16000) {
+      for (const p of this.players) if (p.team === 'CT' || p.team === 'T') p.money = this.startMoney;
+    }
     if (this.bomb.mesh) { this.scene.remove(this.bomb.mesh); this.bomb.mesh = null; }
-    this.bomb.state = 'carried'; this.bomb.carrier = null; this.bomb.site = null;
+    this.bomb.state = isAim ? 'none' : 'carried'; this.bomb.carrier = null; this.bomb.site = null;
 
     const spawnIdx = { T: 0, CT: 0 };
     const spawns = { T: [...this.map.spawns.T].sort(() => Math.random() - 0.5), CT: [...this.map.spawns.CT].sort(() => Math.random() - 0.5) };
@@ -193,21 +203,22 @@ export class Game {
         p.refillAmmo();
       }
       p.inv.c4 = false;
-      const sp = spawns[p.team][spawnIdx[p.team]++ % 5].clone();
-      sp.x += (Math.random() - 0.5) * 30; sp.z += (Math.random() - 0.5) * 30;
+      const sp = spawns[p.team][spawnIdx[p.team]++ % spawns[p.team].length].clone();
+      const jit = isAim ? 16 : 30;
+      sp.x += (Math.random() - 0.5) * jit; sp.z += (Math.random() - 0.5) * jit;
       sp.y = this.map.groundAt(sp.x, sp.z) + 0.1;
-      const yaw = p.team === 'T' ? 0 : Math.PI + (Math.random() - 0.5) * 0.4;
+      const yaw = p.team === 'T' ? 0 : Math.PI + (isAim ? 0 : (Math.random() - 0.5) * 0.4);
       p.spawn(sp, yaw);
       rescuePlayerFromSolid(p, this.world, this.map);
       p.model.resetPose ? p.model.resetPose() : (p.model.deathT = -1);
       p.model.root.visible = p !== this.local;
       p.roundPurchases = [];
-      if (p.brain) { p.brain.hold = null; p.brain.route = null; p.brain.holdPos = null; p.brain.reset(); }
+      if (p.brain) { p.brain.hold = null; p.brain.route = null; p.brain.holdPos = null; p.brain.aimSpot = null; p.brain.reset(); }
       this.onSwitch(p);
     }
-    // 给一名 T 发炸弹（优先真人 T 玩家或随机 T）
+    // 给一名 T 发炸弹（仅爆破地图）
     const ts = this.players.filter(p => p.team === 'T');
-    if (ts.length) {
+    if (!isAim && ts.length) {
       const carrier = ts[Math.floor(Math.random() * ts.length)];
       carrier.inv.c4 = true; this.bomb.carrier = carrier;
     } else {
@@ -215,11 +226,11 @@ export class Game {
     }
     this.phase = 'freeze';
     this.freeze = true;
-    this.phaseT = ROUND.freeze;
-    this.roundTime = ROUND.roundTime;
-    this.roundClock = ROUND.roundTime;
+    this.phaseT = isAim ? 5 : ROUND.freeze;
+    this.roundTime = isAim ? 60 : ROUND.roundTime;
+    this.roundClock = this.roundTime;
     this.teamAI.T.newRound(); this.teamAI.CT.newRound();
-    this.buyUntil = this.time + ROUND.freeze + ROUND.buyTime;
+    this.buyUntil = this.time + this.phaseT + ROUND.buyTime;
     this.roundStartTime = this.time;
     this.mvp = null;
     // 机器人购买（稍作延迟更自然）
@@ -292,7 +303,23 @@ export class Game {
     } else if (this.phase === 'live') {
       if (this.bomb.state !== 'planted') {
         this.roundClock -= dt;
-        if (this.roundClock <= 0) { this.roundClock = 0; this.endRound('CT', 'time'); }
+        if (this.roundClock <= 0) {
+          this.roundClock = 0;
+          if (this.map?.mode === 'aim') {
+            const aliveCT = this.players.filter(p => p.alive && p.team === 'CT');
+            const aliveT = this.players.filter(p => p.alive && p.team === 'T');
+            let winner = 'CT';
+            if (aliveT.length > aliveCT.length) winner = 'T';
+            else if (aliveT.length === aliveCT.length) {
+              const hpT = aliveT.reduce((s, p) => s + Math.max(0, p.health), 0);
+              const hpCT = aliveCT.reduce((s, p) => s + Math.max(0, p.health), 0);
+              winner = hpT > hpCT ? 'T' : 'CT';
+            }
+            this.endRound(winner, 'time');
+          } else {
+            this.endRound('CT', 'time');
+          }
+        }
       }
     } else if (this.phase === 'over') {
       this.phaseT -= dt;
@@ -778,10 +805,14 @@ export class Game {
   // ------------------------------------------------------------------
   bombActions(p, cmd, dt) {
     const b = this.bomb;
-    // 安放
+    // 安放（CS2 规则：包点内按住 E 自动切包并安放，也支持持包按住左键安放）
+    const site = (p.inv.c4 && this.phase === 'live') ? this.map.inSite(p.pos) : null;
+    if (site && p.onGround && cmd.use && p.slot !== 'c4' && !p.pinPulled) {
+      switchSlot(this, p, 'c4');
+    }
     if (p.slot === 'c4' && p.inv.c4 && this.phase === 'live') {
-      const site = this.map.inSite(p.pos);
-      if (cmd.attack && site && p.onGround && this.time >= p.drawUntil) {
+      const wantPlant = !!(cmd.attack || cmd.use);
+      if (wantPlant && site && p.onGround && this.time >= p.drawUntil) {
         if (p.plantT === 0) { p.plantKey = 0; if (p === this.local) this.hud?.message('正在安放炸弹…', 1); }
         p.plantT += dt;
         p.plantKey -= dt;
@@ -1023,6 +1054,30 @@ export class Game {
     if (willDie) this.kill(victim, attacker, weaponId, group === 'head' && !opts.dot, !!opts.penetrated, opts);
   }
 
+  // CS2 道具死亡掉落规则（mp_death_drop_grenade 2）：
+  // 1) 手上正拿着道具（且未处于投掷切回延迟）→ 掉落手中这颗
+  // 2) 最近切过/选中过的道具仍在背包内 → 掉落最近切的这颗
+  // 3) 否则掉落背包里最贵的道具（同价按 高爆 > 烟雾 顺序）
+  selectDeathDropGrenade(p) {
+    const list = p?.inv?.grenades;
+    if (!list || !list.length) return null;
+    if (p.slot === 'grenade' && !p.switchBackAt && list[0]) return list[0];
+    if (p.lastGrenadeId && list.includes(p.lastGrenadeId)) return p.lastGrenadeId;
+    const NADE_PRIORITY = { incgrenade: 5, molotov: 4, hegrenade: 3, smokegrenade: 2, flashbang: 1 };
+    let best = list[0];
+    let bestPrice = WEAPONS[best]?.price || 0;
+    let bestPri = NADE_PRIORITY[best] || 0;
+    for (let i = 1; i < list.length; i++) {
+      const id = list[i];
+      const price = WEAPONS[id]?.price || 0;
+      const pri = NADE_PRIORITY[id] || 0;
+      if (price > bestPrice || (price === bestPrice && pri > bestPri)) {
+        best = id; bestPrice = price; bestPri = pri;
+      }
+    }
+    return best;
+  }
+
   kill(victim, attacker, weaponId, headshot, wallbang, opts = {}) {
     victim.alive = false; victim.health = 0; victim.deaths++;
     victim.plantT = 0; victim.defuseT = 0;
@@ -1035,16 +1090,17 @@ export class Game {
       victim.model.root.visible = true;
     }
     this.effects.bloodPool(victim.pos.clone().add(new THREE.Vector3(-Math.sin(victim.yaw), 0, -Math.cos(victim.yaw)).multiplyScalar(victim.model?.deathDir === -1 ? -26 : 26)), this.world);
-    // 掉落武器（主武器优先，否则手枪）+ 全部投掷物
+    // 掉落武器（主武器优先，否则手枪）+ CS2 规则掉落 1 颗投掷物
     const drop = victim.inv.primary || victim.inv.secondary;
     if (drop) this.spawnDropped(drop, victim.pos.clone().setY(victim.pos.y + 40), new THREE.Vector3((Math.random() - 0.5) * 80, 60, (Math.random() - 0.5) * 80));
-    for (const gid of victim.inv.grenades) {
+    const dropNade = this.selectDeathDropGrenade(victim);
+    if (dropNade) {
       const a = Math.random() * Math.PI * 2;
-      this.spawnDropped({ id: gid }, victim.pos.clone().setY(victim.pos.y + 34), new THREE.Vector3(Math.cos(a) * 70, 70, Math.sin(a) * 70));
+      this.spawnDropped({ id: dropNade }, victim.pos.clone().setY(victim.pos.y + 34), new THREE.Vector3(Math.cos(a) * 70, 70, Math.sin(a) * 70));
     }
     victim.inv.primary = null; victim.inv.secondary = null;
     if (victim.inv.c4) this.dropBomb(victim);
-    victim.armor = 0; victim.helmet = false; victim.defuser = false; victim.inv.grenades = [];
+    victim.armor = 0; victim.helmet = false; victim.defuser = false; victim.inv.grenades = []; victim.lastGrenadeId = null;
 
     let assister = null;
     for (const [id, d] of victim.dmgFrom) {
@@ -1246,6 +1302,8 @@ export class Game {
     const w = WEAPONS[id];
     if (!w || w.slot !== 'grenade') return false;
     if (p.inv.grenades.length >= GRENADE_LIMIT) return false;
+    // CS2 规则：燃烧瓶与燃烧弹互斥，最多只能携带其中 1 颗
+    if ((id === 'molotov' || id === 'incgrenade') && (p.inv.grenades.includes('molotov') || p.inv.grenades.includes('incgrenade'))) return false;
     return p.inv.grenades.filter(g => g === id).length < (w.max || 1);
   }
   buy(p, id, quiet = false) {
@@ -1261,12 +1319,13 @@ export class Game {
         const price = p.armor >= 100 ? 350 : gr.price;
         if (p.money < price) return false;
         paid = price; p.armor = 100; p.helmet = true;
-      } else if (id === 'defuser') { if (p.team !== 'CT' || p.defuser || p.money < gr.price) return false; paid = gr.price; p.defuser = true; }
+      } else if (id === 'defuser') { if (this.map?.mode === 'aim' || p.team !== 'CT' || p.defuser || p.money < gr.price) return false; paid = gr.price; p.defuser = true; }
       p.money -= paid;
       log({ id, price: paid, kind: 'gear', prevArmor, prevHelmet });
       return true;
     }
-    if (!w || (w.team !== 'both' && w.team !== p.team) || p.money < w.price) return false;
+    const crossTeamGun = this.map?.mode === 'aim' && w && (w.slot === 'primary' || w.slot === 'secondary');
+    if (!w || (!crossTeamGun && w.team !== 'both' && w.team !== p.team) || p.money < w.price) return false;
     if (w.slot === 'grenade') {
       if (!this.canTakeGrenade(p, id)) return false;
       p.money -= w.price; p.inv.grenades.push(id);
@@ -1319,6 +1378,7 @@ export class Game {
     } else if (entry.kind === 'grenade') {
       const g = p.inv.grenades;
       g.splice(g.lastIndexOf(entry.id), 1);
+      if (p.lastGrenadeId && !g.includes(p.lastGrenadeId)) p.lastGrenadeId = null;
       if (p.slot === 'grenade' && !g.length) { p.slot = null; switchSlot(this, p, p.bestSlot()); }
     } else if (entry.id === 'defuser') p.defuser = false;
     else { p.armor = entry.prevArmor; p.helmet = entry.prevHelmet; }
@@ -1360,8 +1420,8 @@ export class Game {
       const f = p.forward(new THREE.Vector3());
       this.spawnDropped({ id: gid }, p.eyePos(new THREE.Vector3()).addScaledVector(f, 10), f.multiplyScalar(220).add(p.vel));
       this.dropped[this.dropped.length - 1].dropper = p;
-      if (p.inv.grenades.length) { p.drawUntil = this.time + 0.3; this.onSwitch(p, true); }
-      else { p.slot = null; switchSlot(this, p, p.bestSlot()); }
+      if (p.inv.grenades.length) { p.lastGrenadeId = p.inv.grenades[0]; p.drawUntil = this.time + 0.3; this.onSwitch(p, true); }
+      else { p.lastGrenadeId = null; p.slot = null; switchSlot(this, p, p.bestSlot()); }
       return;
     }
     if (p.slot !== 'primary' && p.slot !== 'secondary') return;
@@ -1465,8 +1525,9 @@ export class Game {
   // 按 E：拾取/交换准星指向或脚边的武器与投掷物
   useKey(p) {
     if (!p || !p.alive) return false;
-    // CT 靠近已安放炸弹时 E 用于拆弹，不触发拾取
+    // CT 靠近已安放炸弹时 E 用于拆弹，T 携包在包点内时 E 用于下包，均不触发拾取
     if (p.team === 'CT' && this.bomb.state === 'planted' && p.pos.distanceTo(this.bomb.pos) < 72) return false;
+    if (p.team === 'T' && p.inv.c4 && this.phase === 'live' && this.map.inSite(p.pos)) return false;
     const i = this.lookDropped(p);
     return i >= 0 ? this.pickupDropped(p, i) : false;
   }

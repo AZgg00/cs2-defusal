@@ -1732,6 +1732,7 @@ export class MultiplayerManager {
         difficulty: this.settings.difficulty || 'normal',
         startMoney: 800,
         winRounds: 13,
+        mapId: 'sandline',
       },
       peers: new Map([[this.myId, mePeer]]),
     };
@@ -2483,6 +2484,7 @@ export class MultiplayerManager {
       if (patch.difficulty) c.difficulty = patch.difficulty;
       if (typeof patch.startMoney === 'number') c.startMoney = patch.startMoney;
       if (typeof patch.winRounds === 'number') c.winRounds = patch.winRounds;
+      if (patch.mapId === 'sandline' || patch.mapId === 'redline') c.mapId = patch.mapId;
       this._syncP2PHostRoom(true);
       return;
     }
@@ -2549,6 +2551,7 @@ export class MultiplayerManager {
       difficulty: cfg.difficulty || 'normal',
       startMoney: cfg.startMoney || 800,
       winRounds: cfg.winRounds || 13,
+      mapId: cfg.mapId || 'sandline',
       characterStyle: this.settings.characterStyle,
     });
     if (this.transport === 'p2p') {
@@ -2608,6 +2611,7 @@ export class MultiplayerManager {
       difficulty: cfg.difficulty || 'normal',
       startMoney: cfg.startMoney || 800,
       winRounds: cfg.winRounds || 13,
+      mapId: cfg.mapId || 'sandline',
       characterStyle: this.settings.characterStyle,
     });
     this._startHostStallWatchdog();

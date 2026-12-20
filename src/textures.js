@@ -874,6 +874,11 @@ export function getMaterials() {
     barrel: new THREE.MeshStandardMaterial({ ...corrugated(17, [0.45, 0.20, 0.12]), metalness: 0.4, roughness: 0.65 }),
     barrel2: new THREE.MeshStandardMaterial({ ...corrugated(18, [0.22, 0.32, 0.22]), metalness: 0.4, roughness: 0.65 }),
     sandbag: new THREE.MeshStandardMaterial({ ...fabric(19, [0.62, 0.55, 0.40]), roughness: 1 }),
+    arenaWall: std(plaster(20, [0.76, 0.78, 0.81])),
+    arenaWallDark: std(sandstone(21, [0.46, 0.48, 0.52])),
+    arenaFloor: std(concrete(22), { color: 0x8e939b }),
+    redPaint: new THREE.MeshStandardMaterial({ color: 0xc92424, roughness: 0.62, metalness: 0.08, vertexColors: true }),
+    redCrate: std(corrugated(23, [0.26, 0.28, 0.31]), { metalness: 0.38, roughness: 0.55 }),
   };
   return cache;
 }

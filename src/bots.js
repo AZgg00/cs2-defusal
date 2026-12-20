@@ -86,6 +86,28 @@ const SPOTS = {
   ],
 };
 
+// 红线 (aim_redline) 1v1 / 多人对枪对称掩体点位（40×40 网格）
+const REDLINE_SPOTS = {
+  CT: [
+    { c: [19, 8],  look: [20, 29], alt: [15, 22] },   // CT 中路爆头箱架中轴
+    { c: [12, 12], look: [12, 26], alt: [20, 22] },   // CT 左前高掩体架左通道/中路
+    { c: [27, 12], look: [27, 26], alt: [20, 22] },   // CT 右前高掩体架右通道/中路
+    { c: [8, 12],  look: [8, 25],  alt: [12, 22] },   // 左通道拉出对枪
+    { c: [31, 12], look: [31, 25], alt: [27, 22] },   // 右通道拉出对枪
+    { c: [17, 17], look: [20, 29], alt: [24, 21] },   // 压前红线中左侧peek
+    { c: [22, 17], look: [20, 29], alt: [15, 21] },   // 压前红线中右侧peek
+  ],
+  T: [
+    { c: [20, 31], look: [19, 10], alt: [24, 17] },   // T 中路爆头箱架中轴
+    { c: [12, 27], look: [12, 13], alt: [19, 17] },   // T 左前高掩体架左通道/中路
+    { c: [27, 27], look: [27, 13], alt: [19, 17] },   // T 右前高掩体架右通道/中路
+    { c: [8, 27],  look: [8, 14],  alt: [12, 17] },   // 左通道拉出对枪
+    { c: [31, 27], look: [31, 14], alt: [27, 17] },   // 右通道拉出对枪
+    { c: [17, 22], look: [19, 10], alt: [24, 18] },   // 压前红线中左侧peek
+    { c: [22, 22], look: [19, 10], alt: [15, 18] },   // 压前红线中右侧peek
+  ],
+};
+
 const SKILL = {
   easy:   { reaction: [0.40, 0.65], smooth: 7,  maxTurn: 340, err: 4.8, head: 0.18, spray: 0.42, fov: 74, strafe: 0.25 },
   normal: { reaction: [0.23, 0.40], smooth: 11, maxTurn: 520, err: 2.5, head: 0.42, spray: 0.68, fov: 84, strafe: 0.55 },
@@ -105,6 +127,16 @@ export class TeamAI {
     const g = this.game;
     this.intel = [];
     const bots = g.players.filter(p => p.team === this.team && p.isBot);
+    if (g.map?.mode === 'aim') {
+      this.plan = { mode: 'aim', callout: null };
+      const pool = shuffle([...(REDLINE_SPOTS[this.team] || REDLINE_SPOTS.CT)]);
+      bots.forEach((p, i) => {
+        if (!p.brain) return;
+        p.brain.aimSpot = pool[i % pool.length];
+        p.brain.aimRotateAt = g.time + 2.8 + Math.random() * 2.5;
+      });
+      return;
+    }
     if (this.team === 'T') {
       // 4 套成熟 CS2 团队战术：A大爆弹(4+1)、A大A小同步夹A(3+2)、五人抱团Rush B、下通道中路夹B(3+2)
       const tactics = [
@@ -148,6 +180,7 @@ export class TeamAI {
   // 每 0.5s 动态感知真人 T 队友动向：真人往哪条路推进，T 人机自动抱团跟进护航与夹击！
   updateTacticalSync() {
     const g = this.game;
+    if (g.map?.mode === 'aim') return;
     if (g.freeze || this.team !== 'T' || !this.plan) return;
     if (g.time < (this.plan.syncAt || 0)) return;
     this.plan.syncAt = g.time + 0.5;
@@ -731,6 +764,7 @@ export class BotBrain {
       switchSlot(g, p, want);
     }
     if (g.freeze) { this.goal = null; return; }
+    if (map.mode === 'aim') { this.strategizeAim(); return; }
 
     const bomb = g.bomb;
 
@@ -974,6 +1008,38 @@ export class BotBrain {
     }
   }
 
+  // 红线 (aim_redline) 对枪战术：主动拉出掩体预瞄、适时换位/绕侧翼，绝不龟缩卡死
+  strategizeAim() {
+    const g = this.game, p = this.p, map = g.map;
+    const spots = REDLINE_SPOTS[p.team] || REDLINE_SPOTS.CT;
+    const call = g.teamAI[p.team]?.plan?.callout;
+
+    if (this.lastSeen && g.time - this.lastSeen.t < 4.5) {
+      const lp = this.lastSeen.pos.clone();
+      this.setGoal(lp, 'aimChase_' + (lp.x >> 6) + '_' + (lp.z >> 6), lp.clone().setY(lp.y + 56));
+      return;
+    }
+    if (call && g.time - call.t < 5 && call.pos) {
+      this.setGoal(call.pos.clone(), 'aimCall_' + (call.pos.x >> 6) + '_' + (call.pos.z >> 6), call.pos.clone().setY(call.pos.y + 56));
+      return;
+    }
+    if (!this.aimSpot || g.time >= (this.aimRotateAt || 0)) {
+      const choices = spots.filter(s => s !== this.aimSpot);
+      const next = choices[Math.floor(Math.random() * choices.length)] || spots[0];
+      this.aimSpot = next;
+      this.aimPos = jitterCell(map, next.c, 0.45);
+      this.aimLook = map.cellCenter(...next.look).setY(58);
+      this.aimAlt = next.alt ? map.cellCenter(...next.alt).setY(58) : null;
+      this.aimRotateAt = g.time + 3.2 + Math.random() * 2.6;
+    }
+    if (!this.aimPos) {
+      this.aimPos = jitterCell(map, this.aimSpot.c, 0.45);
+      this.aimLook = map.cellCenter(...this.aimSpot.look).setY(58);
+      this.aimAlt = this.aimSpot.alt ? map.cellCenter(...this.aimSpot.alt).setY(58) : null;
+    }
+    this.setGoal(this.aimPos, `aim_${p.team}_${this.aimSpot.c[0]}_${this.aimSpot.c[1]}`, this.aimLook, this.aimAlt);
+  }
+
   // 战术道具投掷（进点封烟/爆闪、清掩体手雷/火、CT 拖延燃烧弹/闪光）
   tryUtility(kind) {
     const g = this.game, p = this.p, map = g.map;
@@ -1051,12 +1117,19 @@ function solveThrow(from, to) {
 // ---------------- 机器人经济购买策略 ----------------
 export function botBuy(game, p) {
   const T = p.team === 'T';
-  const pistolRound = game.round === 1 || game.round === game.halfRounds + 1;
+  const isAim = game.map?.mode === 'aim';
+  const pistolRound = !isAim && (game.round === 1 || game.round === game.halfRounds + 1);
   const buy = id => game.buy(p, id, true);
+  if (isAim && p.money >= 3700) {
+    if (p.money >= 5750 && Math.random() < 0.25) buy('awp');
+    else buy(Math.random() < 0.55 ? 'ak47' : (Math.random() < 0.5 ? 'm4a4' : 'm4a1s'));
+    buy(p.money >= 1000 ? 'vesthelm' : 'vest');
+    return;
+  }
   if (pistolRound && p.money <= 1000) {
     if (Math.random() < 0.55) buy('vest');
     else { if (Math.random() < 0.55) buy(T ? 'tec9' : 'p250'); buy('flashbang'); buy('smokegrenade'); }
-    if (!T && Math.random() < 0.45) buy('defuser');
+    if (!T && !isAim && Math.random() < 0.45) buy('defuser');
     return;
   }
   const team = game.players.filter(q => q.team === p.team);
@@ -1071,9 +1144,11 @@ export function botBuy(game, p) {
   }
   if (p.inv.primary) {
     if (p.armor < 70 || !p.helmet) buy(p.money >= 1000 ? 'vesthelm' : 'vest');
-    if (!T) buy('defuser');
-    const nades = shuffle(['smokegrenade', 'flashbang', 'hegrenade', T ? 'molotov' : 'incgrenade', 'flashbang']);
-    for (const n of nades) if (p.money >= 300) buy(n);
+    if (!T && !isAim) buy('defuser');
+    if (!isAim) {
+      const nades = shuffle(['smokegrenade', 'flashbang', 'hegrenade', T ? 'molotov' : 'incgrenade', 'flashbang']);
+      for (const n of nades) if (p.money >= 300) buy(n);
+    }
   } else if (p.money >= 650 && Math.random() < 0.5) buy('vest');
 }
 

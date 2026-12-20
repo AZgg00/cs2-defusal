@@ -53,6 +53,7 @@ export function switchSlot(game, p, slot) {
         const nid = order[(idx + k) % order.length];
         const j = g.indexOf(nid); if (j > 0) { g.splice(j, 1); g.unshift(nid); break; }
       }
+      p.lastGrenadeId = g[0] || null;
       p.drawUntil = game.time + drawTime(g[0]);
       game.onSwitch(p);
       return true;
@@ -60,6 +61,7 @@ export function switchSlot(game, p, slot) {
     return false;
   }
   p.lastSlot = p.slot; p.slot = slot;
+  if (slot === 'grenade') p.lastGrenadeId = p.inv.grenades[0] || null;
   p.reloadUntil = 0; p.zoom = 0; p.rezoom = 0; p.pinPulled = false; p.plantT = 0;
   p.drawUntil = game.time + drawTime(p.activeId());
   game.onSwitch(p);
@@ -92,6 +94,7 @@ export function switchGrenade(game, p, kind) {
   if (idx > 0) { g.splice(idx, 1); g.unshift(targetId); }
   if (p.slot !== 'grenade') p.lastSlot = p.slot;
   p.slot = 'grenade';
+  p.lastGrenadeId = targetId;
   p.reloadUntil = 0; p.zoom = 0; p.rezoom = 0; p.pinPulled = false; p.plantT = 0;
   p.drawUntil = game.time + drawTime(targetId);
   game.onSwitch(p);

@@ -396,6 +396,7 @@ function getOrCreateRoom(code) {
         difficulty: 'normal',
         startMoney: 800,
         winRounds: 13,
+        mapId: 'sandline',
       },
     };
     rooms.set(key, rm);
@@ -568,6 +569,7 @@ function handleWsMessage(peer, msg) {
       if (msg.difficulty) rm.config.difficulty = msg.difficulty;
       if (typeof msg.startMoney === 'number') rm.config.startMoney = msg.startMoney;
       if (typeof msg.winRounds === 'number') rm.config.winRounds = msg.winRounds;
+      if (msg.mapId === 'sandline' || msg.mapId === 'redline') rm.config.mapId = msg.mapId;
       syncRoomState(rm);
       return;
     }

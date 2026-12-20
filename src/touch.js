@@ -651,6 +651,7 @@ export class TouchGyroController {
       if (this._ctxMode === 'defuse') this.useHeld = on;
       else if (this._ctxMode === 'plant') {
         if (on) this.onAction('slot', 'c4');
+        this.useHeld = on;
         this.plantHeld = on;
       } else if (on) {
         this.onAction('use');

@@ -325,9 +325,9 @@ export class HUD {
     const isTouch = !!this._isTouch;
     let hint = '';
     if (me.alive) {
-      if (me.slot === 'c4' && g.phase === 'live') hint = g.map.inSite(me.pos) ? (isTouch ? '按住右侧 <b>安放C4</b> 或 <b>开火</b> 下包' : '按住 <b>左键</b> 安放炸弹') : '前往 <b>A</b> 或 <b>B</b> 包点安放炸弹';
+      if (me.slot === 'c4' && g.phase === 'live') hint = g.map.inSite(me.pos) ? (isTouch ? '按住右侧 <b>安放C4</b> 或 <b>开火</b> 下包' : '按住 <b>E</b> 或 <b>左键</b> 安放炸弹') : '前往 <b>A</b> 或 <b>B</b> 包点安放炸弹';
       else if (me.team === 'CT' && planted && me.pos.distanceTo(g.bomb.pos) < 72 && me.defuseT === 0) hint = isTouch ? '按住右侧 <b>拆包</b> 按钮拆除炸弹' : '按住 <b>E</b> 拆除炸弹';
-      else if (me.inv.c4 && g.phase === 'live' && g.map.inSite(me.pos)) hint = isTouch ? '点击 <b>安放C4</b> 下包' : '按 <b>5</b> 切换到 C4';
+      else if (me.inv.c4 && g.phase === 'live' && g.map.inSite(me.pos)) hint = isTouch ? '按住 <b>安放C4</b> 下包' : '按住 <b>E</b> 安放炸弹 · 或按 <b>5</b> 切换 C4';
       else if (g.phase === 'freeze' && g.round <= 1 && g.phaseT > ROUND.freeze - 6) hint = isTouch ? '点击左下 <b>🛒 商店</b> 买枪与换红皮/刀' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
       if (!hint) {
         this._lookT = (this._lookT || 0) - dt;
@@ -457,7 +457,10 @@ export class HUD {
     const c = this.radar, ctx = this.el?.radarCtx || c.getContext('2d');
     const W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-    if (!this.radarImg) this.radarImg = g.map.renderRadar(8);
+    if (!this.radarImg || this._radarMapId !== g.map.id) {
+      this.radarImg = g.map.renderRadar(8);
+      this._radarMapId = g.map.id;
+    }
     const zoom = +(this.settings.radarZoom || 0.9);
     const worldSize = (g.map.W || 72) * 64;
     const ppu = 0.082 * zoom; // 每世界单位对应的雷达像素（0.5× 全图 ~ 2.0× 近战特写）
@@ -698,8 +701,9 @@ export class HUD {
     this.ovMode = mode;
     this.overview.className = 'overview' + (mode ? ' ' + mode : ' hidden');
     this.radarWrap.style.visibility = mode === 'tab' ? 'hidden' : '';
+    const mapShort = this.game.map?.meta?.short || '沙城';
     this.overviewTitle.innerHTML = mode === 'big'
-      ? '沙城 · 全图 <small>M 关闭</small><button type="button" class="bknife-btn primary ov-close" id="ov-close">✕ 关闭</button>'
+      ? `${mapShort} · 全图 <small>M 关闭</small><button type="button" class="bknife-btn primary ov-close" id="ov-close">✕ 关闭</button>`
       : '';
     const ovClose = $('#ov-close', this.overviewTitle);
     if (ovClose) bindCloseTap(ovClose, () => this.toggleMap(false));
@@ -712,7 +716,10 @@ export class HUD {
     const g = this.game, me = g.local;
     const ref = target || this._radarFallback;
     if (!me || !ref) return;
-    if (!this.overviewImg) this.overviewImg = g.map.renderRadar(12);
+    if (!this.overviewImg || this._overviewMapId !== g.map.id) {
+      this.overviewImg = g.map.renderRadar(12);
+      this._overviewMapId = g.map.id;
+    }
     const img = this.overviewImg;
     const rect = this.overview.getBoundingClientRect();
     const css = Math.max(120, Math.min(rect.width, rect.height - (this.ovMode === 'big' ? 34 : 0)));
@@ -839,8 +846,14 @@ export class HUD {
   get buyOpen() { return !this.buyEl.classList.contains('hidden'); }
   renderBuy() {
     const g = this.game, me = g.local;
+    const isAim = g.map?.mode === 'aim';
     const cols = BUY_MENU.map((cat, ci) => {
-      const items = cat.items.filter(id => { const it = WEAPONS[id] || GEAR[id]; return !it.team || it.team === 'both' || it.team === me.team; });
+      const items = cat.items.filter(id => {
+        if (isAim && id === 'defuser') return false;
+        const it = WEAPONS[id] || GEAR[id];
+        if (isAim && WEAPONS[id] && (WEAPONS[id].slot === 'primary' || WEAPONS[id].slot === 'secondary')) return true;
+        return !it.team || it.team === 'both' || it.team === me.team;
+      });
       return `<div class="bcol ${this.buyCat === ci ? 'sel' : ''}"><div class="bcat"><b>${ci + 1}</b>${cat.title}</div>${items.map((id, ii) => {
         const it = WEAPONS[id] || GEAR[id];
         let price = it.price; if (id === 'vesthelm' && me.armor >= 100) price = 350;
@@ -907,7 +920,13 @@ export class HUD {
     const g = this.game, me = g.local;
     if (this.buyCat < 0) { if (n >= 1 && n <= BUY_MENU.length) { this.buyCat = n - 1; this.renderBuy(); } return; }
     const cat = BUY_MENU[this.buyCat];
-    const items = cat.items.filter(id => { const it = WEAPONS[id] || GEAR[id]; return !it.team || it.team === 'both' || it.team === me.team; });
+    const isAim = g.map?.mode === 'aim';
+    const items = cat.items.filter(id => {
+      if (isAim && id === 'defuser') return false;
+      const it = WEAPONS[id] || GEAR[id];
+      if (isAim && WEAPONS[id] && (WEAPONS[id].slot === 'primary' || WEAPONS[id].slot === 'secondary')) return true;
+      return !it.team || it.team === 'both' || it.team === me.team;
+    });
     const id = items[n - 1];
     if (id) { if (g.requestBuy) g.requestBuy(me, id); else g.buy(me, id); }
     this.buyCat = -1; this.renderBuy();
