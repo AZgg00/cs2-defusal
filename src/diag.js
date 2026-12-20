@@ -31,12 +31,18 @@ export function diagnoseLag(sample = {}) {
   const interpMs = Number(sample.interpMs) || 0;
   const extrapPct = Number(sample.extrapPct) || 0;
   const version = String(sample.version || 'dev');
+  const hasNativeBridge = !!sample.hasNativeBridge;
+  const physIf = String(sample.physIf || '');
 
   const isRelay = /中转/.test(routeLabel);
+  const isTcpRelay = /TCP/i.test(routeLabel);
   const roleLabel = netRole === 'client' ? '客机' : netRole === 'host' ? '房主' : '单机';
   const gpuLabel = isWindows
     ? ({ software: '软件渲染', igpu: '核显/集显', dgpu: '独显' }[winGpuTier] || winGpuTier)
     : '非Windows';
+  const bridgeLabel = hasNativeBridge
+    ? `已启用(${physIf || 'en0'})`
+    : (isWindows ? '无需(Windows直连)' : '未启用(网页版或旧App)');
 
   const renderSummary = `帧率 ${fps || '-'} FPS · 均帧 ${avgFrameMs.toFixed(1)}ms · P95 ${p95FrameMs.toFixed(1)}ms · 卡帧率 ${hitchRatePct.toFixed(1)}% · GPU ${gpuLabel}${resText ? ` · ${resText}` : ''}`;
   const netSummary = connected
@@ -45,7 +51,7 @@ export function diagnoseLag(sample = {}) {
 
   const reportLines = [
     `[DEFUSAL 卡顿诊断报告] 版本=${version} 身份=${roleLabel}`,
-    `平台=${isWindows ? 'Windows' : 'Other'} GPU档位=${winGpuTier} 显卡=${gpuRenderer || '未知'} 画质=${quality || '-'} DRS=${Math.round(drsScale * 100)}%`,
+    `平台=${isWindows ? 'Windows' : 'Other'} GPU档位=${winGpuTier} 显卡=${gpuRenderer || '未知'} 画质=${quality || '-'} DRS=${Math.round(drsScale * 100)}% 免代理桥=${bridgeLabel}`,
     `渲染: ${renderSummary} · CPU耗时=${avgWorkMs.toFixed(2)}ms`,
     `网络: ${netSummary}`,
   ];
@@ -63,21 +69,33 @@ export function diagnoseLag(sample = {}) {
     advice = '请在 Chrome/Edge 打开「设置 → 系统」，开启“使用图形加速（硬件加速）”并彻底重启浏览器。';
   } else {
     const renderBad = (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;
-    const netBad = connected && netRole === 'client' && (
-      pingMs >= 75 ||
-      jitterMs >= 14 ||
-      (snapHz > 0 && snapHz < 42) ||
-      extrapPct >= 15 ||
-      (isRelay && (pingMs >= 65 || jitterMs >= 10))
+    const netBad = connected && (
+      pingMs >= 85 ||
+      jitterMs >= 25 ||
+      isTcpRelay ||
+      (netRole === 'client' && (
+        pingMs >= 75 ||
+        jitterMs >= 14 ||
+        (snapHz > 0 && snapHz < 24) ||
+        extrapPct >= 15 ||
+        (isRelay && (pingMs >= 65 || jitterMs >= 10))
+      ))
     );
     const renderWarn = (fps > 0 && fps < 58) || p95FrameMs >= 22;
     const netWarn = connected && (pingMs >= 55 || jitterMs >= 9 || isRelay);
+
+    let netAdvice = '尽量双方关闭代理走直连，或改用同一 Wi-Fi / 5G 热点联机。';
+    if (isTcpRelay) {
+      netAdvice = '当前退化为了 TCP 中转，易发生队头阻塞卡顿；请确保双方 UDP 端口畅通并重试直连。';
+    } else if (!isWindows && !hasNativeBridge && isRelay) {
+      netAdvice = '检测到未启用免代理物理网卡桥：若 Mac 开着加速器/Shadowrocket，请改用最新构建的桌面版 爆破行动.app 打开（网页版无法绕过 TUN 劫持）。';
+    }
 
     if (renderBad && netBad) {
       code = 'both_bad';
       severity = 'bad';
       title = '双重瓶颈：显卡帧率偏低 + 网络延迟/抖动高';
-      advice = '先将画质切到「竞技」/ 75% 分辨率并确认浏览器已开启硬件加速；同时检查是否开着代理导致走了中转。';
+      advice = `先将画质切到「竞技」/ 75% 分辨率并确认浏览器已开启硬件加速；网络方面：${netAdvice}`;
     } else if (renderBad) {
       code = 'render_bad';
       severity = 'bad';
@@ -87,7 +105,7 @@ export function diagnoseLag(sample = {}) {
       code = 'net_bad';
       severity = 'bad';
       title = '网络瓶颈：高延迟/抖动/外推偏高导致瞬移卡顿';
-      advice = '本地渲染本身是流畅的，卡顿来自网络：尽量双方关闭代理走直连，或改用同一 Wi-Fi / 5G 热点联机。';
+      advice = `本地渲染本身是流畅的，卡顿来自网络：${netAdvice}`;
     } else if (renderWarn) {
       code = 'render_warn';
       severity = 'warn';
@@ -97,7 +115,7 @@ export function diagnoseLag(sample = {}) {
       code = 'net_warn';
       severity = 'warn';
       title = '网络轻度波动：延迟偏高或当前为中转路线';
-      advice = '画面本身正常，偶发拉回或手感偏软来自中转/抖动；关闭代理直连可显著改善。';
+      advice = `画面本身正常，偶发拉回或手感偏软来自中转/抖动；${netAdvice}`;
     }
   }
 

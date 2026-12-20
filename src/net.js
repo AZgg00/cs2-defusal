@@ -852,8 +852,10 @@ class P2PPeerLink {
       const rtt = Math.max(1, +(performance.now() - msg.c).toFixed(1));
       const wasInit = !this._hasOwnRtt;
       this._hasOwnRtt = true;
-      // 抑制单次后台切标签/调度抖动产生的 >250ms 离群毛刺
-      const effRtt = (!wasInit && this.pingMs < 80 && rtt > 250) ? (this.pingMs * 0.8 + Math.min(rtt, 160) * 0.2) : rtt;
+      // 抑制单次后台切标签/调度抖动产生的离群毛刺
+      let effRtt = rtt;
+      if (!wasInit && this.pingMs < 80 && rtt > 250) effRtt = this.pingMs * 0.8 + Math.min(rtt, 160) * 0.2;
+      else if (!wasInit && this.pingMs < 200 && rtt > 1200) effRtt = Math.min(rtt, 350);
       const diff = Math.abs(effRtt - this.pingMs);
       this.jitterMs = wasInit ? Math.min(10, Math.round(diff * 0.3)) : Math.max(0, Math.round(this.jitterMs * 0.7 + diff * 0.3));
       if (wasInit || this.pingMs <= 1) {
@@ -882,18 +884,18 @@ class P2PPeerLink {
 
   sendUdp(obj) {
     if (this.closed || this.udp.readyState !== 'open') return false;
-    if (this.udp.bufferedAmount > 49152) return false; // 防微突发堆积，宁丢旧帧不攒延迟
+    if (this.udp.bufferedAmount > 8192) return false; // 严格防微突发堆积，宁丢旧帧不攒延迟
     try { this.udp.send(JSON.stringify(obj)); return true; } catch { return false; }
   }
 
-  sendUdpRaw(str) {
+  sendUdpRaw(str, maxBuf = 8192) {
     if (this.closed || this.udp.readyState !== 'open') return false;
-    if (this.udp.bufferedAmount > 49152) return false;
+    if (this.udp.bufferedAmount > maxBuf) return false;
     try { this.udp.send(str); return true; } catch { return false; }
   }
 
   sendProbe() {
-    this.sendUdpRaw(`{"t":"p","c":${performance.now().toFixed(2)},"r":${this.pingMs},"j":${this.jitterMs}}`);
+    this.sendUdpRaw(`{"t":"p","c":${performance.now().toFixed(2)},"r":${this.pingMs},"j":${this.jitterMs}}`, 16384);
   }
 
   async createOffer() {
@@ -973,7 +975,7 @@ class P2PPeerLink {
         if (this.closed || this.opened) break;
         const p = guesses[i];
         const s = tpl.candidate
-          .replace(/^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+\d+(\s+typ\s+srflx\b)/i,
+          .replace(/^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+\d+(\s+typ\s+(?:srflx|relay)\b)/i,
             `candidate:${tag}${i} 1 udp 1000000 $2 ${p}$3`);
         try { await this.pc.addIceCandidate({ ...tpl, candidate: s }); } catch { }
       }
@@ -1035,8 +1037,16 @@ class P2PPeerLink {
       const isRealRelay = isLocalRelayBridge || rType === 'relay' || (lType === 'relay' && !isLocalDirectBridge);
       const remAddr = String(rem?.address || rem?.ip || '');
       const remIsLan = remAddr.startsWith('10.') || remAddr.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(remAddr);
+      const rawProto = String(loc?.relayProtocol || loc?.protocol || rem?.relayProtocol || rem?.protocol || '').toLowerCase();
+      const protoTag = rawProto.includes('tcp') ? 'TCP' : rawProto.includes('udp') ? 'UDP' : '';
+      let relayDesc = '国内中转';
+      if (isRealRelay) {
+        const bypass = isLocalRelayBridge || isLocalDirectBridge;
+        const suffix = [bypass ? '免代理' : '', protoTag].filter(Boolean).join('/');
+        relayDesc = suffix ? `国内中转(${suffix})` : '国内中转';
+      }
       this.routeDesc = isRealRelay
-        ? (isLocalRelayBridge ? '国内中转(免代理)' : '国内中转')
+        ? relayDesc
         : (rType === 'host' && lType === 'host') ? '同网直连'
         : (isLocalDirectBridge && remIsLan) ? '同网直连(免代理)'
         : (isLocalDirectBridge ? '跨网直连(免代理)' : '跨网直连');
@@ -3530,11 +3540,14 @@ export class MultiplayerManager {
       this._broadcastMeta();
     }
 
-    // 智能发包率：超低延迟直连 P2P 跑 ~118Hz，中低延迟直连 (<65ms) ~90Hz，公网/中转/WS 稳跑 60Hz 防拥塞，5+ 客机 45Hz
+    // 智能发包率：超低延迟直连 P2P 跑 ~118Hz，中低延迟直连 (<65ms) ~90Hz，中转低带宽防拥塞 30~40Hz，5+ 客机 45Hz
     const peerN = this.transport === 'p2p' ? this.hostPeers.size : 1;
-    const ultraLan = this.transport === 'p2p' && peerN <= 2 && this.pingMs < 25 && this.jitterMs <= 6;
-    const fastP2P = this.transport === 'p2p' && peerN <= 3 && this.pingMs < 65 && this.jitterMs <= 14;
-    const tickInterval = ultraLan ? 0.0085 : fastP2P ? 0.011 : peerN <= 4 ? 0.0152 : (1 / 45);
+    const isRelay = /中转/.test(this.routeLabel || '');
+    const ultraLan = !isRelay && this.transport === 'p2p' && peerN <= 2 && this.pingMs < 25 && this.jitterMs <= 6;
+    const fastP2P = !isRelay && this.transport === 'p2p' && peerN <= 3 && this.pingMs < 65 && this.jitterMs <= 14;
+    const tickInterval = isRelay
+      ? ((this.jitterMs >= 25 || peerN >= 3) ? (1 / 30) : (1 / 40))
+      : (ultraLan ? 0.0085 : fastP2P ? 0.011 : peerN <= 4 ? 0.0152 : (1 / 45));
     this._snapAcc += dt;
     if (this._snapAcc >= tickInterval) {
       this._snapAcc = Math.min(tickInterval * 0.5, this._snapAcc - tickInterval);
@@ -3637,10 +3650,13 @@ export class MultiplayerManager {
     this._prevReload = cmd.reload;
     this._prevUse = cmd.use;
 
-    // 超低延迟直连 128Hz，中低延迟直连 (<65ms) ~92Hz，公网/中转/WS 稳跑 60Hz；按键边沿仍 0ms 立即冲刷
-    const ultraLan = this.transport === 'p2p' && this.pingMs < 25 && this.jitterMs <= 6;
-    const fastP2P = this.transport === 'p2p' && this.pingMs < 65 && this.jitterMs <= 14;
-    const cmdInterval = ultraLan ? 0.0078 : fastP2P ? 0.0108 : 0.0152;
+    // 超低延迟直连 128Hz，中低延迟直连 (<65ms) ~92Hz，中转防拥塞 32~40Hz；按键边沿仍 0ms 立即冲刷
+    const isRelay = /中转/.test(this.routeLabel || '');
+    const ultraLan = !isRelay && this.transport === 'p2p' && this.pingMs < 25 && this.jitterMs <= 6;
+    const fastP2P = !isRelay && this.transport === 'p2p' && this.pingMs < 65 && this.jitterMs <= 14;
+    const cmdInterval = isRelay
+      ? (this.jitterMs >= 25 ? (1 / 32) : (1 / 40))
+      : (ultraLan ? 0.0078 : fastP2P ? 0.0108 : 0.0152);
     this._cmdAcc += dt;
     if (!urgentEdge && this._cmdAcc < cmdInterval) return;
     this._cmdAcc = urgentEdge ? 0 : Math.min(cmdInterval * 0.5, this._cmdAcc - cmdInterval);

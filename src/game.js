@@ -492,10 +492,11 @@ export class Game {
       else this.time += Math.max(-dt * 0.2, Math.min(dt * 0.2, tDiff * 0.15));
       const jitEst = Math.max(net._snapJitter || 0, (net._snapJitterPeak || 0) * 0.75);
       const isRelay = /中转/.test(net.routeLabel || '');
-      const baseMul = (isRelay || (net.pingMs || 0) >= 50 || jitEst > 0.008) ? 1.80 : 1.55;
-      const minInterp = isRelay ? 0.030 : (jitEst > 0.012 ? 0.028 : 0.018);
+      const baseMul = isRelay ? 1.65 : (((net.pingMs || 0) >= 50 || jitEst > 0.008) ? 1.80 : 1.55);
+      const minInterp = isRelay ? 0.028 : (jitEst > 0.012 ? 0.028 : 0.018);
+      const jitMul = isRelay ? 1.80 : 1.95;
       const boost = net._extrapBoost || 0;
-      const targetInterp = Math.max(minInterp, Math.min(0.095, net._snapInterval * baseMul + jitEst * 1.95 + boost));
+      const targetInterp = Math.max(minInterp, Math.min(0.095, net._snapInterval * baseMul + jitEst * jitMul + boost));
       const maxStep = (targetInterp > net.interpDelay ? 0.14 : 0.035) * dt;
       net.interpDelay += Math.max(-maxStep, Math.min(maxStep, targetInterp - net.interpDelay));
     } else {

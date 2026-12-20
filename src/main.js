@@ -2777,6 +2777,9 @@ function getLagDiagnosis() {
     interpMs: Math.round((netMgr.interpDelay || 0) * 1000),
     extrapPct: netMgr.extrapPct || 0,
     version: ver,
+    isNativeApp: isNativeApp(),
+    hasNativeBridge: Boolean(window.__nativeHost?.netBridge?.directTurnPort),
+    physIf: window.__nativeHost?.netBridge?.physIf || '',
   });
 }
 
@@ -3247,6 +3250,7 @@ window.__perf = () => {
     drawCalls: _lastDrawCalls, triangles: _lastTris,
     geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
     snapHz: netMgr.snapHz || 0, interpMs: Math.round((netMgr.interpDelay || 0) * 1000), extrapPct: netMgr.extrapPct || 0,
+    hasNativeBridge: Boolean(window.__nativeHost?.netBridge?.directTurnPort),
     diagCode: diag.code, diagTitle: diag.title,
   };
 };
