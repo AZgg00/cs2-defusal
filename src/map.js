@@ -105,7 +105,7 @@ class Batch {
       const mat = M[k];
       if (mat && !mat.vertexColors && !mat.isLineBasicMaterial) { mat.vertexColors = true; mat.needsUpdate = true; }
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = !['dark', 'lamp'].includes(k);
+      mesh.castShadow = !['dark', 'lamp', 'sand', 'floorDark', 'arenaFloor', 'redPaint'].includes(k);
       mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false;
       scene.add(mesh);

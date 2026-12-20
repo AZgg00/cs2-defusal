@@ -4,6 +4,7 @@
 import { WEAPONS, GEAR, BUY_MENU, TEAM_NAME, ROUND, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
+const isWinBrowser = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent || '');
 const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 function bindCloseTap(el, fn) {
   if (!el) return;
@@ -375,14 +376,14 @@ export class HUD {
       }
       if (hasGone) this.feed = this.feed.filter(f => !f.gone || now - f.t < 12000);
     }
-    // 雷达（全平台转向重绘上限 60Hz，避免 120~240Hz 下 Skia 2D 画布与 WebGL 合成器高频同步掉帧）
+    // 雷达（Windows Chrome 适当节流减轻 Skia/ANGLE 合成压力，Mac/iPad 维持 60Hz 上限）
     this._radarT = (this._radarT || 0) - dt;
     this._radarTurnT = (this._radarTurnT || 0) - dt;
     const radarTurning = this.settings.radarRotate !== false && Math.abs(radarTarget.yaw - (this._lastRadarYaw ?? radarTarget.yaw)) > 0.0012 && this._radarTurnT <= 0;
     if (radarTurning || this._radarT <= 0) {
       this._lastRadarYaw = radarTarget.yaw;
-      this._radarTurnT = 0.016;
-      this._radarT = this.settings.quality === 'low' ? 0.05 : 0.032;
+      this._radarTurnT = isWinBrowser ? 0.045 : 0.016;
+      this._radarT = isWinBrowser ? (this.settings.quality === 'low' ? 0.08 : 0.065) : (this.settings.quality === 'low' ? 0.05 : 0.032);
       this.drawRadar(radarTarget, view);
     }
     this.drawCrosshair(radarTarget, view);
@@ -469,7 +470,6 @@ export class HUD {
     const ppu = 0.082 * zoom; // 每世界单位对应的雷达像素（0.5× 全图 ~ 2.0× 近战特写）
     const drawSize = worldSize * ppu;
     ctx.save();
-    ctx.beginPath(); ctx.arc(W / 2, H / 2, W / 2 - 2, 0, Math.PI * 2); ctx.clip();
     ctx.fillStyle = 'rgba(10,12,14,0.74)'; ctx.fillRect(0, 0, W, H);
     ctx.translate(W / 2, H / 2);
     const rot = this.settings.radarRotate !== false;

@@ -26,11 +26,40 @@ const DEG = Math.PI / 180;
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uaStr = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
 const isTabletDevice = detectTouchTablet();
+const isWindows = /Windows/i.test(uaStr);
 const isIOSChrome = /CriOS/i.test(uaStr);
 const isIOSAltBrowser = /CriOS|FxiOS|EdgiOS|OPiOS/i.test(uaStr);
 const isStandalonePWA = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true);
 const isSafariWebKit = /AppleWebKit/i.test(uaStr) && !/Chrome|CriOS|Firefox|FxiOS|Edg|EdgiOS|OPR|OPiOS/i.test(uaStr);
 const allowSoftwarePacer = false;
+
+function classifyWinGpuRenderer(r = '') {
+  const s = String(r || '');
+  if (/SwiftShader|Microsoft Basic Render|llvmpipe|Software Adapter|WARP/i.test(s)) return 'software';
+  if (/Intel|UHD Graphics|Iris|HD Graphics|Radeon\(TM\) Graphics|Radeon Graphics|Vega \d+|610M|660M|680M|760M|780M|890M|Adreno/i.test(s)) return 'igpu';
+  return 'dgpu';
+}
+
+function detectWinGpuProfile() {
+  if (!isWindows) return { tier: 'dgpu', renderer: '' };
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = 1; cv.height = 1;
+    const opts = { powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false };
+    const gl = cv.getContext('webgl2', opts) || cv.getContext('webgl', opts);
+    if (!gl) return { tier: 'software', renderer: 'none' };
+    let rendererStr = '';
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) rendererStr = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+    else rendererStr = String(gl.getParameter(gl.RENDERER) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return { tier: classifyWinGpuRenderer(rendererStr), renderer: rendererStr };
+  } catch {
+    return { tier: 'igpu', renderer: '' };
+  }
+}
+
+const winGpu = detectWinGpuProfile();
 
 // ---------------- 设置 ----------------
 const DEFAULTS = {
@@ -57,6 +86,17 @@ try {
     if ((saved.resScale ?? 1.0) >= 0.99) saved.resScale = 0.85;
     saved.autoDrs = true;
     saved.ipadPerfV1 = true;
+  }
+  if (isWindows && !saved.winPerfV1) {
+    saved.autoDrs = true;
+    if (winGpu.tier === 'software') {
+      saved.quality = 'low';
+      saved.shadows = false;
+      saved.resScale = 0.75;
+    } else if (winGpu.tier === 'igpu' && nativeDeviceDpr() > 1.25) {
+      saved.resScale = Math.min(saved.resScale ?? 1.0, Math.max(0.75, +(1.25 / nativeDeviceDpr()).toFixed(2)));
+    }
+    saved.winPerfV1 = true;
   }
   settings = { ...DEFAULTS, ...saved };
   settings.weaponSkins = { ...DEFAULT_WEAPON_SKINS, ...(saved.weaponSkins || {}) };
@@ -103,7 +143,8 @@ function saveLayoutToLibrary(name, codeOrLayout) {
 
 // ---------------- 渲染器 ----------------
 const canvas = document.getElementById('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+const wantAA = !isWindows || (winGpu.tier === 'dgpu') || (winGpu.tier === 'igpu' && nativeDeviceDpr() < 1.5);
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: wantAA, powerPreference: 'high-performance', stencil: false });
 const glCtx = renderer.getContext();
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -257,14 +298,18 @@ function setupQuality() {
   drsScale = 1;
   baseDpr = computeTargetDpr();
   renderer.setPixelRatio(baseDpr);
-  const wantEnv = q === 'low' ? null : sceneEnvTex;
+  const wantEnv = isWindows
+    ? ((q === 'high' && winGpu.tier !== 'software') ? sceneEnvTex : null)
+    : (q === 'low' ? null : sceneEnvTex);
   if (scene.environment !== wantEnv) {
     scene.environment = wantEnv;
-    hemiLight.intensity = q === 'low' ? 1.05 : 0.78;
+    hemiLight.intensity = wantEnv ? 0.78 : (isWindows ? 1.04 : 1.05);
   }
-  const wantShadowType = isTabletDevice
-    ? (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
-    : (q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
+  const wantShadowType = isWindows
+    ? ((q === 'high' && winGpu.tier === 'dgpu') ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
+    : isTabletDevice
+      ? (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
+      : (q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
   if (renderer.shadowMap.type !== wantShadowType) {
     renderer.shadowMap.type = wantShadowType;
     scene.traverse(o => {
@@ -273,11 +318,15 @@ function setupQuality() {
       else o.material.needsUpdate = true;
     });
   }
-  // iPad 移动端阴影降频+降滤波采样以保 120Hz  GPU 预算；Mac 桌面版保持逐帧软阴影
+  // iPad 移动端阴影降频+降滤波采样；Windows Chrome 按 GPU 档位控频；Mac 桌面版保持逐帧软阴影
   shadowInterval = isTabletDevice ? (q === 'low' ? 3 : 2) : (q === 'low' ? 2 : 1);
-  const smSize = isTabletDevice
-    ? (q === 'low' ? 1024 : q === 'medium' ? 1536 : 2048)
-    : (q === 'low' ? 1024 : q === 'medium' ? 2048 : 3072);
+  const smSize = isWindows
+    ? (winGpu.tier === 'software' ? 1024
+      : winGpu.tier === 'igpu' ? (q === 'low' ? 1024 : q === 'medium' ? 1536 : 2048)
+      : (q === 'low' ? 1024 : q === 'medium' ? 2048 : 3072))
+    : isTabletDevice
+      ? (q === 'low' ? 1024 : q === 'medium' ? 1536 : 2048)
+      : (q === 'low' ? 1024 : q === 'medium' ? 2048 : 3072);
   if (sun.shadow.mapSize.x !== smSize) {
     sun.shadow.mapSize.set(smSize, smSize);
     if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
@@ -290,13 +339,16 @@ function setupQuality() {
 }
 addEventListener('resize', resize); setupQuality();
 
-// 启动期仅预编译当前场景与主力双枪着色器（毫秒级秒开主菜单），其余红皮/枪模在后台空闲分帧预热
-vm.setTeam('CT'); vm.setWeapon('ak47', false, 'vanilla');
+// 启动期预编译场景及主力步枪/手枪/刀具着色器（消除 Windows D3D11 首次切枪/对枪掉帧），其余红皮/枪模在后台空闲分帧预热
+vm.setTeam('CT');
 const _warmCT = new CharacterModel('CT', 'realistic'); _warmCT.setWeapon('m4a4', 'vanilla'); scene.add(_warmCT.root);
 const _warmT = new CharacterModel('T', 'realistic'); _warmT.setWeapon('ak47', 'vanilla'); scene.add(_warmT.root);
 effects.warmupForCompile();
 renderer.compile(scene, camera);
-renderer.compile(vm.scene, vm.camera);
+for (const wId of ['m4a4', 'usp', 'karambit', 'ak47']) {
+  vm.setWeapon(wId, false, 'vanilla');
+  renderer.compile(vm.scene, vm.camera);
+}
 effects.endWarmup();
 scene.remove(_warmCT.root); _warmCT.dispose();
 scene.remove(_warmT.root); _warmT.dispose();
@@ -525,7 +577,7 @@ addEventListener('mousemove', e => {
   const dx = e.movementX, dy = e.movementY;
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.abs(dx) > 450 || Math.abs(dy) > 450) return;
   mouse.dx += dx; mouse.dy += dy;
-});
+}, { passive: true });
 addEventListener('wheel', e => {
   if (!locked || state !== 'playing') return;
   if (!game.local?.alive && view.specMode === 'third') {
@@ -1940,6 +1992,7 @@ function settingsMenu(back) {
     </div>
     <div class="row"><label>目标帧率</label><div class="seg" id="s-fpscap">${[[120, '120 FPS（高刷推荐）'], [144, '144 FPS'], [240, '240 FPS'], [60, '60 FPS'], [0, '浏览器默认']].map(([v, lbl]) => `<button data-fps="${v}" class="${(s.targetFps ?? 120) === v ? 'on' : ''}">${lbl}</button>`).join('')}</div></div>
     <div class="row"><label>画质</label><div class="seg" id="s-q">${['high', 'medium', 'low'].map(q => `<button data-q="${q}" class="${s.quality === q ? 'on' : ''}">${{ high: '高（软阴影 + 环境反射）', medium: '均衡（推荐高帧）', low: '竞技（极速）' }[q]}</button>`).join('')}</div></div>
+    ${isWindows && winGpu.tier === 'software' ? `<div class="sub" style="margin:-2px 0 8px;padding:8px 10px;border-left:3px solid #f0b84a;background:rgba(240,184,74,0.1);border-radius:4px;color:#ffe09a">⚠️ 检测到当前 Windows 浏览器处于<b>软件渲染模式</b>（未启用独立/核显 GPU，会非常卡顿）。请在 Chrome / Edge「设置 → 系统」开启<b>“使用图形加速（硬件加速）”</b>并重启浏览器。</div>` : ''}
     <div class="row"><label>人物建模</label><div class="seg" id="s-char">${['realistic', 'classic'].map(c => `<button data-cs="${c}" class="${(s.characterStyle || 'realistic') === c ? 'on' : ''}">${{ realistic: '写实人体（新）', classic: '经典原版（保留）' }[c]}</button>`).join('')}</div></div>
     <div class="row"><label>阴影</label><input type="checkbox" id="s-shadow" ${s.shadows ? 'checked' : ''}><label style="width:auto;margin-left:30px">雷达旋转</label><input type="checkbox" id="s-rrot" ${s.radarRotate ? 'checked' : ''}><label style="width:auto;margin-left:30px">显示 FPS</label><input type="checkbox" id="s-fps" ${s.showFps ? 'checked' : ''}></div>
     <div class="row"><label>左上角雷达倍率</label>
@@ -2673,7 +2726,7 @@ function updateSpotting(dt) {
 
 // ---------------- 120Hz 高精度渲染主循环（突破低电量浏览器节能模式 rAF 30 帧硬限制）----------------
 let last = performance.now(), fpsAcc = 0, fpsN = 0, lastRoundSeen = -1, frameCount = 0;
-let avgWorkMs = 1.5, avgFrameMs = 8.33;
+let avgWorkMs = 1.5, avgFrameMs = 8.33, lastShadowAt = 0, rafPeakHz = 0;
 let lastRenderStepAt = performance.now(), lastSimStepAt = performance.now();
 
 function renderStep(now) {
@@ -2687,12 +2740,15 @@ function renderStep(now) {
     const curFps = Math.round(fpsN / fpsAcc);
     const ms = (fpsAcc * 1000 / Math.max(1, fpsN)).toFixed(1);
     const isLowCap = !isNativeApp() && !allowSoftwarePacer && (settings.targetFps ?? 120) >= 90 && rafNativeHz < 72 && curFps <= 64;
-    const safariCapTag = isLowCap
-      ? (isIOSChrome ? ' · Chrome限60Hz(换Safari开120)'
-        : isIOSAltBrowser ? ' · 浏览器限60Hz(换Safari开120)'
-        : ' · Safari 60Hz限帧')
-      : '';
-    fpsEl.textContent = settings.showFps ? `${curFps} FPS · ${ms}ms${safariCapTag}` : '';
+    const capTag = (isWindows && winGpu.tier === 'software')
+      ? ' · 软件渲染(请开硬件加速)'
+      : isLowCap
+        ? (isIOSChrome ? ' · Chrome限60Hz(换Safari开120)'
+          : isIOSAltBrowser ? ' · 浏览器限60Hz(换Safari开120)'
+          : isSafariWebKit ? ' · Safari 60Hz限帧'
+          : '')
+        : '';
+    fpsEl.textContent = settings.showFps ? `${curFps} FPS · ${ms}ms${capTag}` : '';
     fpsAcc = 0; fpsN = 0;
   }
 
@@ -2762,16 +2818,24 @@ function renderStep(now) {
   }
   if (settings.shadows) {
     if (state === 'menu' && menuCamera) {
-      if (!menuShadowRendered) { renderer.shadowMap.needsUpdate = true; menuShadowRendered = true; }
+      if (!menuShadowRendered) { renderer.shadowMap.needsUpdate = true; lastShadowAt = now; menuShadowRendered = true; }
     } else {
       menuShadowRendered = false;
-      let effShadowInt = shadowInterval;
-      if (!isNativeApp()) {
-        if (game.phase === 'freeze' && frameCount > 4) effShadowInt = 8;
-        else if (rafNativeHz >= 85) effShadowInt = Math.max(2, shadowInterval);
-        else effShadowInt = (avgFrameMs > 17.8 || avgWorkMs > 8.5) ? Math.max(2, shadowInterval) : shadowInterval;
+      if (isWindows) {
+        const winShadowMs = (game.phase === 'freeze' && frameCount > 4) ? 110
+          : winGpu.tier === 'software' ? 120
+          : winGpu.tier === 'igpu' ? 50
+          : 33;
+        if (now - lastShadowAt >= winShadowMs) { renderer.shadowMap.needsUpdate = true; lastShadowAt = now; }
+      } else {
+        let effShadowInt = shadowInterval;
+        if (!isNativeApp()) {
+          if (game.phase === 'freeze' && frameCount > 4) effShadowInt = 8;
+          else if (rafNativeHz >= 85) effShadowInt = Math.max(2, shadowInterval);
+          else effShadowInt = (avgFrameMs > 17.8 || avgWorkMs > 8.5) ? Math.max(2, shadowInterval) : shadowInterval;
+        }
+        if (frameCount % effShadowInt === 0) renderer.shadowMap.needsUpdate = true;
       }
-      if (frameCount % effShadowInt === 0) renderer.shadowMap.needsUpdate = true;
     }
   }
   renderer.clear();
@@ -2794,11 +2858,16 @@ function renderStep(now) {
   // 开启「低帧自动降分辨率」时，按当前实际 VSync 刷新率预算动态微调渲染分辨率保流畅
   const workMs = performance.now() - tWork0;
   avgWorkMs = avgWorkMs * 0.92 + workMs * 0.08;
-  if (settings.autoDrs && state === 'playing' && (frameCount % 60 === 0)) {
-    const activeHz = rafNativeHz >= 88 ? Math.min(120, Math.max(90, rafNativeHz)) : 60;
+  const drsInterval = isWindows ? 30 : 60;
+  if (settings.autoDrs && state === 'playing' && (frameCount % drsInterval === 0)) {
+    const refHz = isWindows ? Math.max(60, rafPeakHz || rafNativeHz || 60) : rafNativeHz;
+    const activeHz = refHz >= 88 ? Math.min(120, Math.max(90, refHz)) : 60;
     const budgetMs = 1000 / activeHz;
-    if ((avgFrameMs > budgetMs * 1.18 || avgWorkMs > budgetMs * 0.82) && drsScale > 0.72) {
-      drsScale = Math.max(0.72, +(drsScale - 0.08).toFixed(2));
+    const minDrs = isWindows
+      ? (nativeDeviceDpr() <= 1.05 ? Math.max(0.60, +(0.85 / Math.max(0.5, baseDpr)).toFixed(2)) : 0.60)
+      : 0.72;
+    if ((avgFrameMs > budgetMs * 1.18 || avgWorkMs > budgetMs * 0.82) && drsScale > minDrs) {
+      drsScale = Math.max(minDrs, +(drsScale - 0.08).toFixed(2));
       applyDpr();
     } else if (avgFrameMs < budgetMs * 1.04 && avgWorkMs < budgetMs * 0.52 && drsScale < 1.0) {
       drsScale = Math.min(1.0, +(drsScale + 0.05).toFixed(2));
@@ -2884,6 +2953,8 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
         if (dtMs > 2 && dtMs < 120) {
           const hz = 1000 / dtMs;
           rafNativeHz = rafNativeHz * 0.85 + hz * 0.15;
+          if (hz > rafPeakHz) rafPeakHz = hz;
+          else rafPeakHz = rafPeakHz * 0.9995 + hz * 0.0005;
           const wantHigh = allowSoftwarePacer && state === 'playing' && (settings.targetFps ?? 120) >= 90;
           // 仅在浏览器低电量/节能锁帧（低于 72Hz）且单帧开销较低时才启用高精度软件起搏器补偿回 120FPS
           if (wantHigh && dtMs > 13.8 && avgWorkMs < 6.5) throttledStreak++;
@@ -3053,7 +3124,11 @@ restartLoop();
       if (!skinDone) skinDone = warmupSkinsStep();
       else gunDone = warmupWorldGunsStep();
     }
-    setTimeout(idleWarm, state === 'menu' ? 32 : 250);
+    if (state === 'menu' && typeof requestIdleCallback === 'function') {
+      requestIdleCallback(idleWarm, { timeout: 200 });
+    } else {
+      setTimeout(idleWarm, state === 'menu' ? 32 : 250);
+    }
   };
   setTimeout(idleWarm, 80);
 }
@@ -3065,7 +3140,7 @@ window.__perf = () => ({
   avgWorkMs: +avgWorkMs.toFixed(2), avgFrameMs: +avgFrameMs.toFixed(1), drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
   resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,
   pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
-  isTablet: isTabletDevice, isSafariWebKit, isIOSChrome, isIOSAltBrowser, isStandalonePWA, allowSoftwarePacer,
+  isTablet: isTabletDevice, isWindows, winGpuTier: winGpu.tier, gpuRenderer: winGpu.renderer, isSafariWebKit, isIOSChrome, isIOSAltBrowser, isStandalonePWA, allowSoftwarePacer,
   shadowType: renderer.shadowMap.type, shadowSize: sun.shadow.mapSize.x, shadowInterval,
   drawCalls: _lastDrawCalls, triangles: _lastTris,
   geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
