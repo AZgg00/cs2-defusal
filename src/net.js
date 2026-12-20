@@ -318,10 +318,13 @@ const PUBLIC_MQTT_BROKERS = [
   { name: 'HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },
 ];
 
-// 国内极速 STUN (28~55ms 打洞探测)；去掉海外代理污染的 Cloudflare STUN
+// 国内极速 STUN (拆分为独立对象以兼容 WebKit 并行查询多节点，辅助 NAT4 端口递增探测)
 const RTC_CONFIG = {
   iceServers: [
-    { urls: ['stun:stun.chat.bilibili.com:3478', 'stun:stun.miwifi.com:3478', 'stun:stun.hitv.com:3478'] },
+    { urls: 'stun:stun.miwifi.com:3478' },
+    { urls: 'stun:stun.hitv.com:3478' },
+    { urls: 'stun:stun.chat.bilibili.com:3478' },
+    { urls: 'stun:8.148.74.240:3478' },
   ],
   iceCandidatePoolSize: 4,
   bundlePolicy: 'max-bundle',
@@ -756,6 +759,8 @@ class P2PPeerLink {
     this._staleTimer = 0;
     this._predTimer = 0;
     this._predScheduled = false;
+    this._predSingleTimer = 0;
+    this._predSingleScheduled = false;
     this._remoteSrflx = [];
     this._seenRemoteCands = new Set();
     this.localCounts = { host: 0, srflx: 0, relay: 0 };
@@ -917,17 +922,11 @@ class P2PPeerLink {
     }
   }
 
-  // 对有序递增端口分配的对称型 NAT (NAT4) 在打洞受阻 1.8s 后温和补充相邻端口预测候选
+  // 对有序递增端口分配的对称型 NAT (NAT4) 在打洞受阻时补充相邻端口预测候选
   _maybeScheduleNat4Predict(ip) {
     if (this._predScheduled || this.closed || this.opened) return;
     const ports = [...new Set(this._remoteSrflx.filter(x => x.ip === ip).map(x => x.port))].sort((a, b) => a - b);
-    if (ports.length < 2) return;
-    let minStep = Infinity;
-    for (let i = 1; i < ports.length; i++) minStep = Math.min(minStep, ports[i] - ports[i - 1]);
-    if (minStep < 1 || minStep > 4) return;
-
-    this._predScheduled = true;
-    this._predTimer = setTimeout(async () => {
+    const injectGuesses = async (upCount, downCount, maxTotal, tag) => {
       if (this.closed || this.opened || !this.remoteDescSet) return;
       const st = this.pc.iceConnectionState;
       if (st === 'connected' || st === 'completed') return;
@@ -938,11 +937,11 @@ class P2PPeerLink {
       const minP = curPorts[0], maxP = curPorts[curPorts.length - 1];
       const known = new Set(curPorts);
       const guesses = [];
-      for (let d = 1; d <= 12 && guesses.length < 16; d++) {
+      for (let d = 1; d <= upCount && guesses.length < maxTotal; d++) {
         const p = maxP + d;
         if (p >= 1024 && p <= 65534 && !known.has(p)) guesses.push(p);
       }
-      for (let d = 1; d <= 4 && guesses.length < 16; d++) {
+      for (let d = 1; d <= downCount && guesses.length < maxTotal; d++) {
         const p = minP - d;
         if (p >= 1024 && p <= 65534 && !known.has(p)) guesses.push(p);
       }
@@ -951,10 +950,34 @@ class P2PPeerLink {
         const p = guesses[i];
         const s = tpl.candidate
           .replace(/^candidate:(\S+)\s+1\s+udp\s+\d+\s+(\d{1,3}(?:\.\d{1,3}){3})\s+\d+(\s+typ\s+srflx\b)/i,
-            `candidate:PRED${i} 1 udp 1000000 $2 ${p}$3`);
+            `candidate:${tag}${i} 1 udp 1000000 $2 ${p}$3`);
         try { await this.pc.addIceCandidate({ ...tpl, candidate: s }); } catch { }
       }
-    }, 1800);
+    };
+
+    if (ports.length < 2) {
+      if (ports.length === 1 && !this._predSingleScheduled) {
+        this._predSingleScheduled = true;
+        this._predSingleTimer = setTimeout(() => {
+          if (this._predScheduled) return;
+          const st = this.pc.iceConnectionState;
+          if (st !== 'checking' && st !== 'new') return;
+          injectGuesses(12, 4, 16, 'PREDS');
+        }, 1600);
+      }
+      return;
+    }
+
+    let minStep = Infinity;
+    for (let i = 1; i < ports.length; i++) minStep = Math.min(minStep, ports[i] - ports[i - 1]);
+    if (minStep < 1 || minStep > 24) return;
+
+    clearTimeout(this._predSingleTimer);
+    this._predSingleTimer = 0;
+    this._predScheduled = true;
+    this._predTimer = setTimeout(() => {
+      injectGuesses(24, 8, 32, 'PRED');
+    }, 800);
   }
 
   async _inspectRoute() {
@@ -970,11 +993,26 @@ class P2PPeerLink {
       if (!pair) return;
       const loc = stats.get(pair.localCandidateId);
       const rem = stats.get(pair.remoteCandidateId);
-      const addr = String(rem?.address || rem?.ip || loc?.address || '');
-      const isV6 = addr.includes(':') && !addr.endsWith('.local');
-      this.routeDesc = rType === 'relay' || loc?.candidateType === 'relay' ? '国内中转'
-        : rType === 'host' ? '同网直连'
-        : '跨网直连';
+      const lType = loc?.candidateType || '';
+      const rType = rem?.candidateType || '';
+      const locAddr = String(loc?.address || loc?.ip || '');
+      const locUrl = String(loc?.url || '');
+      const nb = (typeof window !== 'undefined') ? window.__nativeHost?.netBridge : null;
+      const directPort = nb?.directTurnPort | 0;
+      const relayPort = nb?.relayTurnPort | 0;
+      const isLocalDirectBridge = directPort > 0 && (
+        locUrl.includes(`127.0.0.1:${directPort}`) ||
+        (lType === 'relay' && locAddr && locAddr !== '8.148.74.240' && (loc?.relatedAddress === '127.0.0.1' || !relayPort || !locUrl.includes(`127.0.0.1:${relayPort}`)))
+      );
+      const isLocalRelayBridge = relayPort > 0 && (
+        locUrl.includes(`127.0.0.1:${relayPort}`) ||
+        (lType === 'relay' && locAddr === '8.148.74.240' && loc?.relatedAddress === '127.0.0.1')
+      );
+      const isRealRelay = isLocalRelayBridge || rType === 'relay' || (lType === 'relay' && !isLocalDirectBridge);
+      this.routeDesc = isRealRelay
+        ? (isLocalRelayBridge ? '国内中转(免代理)' : '国内中转')
+        : (rType === 'host' && lType === 'host') ? '同网直连'
+        : (isLocalDirectBridge ? '跨网直连(免代理)' : '跨网直连');
       this.onRoute?.(this.routeDesc);
       if (pair.nominated && this._statsTimer) {
         clearInterval(this._statsTimer);
@@ -989,6 +1027,7 @@ class P2PPeerLink {
     clearInterval(this._statsTimer);
     clearTimeout(this._staleTimer);
     clearTimeout(this._predTimer);
+    clearTimeout(this._predSingleTimer);
     try { this.ctrl.close(); } catch { }
     try { this.udp.close(); } catch { }
     try { this.pc.close(); } catch { }
@@ -1167,6 +1206,36 @@ export class MultiplayerManager {
   }
 
   _buildRtcConfig(useRelay = false) {
+    const nb = (typeof window !== 'undefined') ? window.__nativeHost?.netBridge : null;
+    if (nb?.directTurnPort && nb?.user && nb?.pass) {
+      const iceServers = [
+        { urls: `turn:127.0.0.1:${nb.directTurnPort}?transport=udp`, username: nb.user, credential: nb.pass },
+      ];
+      if (!useRelay) {
+        return { iceServers, iceCandidatePoolSize: 2, bundlePolicy: 'max-bundle' };
+      }
+      const tUrl = this.settings.turnUrl?.trim();
+      if (tUrl) {
+        const entry = { urls: tUrl };
+        if (this.settings.turnUser?.trim()) entry.username = this.settings.turnUser.trim();
+        if (this.settings.turnPass?.trim()) entry.credential = this.settings.turnPass.trim();
+        iceServers.push(entry);
+      }
+      if (nb.relayTurnPort) {
+        iceServers.push({
+          urls: `turn:127.0.0.1:${nb.relayTurnPort}?transport=udp`,
+          username: DEFAULT_RELAY_TURN.username,
+          credential: DEFAULT_RELAY_TURN.credential,
+        });
+      }
+      iceServers.push({
+        urls: 'turn:8.148.74.240:3478?transport=tcp',
+        username: DEFAULT_RELAY_TURN.username,
+        credential: DEFAULT_RELAY_TURN.credential,
+      });
+      return { iceServers, iceCandidatePoolSize: 2, bundlePolicy: 'max-bundle' };
+    }
+
     const iceServers = [...RTC_CONFIG.iceServers];
     if (useRelay) {
       const tUrl = this.settings.turnUrl?.trim();
@@ -1677,7 +1746,7 @@ export class MultiplayerManager {
     const allowRelay = this.settings.relayFallback !== false && this._hasRelayServer();
 
     // 第 1 阶段：纯 P2P 直连（0 中转开销）
-    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 3800, joinOpts });
+    const res1 = await this._dialP2PAttempt(code, hostId, { useRelay: false, timeoutMs: 4800, joinOpts });
     if (res1.ok) return true;
     if (this.p2pRole !== 'client' || !this.sigBus || res1.aborted) {
       this.lastFailReason = this.lastFailReason || res1.reason || 'ice_failed';

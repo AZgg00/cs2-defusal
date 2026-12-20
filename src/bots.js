@@ -1,7 +1,7 @@
 // ======================================================================
 //  战术机器人 AI v2：
 //  · T 阵营：识别真人队友路线自动抱团跟随 / 破点补枪；全机模式执行 4+1 爆弹、
-//    3+2 A大A小同步夹 A、五人抱团 Rush B、下通道中路夹 B，携包者走二线掩护下包
+//    3+2 A大A小同步夹 A、五人抱团 Rush B（后花园→B2→B通）、B2→B1中路夹 B，携包者走二线掩护下包
 //  · CT 阵营：2-1-2 掩体交叉火力、双角度轮巡与小身位晃身架枪、C4 识别/队友阵亡秒报点回防、
 //    残局协同回防 + 封烟掩护拆包、近战切手枪、预瞄压制与急停射击
 // ======================================================================
@@ -24,22 +24,22 @@ const SPOTS = {
     { c: [51, 17], look: [43, 15], alt: [56, 21] },   // A 平台南侧架 A 小与下方警家
   ],
   holdB: [
-    { c: [7, 7], look: [9, 26], alt: [20, 18] },      // B 后平台沙袋架 B 通道口
-    { c: [16, 14], look: [9, 26], alt: [21, 18] },    // B 包点右侧交叉火力架 B 通道
-    { c: [6, 16], look: [9, 26], alt: [20, 11] },     // B 左死角反架 B 通道 + 狗洞
-    { c: [18, 9], look: [9, 25], alt: [21, 18] },     // B 狗洞内侧架 B 通与 B 门
+    { c: [7, 7], look: [9, 25], alt: [20, 19] },      // B 后平台沙袋架 B通口
+    { c: [16, 14], look: [9, 25], alt: [21, 19] },    // B 包点右侧交叉火力架 B通
+    { c: [6, 16], look: [9, 25], alt: [20, 11] },     // B 左死角反架 B通 + 狗洞
+    { c: [18, 9], look: [9, 25], alt: [21, 19] },     // B 狗洞内侧架 B通与 B 门
   ],
   holdMid: [
-    { c: [30, 20], look: [34, 42], alt: [40, 29] },   // CT 中路中门后架中路与 A 小栈道
-    { c: [34, 22], look: [34, 46], alt: [29, 32] },   // 中门缝直架中路与下通道口
+    { c: [30, 20], look: [33, 42], alt: [40, 29] },   // CT 中路中门后架中路与 A 小栈道
+    { c: [34, 22], look: [33, 48], alt: [29, 31] },   // 中门缝直架中路/暗道与 B1 口
   ],
   // T 抱团进攻路线（含集结点、推进路点 [x,z,upperBridge]、预瞄角、封烟点、爆闪点）
   routes: {
     A_long: {
       site: 'A',
       rally: [56, 47],
-      next: [[58, 39], [64, 34], [65, 22], [66, 12], [58, 10]],
-      looks: [[58, 36], [65, 20], [55, 21], [56, 10], [45, 15]],
+      next: [[57, 39], [64, 34], [65, 22], [66, 12], [58, 10]],
+      looks: [[57, 36], [65, 20], [55, 21], [56, 10], [45, 15]],
       smoke: [57, 21], // 封警家斜坡过点烟
       flash: [64, 25], // A 大高闪清车位/平台
     },
@@ -53,19 +53,19 @@ const SPOTS = {
     },
     B_rush: {
       site: 'B',
-      rally: [15, 41],
-      next: [[9, 34], [9, 24], [11, 14]],
-      looks: [[9, 25], [8, 8], [20, 17]],
-      smoke: [20, 18], // 封 B 门回防烟
-      flash: [11, 16], // B 通出洞闪
+      rally: [18, 51], // 后花园集结
+      next: [[18, 42], [10, 35], [9, 25], [11, 14]], // 后花园 → B2 → B通 → B 包点
+      looks: [[15, 39], [9, 25], [8, 8], [20, 18]],
+      smoke: [20, 19], // 封 B 门回防烟
+      flash: [11, 16], // B通出洞闪
     },
     Mid_to_B: {
       site: 'B',
-      rally: [26, 32],
-      next: [[33, 30], [32, 22], [22, 18], [14, 14]],
-      looks: [[33, 23], [24, 18], [12, 12], [8, 8]],
+      rally: [18, 41], // B2 集结转 B1 夹击
+      next: [[18, 32], [27, 31], [33, 29], [33, 22], [22, 19], [14, 14]], // B2 → B1 → 中路 → 中门 → B门 → B包点
+      looks: [[24, 31], [33, 23], [24, 19], [12, 12], [8, 8], [8, 8]],
       smoke: [39, 21], // 封警家桥洞中门过点烟
-      flash: [20, 18], // B 门闪光突破
+      flash: [20, 19], // B 门闪光突破
     },
   },
   // C4 安全下包点（靠近掩体后侧，绝不在空旷处裸下包）
@@ -79,10 +79,10 @@ const SPOTS = {
     { c: [52, 17], look: [56, 21], alt: [44, 15] },   // A 平台悬崖俯架下方警家回防
   ],
   postB: [
-    { c: [6, 6], look: [20, 18], alt: [20, 11] },     // B 后平台架 B 门与狗洞
-    { c: [9, 25], look: [20, 18], alt: [13, 12] },    // B 通道口藏身断拆包
-    { c: [17, 20], look: [20, 18], alt: [20, 11] },   // B 门内侧卡近点
-    { c: [6, 19], look: [20, 11], alt: [12, 11] },    // 废车旁双架狗洞与包点
+    { c: [6, 6], look: [20, 19], alt: [20, 11] },     // B 后平台架 B 门与狗洞
+    { c: [9, 25], look: [20, 19], alt: [13, 12] },    // B通口藏身断拆包
+    { c: [17, 20], look: [20, 19], alt: [20, 11] },   // B 门内侧卡近点
+    { c: [6, 19], look: [20, 11], alt: [12, 11] },    // 废车旁架狗洞与包点
   ],
 };
 
@@ -163,8 +163,10 @@ export class TeamAI {
     let hRoute = null;
     if (cx >= 49) hRoute = 'A_long';
     else if (cx >= 38 && cz <= 42) hRoute = 'A_short';
-    else if (cx <= 23 || (cx <= 30 && cz >= 36 && cz <= 45)) hRoute = 'B_rush';
-    else if (cx >= 31 && cx <= 37 && cz <= 48) hRoute = h.pos.x > 34.5 * 64 ? 'A_short' : 'Mid_to_B';
+    else if (cx <= 23 || (cx <= 30 && cz >= 44 && cz <= 59)) hRoute = 'B_rush'; // 后花园 / B2 / B通
+    else if (cx >= 16 && cx <= 30 && cz >= 29 && cz <= 37) hRoute = 'Mid_to_B'; // B1
+    else if (cx >= 32 && cx <= 36 && cz >= 51 && cz <= 62) hRoute = h.pos.x > 34.5 * 64 ? 'A_short' : 'Mid_to_B'; // 暗道
+    else if (cx >= 31 && cx <= 37 && cz <= 50) hRoute = h.pos.x > 34.5 * 64 ? 'A_short' : 'Mid_to_B';
     if (!hRoute) return;
 
     const newSite = SPOTS.routes[hRoute].site;
@@ -194,7 +196,7 @@ export class TeamAI {
     const g = this.game, m = g.map;
     if (!this.plan || !enemyPos) return;
     const area = m.areaName(enemyPos.x, enemyPos.z, enemyPos.y);
-    const site = m.siteOfArea(area) || (area === '中路' || area === '中门' || area === 'CT 中路' ? 'mid' : null);
+    const site = m.siteOfArea(area) || (area === '中路' || area === '中门' || area === 'CT 中路' || area === '暗道' ? 'mid' : null);
     const hasC4 = !!(enemy && enemy.inv?.c4);
     this.plan.callout = { pos: enemyPos.clone(), t: g.time, site, hasC4, kind };
 
@@ -228,14 +230,18 @@ export class BotBrain {
     this.setDifficulty(difficulty);
     this.reset();
   }
-  setDifficulty(d) { this.skill = SKILL[d] || SKILL.normal; }
+  setDifficulty(d) { this.diff = d || 'normal'; this.skill = SKILL[d] || SKILL.normal; }
 
   reset() {
     this.goal = null; this.goalKey = ''; this.goalUpper = false; this.path = null; this.pathIdx = 0; this.repathAt = 0;
     this.target = null; this.targetSince = 0; this.reactAt = 0; this.aimHead = false;
     this.errYaw = 0; this.errPitch = 0;
     this.lastSeen = null; this.suppressUntil = 0; this.lookAt = null; this.lookUntil = 0;
-    this.stuckT = 0; this.jiggle = 0; this.jiggleT = 0;
+    this.stuckT = 0; this._progX = 0; this._progZ = 0; this._progT = 0;
+    this._unstickDir = ((this.p?.id || 0) & 1) ? 1 : -1;
+    this.unstick = 0; this._failCount = 0; this._hopUntil = 0;
+    this._boostUntil = 0; this._boostCooldown = 0;
+    this.jiggle = 0; this.jiggleT = 0;
     this.burst = 0; this.pauseUntil = 0;
     this.thinkT = ((this.p?.id || 0) * 0.017) % 0.09;
     this.hold = this.hold || null; this.route = this.route || null; this.stage = 0;
@@ -445,6 +451,11 @@ export class BotBrain {
     p.yaw += sy; p.pitch = Math.max(-1.48, Math.min(1.48, p.pitch + sp));
     if (blind) p.yaw += Math.sin(g.time * 3 + p.id) * dt * 1.5;
 
+    // 双胡须射线实时避障（滑过门框、箱角与拐角，避免顶墙死磕）
+    if (moveDir && !wantStop && !this.atGoal) {
+      this._steerAvoidObstacles(moveDir);
+    }
+
     // ---------- 输出移动指令（支持侧身预瞄推进！）----------
     cmd.yaw = p.yaw; cmd.pitch = p.pitch;
     if ((moveDir && !wantStop) || (moveDir && this.jiggle && wantStop)) {
@@ -457,27 +468,108 @@ export class BotBrain {
       cmd.forward = 0; cmd.side = 0;
     }
 
-    // 防卡死脱困
-    if (moveDir && !wantStop && !this.atGoal) {
-      if (p.speed2D() < 28) {
+    // 三层防卡死脱困（基于真实位移检测 + 一致方向绕行 + 仅在矮障/短脉冲时跳跃）
+    if (moveDir && !wantStop && !this.atGoal && !this.throwing && !this.action) {
+      const moved = Math.hypot(p.pos.x - this._progX, p.pos.z - this._progZ);
+      if (moved >= 42 || this._progT === 0) {
+        this._progX = p.pos.x; this._progZ = p.pos.z; this._progT = g.time;
+        this.stuckT = 0; this._failCount = 0;
+      } else if (g.time - this._progT > 0.45 || p.speed2D() < 28) {
         this.stuckT += dt;
-        if (this.stuckT > 0.3) { cmd.side = (Math.sin(g.time * 8 + p.id) > 0 ? 1 : -1); }
-        if (this.stuckT > 0.8) { cmd.jump = true; cmd.duck = this.stuckT > 1.0; }
-        
-        // 智能双架 (Hard/Expert): 队友卡在一起时，ID大的主动蹲下做垫脚石，ID小的起跳转移
-        if ((this.diff === 'hard' || this.diff === 'expert') && this.stuckT > 0.6) {
-          const ally = g.players.find(x => x.alive && x.team === p.team && x !== p && p.pos.distanceToSquared(x.pos) < 2500);
+        // 决定性选择更开阔的绕行侧并锁定方向，避免左右鬼畜抖动
+        if (this.stuckT > 0.35 && (!this.unstick || g.time >= this.unstick)) {
+          this._unstickDir = this._pickOpenSide(moveDir);
+          this.unstick = g.time + 0.5;
+        }
+        if (this.stuckT > 0.35) {
+          cmd.side = this._unstickDir;
+        }
+        // 仅当前方齐腰受阻且头顶空旷，或长时间卡住触发单次 0.25s 短跳脉冲，杜绝卡门原地无限蹦
+        const lowStepHit = g.world.raycast(p.pos.x, p.pos.y + 18, p.pos.z, moveDir.x, 0, moveDir.z, 38)
+          && !g.world.raycast(p.pos.x, p.pos.y + 62, p.pos.z, moveDir.x, 0, moveDir.z, 40);
+        if ((lowStepHit && this.stuckT > 0.25 && g.time >= this._hopUntil) ||
+            (this.stuckT > 0.9 && this.stuckT < 1.15 && g.time >= this._hopUntil)) {
+          this._hopUntil = g.time + 0.65;
+          cmd.jump = true;
+        }
+
+        // 智能双架 (Hard/Expert): 限定最长 1.4s + 6s 冷却，绝不永久蹲卡
+        if ((this.diff === 'hard' || this.diff === 'expert') && this.stuckT > 0.65 && g.time >= this._boostCooldown) {
+          const ally = g.players.find(x => x.alive && x.team === p.team && x !== p && Math.abs(x.pos.y - p.pos.y) < 36 && p.pos.distanceToSquared(x.pos) < 2500);
           if (ally) {
-            if (p.id > ally.id) { cmd.duck = true; cmd.jump = false; cmd.forward = 0; cmd.side = 0; this.stuckT = 0.5; }
-            else { cmd.jump = true; cmd.duck = this.stuckT > 0.8; }
+            if (!this._boostUntil) this._boostUntil = g.time + 1.4;
+            if (g.time < this._boostUntil) {
+              if (p.id > ally.id) { cmd.duck = true; cmd.jump = false; cmd.forward = 0; cmd.side = 0; }
+              else { cmd.jump = true; }
+            } else {
+              this._boostUntil = 0;
+              this._boostCooldown = g.time + 6.0;
+            }
           }
         }
 
-        if (this.stuckT > 1.6) { this.path = null; this.repathAt = 0; this.stuckT = 0; this.unstick = g.time + 0.45; }
-      } else this.stuckT = Math.max(0, this.stuckT - dt);
+        if (this.stuckT > 1.5) {
+          this._failCount++;
+          this.stuckT = 0;
+          this._progT = g.time;
+          this._progX = p.pos.x; this._progZ = p.pos.z;
+          this._unstickDir = -this._unstickDir;
+          this.unstick = g.time + 0.55;
+          if (this.path && this.pathIdx + 1 < this.path.length) {
+            this.pathIdx++;
+          } else {
+            this.path = null; this.repathAt = 0;
+          }
+          if (this._failCount >= 2) {
+            this._failCount = 0;
+            // 若当前推进路段反复受阻，主动切向下一个路点或刷新目标点防止死循环
+            const rt = SPOTS.routes[this.route];
+            if (p.team === 'T' && rt && this.stage + 1 < (rt.next?.length || 0)) this.stage++;
+            this.siteSpot = null;
+            this.path = null; this.repathAt = 0;
+          }
+        }
+      } else {
+        this.stuckT = Math.max(0, this.stuckT - dt * 2);
+      }
     }
-    if (this.unstick && g.time < this.unstick) cmd.side = (p.id % 2 === 0) ? 1 : -1;
+    if (this.unstick && g.time < this.unstick && !wantStop && !this.atGoal) {
+      cmd.side = this._unstickDir;
+    }
     return cmd;
+  }
+
+  _pickOpenSide(dir) {
+    const g = this.game, p = this.p;
+    const rx = -dir.z, rz = dir.x;
+    const hL = g.world.raycast(p.pos.x, p.pos.y + 30, p.pos.z, -rx, 0, -rz, 64);
+    const hR = g.world.raycast(p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 64);
+    const dL = hL ? hL.t : 64, dR = hR ? hR.t : 64;
+    if (Math.abs(dR - dL) > 6) return dR > dL ? 1 : -1;
+    return ((p.id || 0) & 1) ? 1 : -1;
+  }
+
+  _steerAvoidObstacles(moveDir) {
+    const g = this.game, p = this.p;
+    const oy = p.pos.y + 30;
+    const dx = moveDir.x, dz = moveDir.z;
+    const cHit = g.world.raycast(p.pos.x, oy, p.pos.z, dx, 0, dz, 36);
+    if (!cHit && this.stuckT < 0.2) return;
+    const cosA = 0.848, sinA = 0.53; // ~32°
+    const lx = dx * cosA + dz * sinA, lz = -dx * sinA + dz * cosA;
+    const rx = dx * cosA - dz * sinA, rz = dx * sinA + dz * cosA;
+    const lHit = g.world.raycast(p.pos.x, oy, p.pos.z, lx, 0, lz, 48);
+    const rHit = g.world.raycast(p.pos.x, oy, p.pos.z, rx, 0, rz, 48);
+    const dL = lHit ? lHit.t : 48;
+    const dR = rHit ? rHit.t : 48;
+    if (!lHit && !rHit && !cHit) return;
+    const side = Math.abs(dR - dL) > 4 ? (dR > dL ? 1 : -1) : this._unstickDir;
+    const weight = cHit ? Math.max(0.55, 1 - cHit.t / 36) : 0.45;
+    // 垂直于 moveDir 的左右方向
+    const px = -dz * side, pz = dx * side;
+    const nx = dx + px * weight * 1.4, nz = dz + pz * weight * 1.4;
+    const nl = Math.hypot(nx, nz) || 1;
+    moveDir.x = nx / nl; moveDir.z = nz / nl;
   }
 
   lastSeenRecent() { return this.lastSeen && this.game.time - this.lastSeen.t < 4.2; }

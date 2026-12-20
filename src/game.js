@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { WEAPONS, GEAR, ROUND, ECON, GRENADE_LIMIT, BOT_NAMES, MOVE, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, GUN_AUDIO } from './config.js';
 import { Player, makeItem } from './entities.js';
 import { playerMove, resolvePlayerCollisions, rescuePlayerFromSolid } from './physics.js';
-import { updateWeapon, switchSlot, switchGrenade } from './weapons.js';
+import { updateWeapon, switchSlot, switchGrenade, patternAt } from './weapons.js';
 import { CharacterModel } from './characters.js';
 import { BotBrain, TeamAI, botBuy } from './bots.js';
 import { GrenadeSystem } from './grenades.js';
@@ -654,27 +654,47 @@ export class Game {
         me._predZoomAt = performance.now();
         this.onZoom(me);
       }
+      const noRecoil = !!this.privAssist?.isNoRecoilActive?.();
+      if (!noRecoil && w && w.recoil && (w.slot === 'primary' || w.slot === 'secondary')) {
+        const rate = w.rate || 0.1;
+        if (this.time - (me.lastShot || 0) > rate + 0.015 || !localCmd.attack) {
+          const kRec = w.spread ? 0.36 / w.spread.recover : 1;
+          me.recoilIndex = Math.max(0, (me.recoilIndex || 0) - dt * kRec * (3 + 2.5 * (me.recoilIndex || 0)));
+        }
+      } else if (noRecoil || !w?.recoil) {
+        me.recoilIndex = 0;
+      }
       if (!this.freeze && this.phase === 'live' && w && (w.slot === 'primary' || w.slot === 'secondary')) {
         const wantFire = w.auto ? localCmd.attack : pressed1;
         if (wantFire && it && it.mag > 0 && me.reloadUntil === 0 && this.time >= me.drawUntil && this.time >= (me._predNextFire || 0)) {
           me._predNextFire = this.time + w.rate;
           me._predShotsPending = Math.min(6, (me._predShotsPending || 0) + 1);
           me._predShotAt = performance.now();
-          const noRecoil = !!this.privAssist?.isNoRecoilActive?.();
+          me.lastShot = this.time;
           me.fireKick = noRecoil ? 0.25 : 1;
           if (!noRecoil) {
             me.viewPunch += w.dmg > 60 ? 2.2 : 0.6;
-            me.punchTarget.p = Math.min(9, me.punchTarget.p + (w.dmg > 60 ? 4 : 1.3));
+            if (w.recoil) {
+              me.recoilIndex = Math.min(me.recoilIndex || 0, w.recoil.length - 1) + 1;
+            } else {
+              me.punchTarget.p = Math.min(9, me.punchTarget.p + (w.dmg > 60 ? 4 : 1.3));
+            }
           }
           if (w.scoped && me.zoom > 0) me.zoom = 0;
           this.onShot(me, w, null);
         }
       }
+      if (!noRecoil && w && w.recoil && w.spread) {
+        const pt = patternAt(w, me.recoilIndex || 0);
+        me.punchTarget.p = pt[0];
+        me.punchTarget.y = pt[1];
+      } else if (noRecoil || !w?.recoil) {
+        me.punchTarget.p *= Math.exp(-dt * 10);
+        me.punchTarget.y *= Math.exp(-dt * 10);
+      }
       const kf = Math.min(1, dt * 28);
       me.punch.p += (me.punchTarget.p - me.punch.p) * kf;
       me.punch.y += (me.punchTarget.y - me.punch.y) * kf;
-      me.punchTarget.p *= Math.exp(-dt * 10);
-      me.punchTarget.y *= Math.exp(-dt * 10);
       me.viewPunch *= Math.exp(-dt * 14);
       if (me.aimPunch) {
         const kap = Math.exp(-dt * 7.8);

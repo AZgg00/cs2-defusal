@@ -1,12 +1,13 @@
 // ======================================================================
-//  地图「沙城 Sandline」v3 —— 深度还原 CS2 Dust2 / CF 沙漠灰经典三路立体结构
+//  地图「沙城 Sandline」v4 —— 深度还原 CS2 Dust2 / CF 沙漠灰经典三路立体结构
 //  核心地标：
 //    · A 门大房（室内顶棚）+ A 门双扇木门 + 门外蓝箱 + 90° 拐角进 A 大道
 //    · A 大道南端完整下沉式「A 大坑」(y=-52) + 宽斜坡 + 大坑侧平台（对狙 A 平台）
 //    · A 大道烧车位 + 十字路口 + 沿东墙抬升的「A 包斜坡」直通 A 包点高台 (y=+64)
 //    · 中路「Xbox 木箱」（可跳上 A 小）+ A 小栈道 + A 小楼梯 + 3D「A 小高架桥」
 //    · 「警家 (CT 出生点)」(y=-48) 位于 A 小高架桥正下方及 A 小/A 包悬崖正下方，经警家斜坡上 A 大
-//    · 中门双扇门缝（T 家高台直瞄）+ B 门 + B 狗洞窗口 + 收窄的 B 上/下通道（下通道直通中路）
+//    · 「暗道」(Suicide) 下沉窄巷直通中路（保留匪家高台直瞄中门缝）+「后花园」连接 T 家、中路与 B2
+//    · 中门双扇门缝 + B 门 + B 狗洞窗口 +「B通」+「B2」（二层大厅 y=+20）+「B1」（一层下通道 y=-24 直通中路）
 // ======================================================================
 import * as THREE from 'three';
 import { getMaterials, siteDecal, grimeDecal, posterDecal } from './textures.js';
@@ -169,11 +170,24 @@ export class GameMap {
   area(name, x0, z0, x1, z1) { this.areas.push({ name, x0, z0, x1, z1 }); }
 
   define() {
-    // ================ 1. T 出生点（后方狙击高台直架中门 + 前广场） ================
-    this.carve(27, 63, 47, 69, 28, 'tspawn');                // T 家高台（可直架中门缝）
-    this.ramp(27, 60, 47, 62, '+z', 0, 28, 'tspawn');        // T 家高台斜坡
-    this.carve(22, 56, 55, 59, 0, 'tspawn');                 // T 家前庭
-    this.carve(24, 44, 30, 55, 0, 'street');                 // T → B 一层坡道
+    // ================ 1. T 出生点 + 暗道 (Suicide) + 后花园 ================
+    this.carve(26, 63, 48, 69, 28, 'tspawn');                // T 家高台（可直架中门缝）
+    this.ramp(24, 60, 30, 62, '+z', 0, 28, 'tspawn');        // T 西侧下坡 → 后花园 / T 西庭
+    this.carve(24, 55, 30, 59, 0, 'tspawn');                 // T 西庭
+    this.ramp(38, 60, 48, 62, '+z', 0, 28, 'tspawn');        // T 东侧下坡 → A 门 / T 东庭
+    this.carve(38, 55, 55, 59, 0, 'tspawn');                 // T 东庭
+    this.carve(38, 50, 44, 54, 0, 'tspawn');                 // T 东庭 → 中路连接口
+
+    // 暗道（Suicide）：两侧高墙夹持的下沉直道，顶棚 y=148 不遮挡匪家高台(眼高 y=92)直瞄中门
+    this.ramp(32, 60, 36, 62, '+z', -12, 28, 'suicide');     // 匪家高台下暗道坡
+    this.carve(32, 54, 36, 59, -12, 'suicide');              // 暗道下沉窄巷
+    this.cover(32, 56, 36, 58, 148);                         // 暗道拱廊顶棚
+    this.ramp(32, 51, 36, 53, '-z', -12, 0, 'suicide');      // 暗道北出口上中路坡
+
+    // 后花园（Outside Tunnels）：阳光庭院，连通 T 西庭、中路与 B2 斜坡
+    this.carve(12, 47, 24, 59, 0, 'backyard');               // 后花园主庭院
+    this.carve(25, 47, 30, 54, 0, 'backyard');               // 后花园 → 中路拐角
+    this.ramp(14, 44, 21, 46, '-z', 0, 20, 'backyard');      // 后花园 → B2 二层宽斜坡
 
     // ================ 2. A 门大房 → A 门 → 蓝箱 → A 大坑 → A 大道 ================
     this.carve(51, 52, 57, 55, 0, 'out');                    // T → A 门房前院
@@ -196,7 +210,7 @@ export class GameMap {
     this.carve(50, 18, 59, 18, 64, 'asite');                 // A 包点南侧悬崖阳台（俯瞰下方警家）
 
     // ================ 4. 中路 + Xbox + A 小栈道 + A 小高架桥 ================
-    this.carve(31, 27, 37, 55, 0, 'mid');                    // 中路主干
+    this.carve(31, 27, 37, 50, 0, 'mid');                    // 中路主干（南接暗道出口与后花园连接口）
     this.carve(38, 36, 42, 40, 0, 'short');                  // 中路进 A 小拐角
     this.ramp(38, 30, 42, 35, '-z', 0, 36, 'short');         // A 小栈道（Catwalk）下段斜坡
     this.carve(38, 28, 42, 29, 36, 'short');                 // A 小栈道平台（紧邻 Xbox，可由中路跳上）
@@ -221,16 +235,20 @@ export class GameMap {
     this.carve(17, 4, 19, 8, 0, 'bsite');                    // B 包点东北角
     this.ramp(15, 4, 16, 8, '-x', 0, 16, 'bsite');           // B 后点小斜坡
     this.carve(4, 4, 14, 8, 16, 'bsite');                    // B 包点后平台
-    this.carve(8, 24, 11, 26, 0, 'btunnel');                 // B 通道出口
-    this.carve(7, 27, 11, 43, 0, 'tunnel');                  // B 通道（收窄带顶）
-    this.carve(12, 39, 23, 43, 0, 'tunnel');                 // B 一层（上通道大厅）
-    this.carve(17, 32, 20, 38, 0, 'tunnel');                 // B 下通道连接段
-    this.carve(21, 31, 30, 34, 0, 'tunnel');                 // B 下通道（直通中路 Xbox 旁）
+    this.carve(8, 24, 11, 29, 0, 'btunnel');                 // B通出口（直出 B 包点）
+    this.ramp(8, 30, 11, 32, '+z', 0, 20, 'btunnel');        // B2 → B通下坡
+    this.carve(7, 33, 12, 43, 20, 'b2');                     // B2 西侧走廊 (y=+20)
+    this.carve(13, 38, 22, 43, 20, 'b2');                    // B2 二层大厅 (y=+20)
+    this.ramp(16, 34, 19, 37, '+z', -24, 20, 'b1');          // B2 → B1 下沉楼梯斜坡
+    this.carve(16, 29, 27, 33, -24, 'b1');                   // B1 一层下通道 (y=-24)
+    this.ramp(28, 29, 30, 33, '+x', -24, 0, 'b1');           // B1 → 中路出口斜坡（紧邻 Xbox）
 
-    this.cover(7, 27, 11, 43, 148);
-    this.cover(12, 39, 23, 43, 148);
-    this.cover(17, 32, 20, 38, 140);
-    this.cover(21, 31, 30, 34, 140);
+    this.cover(8, 25, 11, 29, 148);
+    this.cover(8, 30, 11, 32, 168);
+    this.cover(7, 33, 12, 43, 168);
+    this.cover(13, 38, 22, 43, 168);
+    this.cover(16, 34, 19, 37, 168);
+    this.cover(16, 29, 29, 33, 124);
 
     // ================ 7. 经典战术掩体与箱位 ================
     const cr = (a, b, c, d, h, m = 'crate', blk = true) => this.crate(a, b, c, d, h, m, blk);
@@ -249,21 +267,24 @@ export class GameMap {
     // 中路 Xbox（高度 28，可从中路直接跳上 Xbox 再上 A 小栈道！）+ 中路侧箱
     cr(36, 27, 37, 28, 28, 'crate', true);
     cr(31, 43, 31, 44, 64);
-    // B 包点掩体（双层中箱、狙击后台箱、门后箱、B 一层中柱）
+    // B 包点掩体（双层中箱、狙击后台箱、门后箱）+ B2 中柱与侧箱 + 后花园掩体
     cr(9, 11, 10, 12, 120); cr(11, 11, 11, 11, 64);
     cr(6, 5, 6, 5, 64); cr(13, 16, 14, 16, 64);
     cr(5, 18, 5, 19, 64); cr(17, 21, 17, 21, 64);
-    cr(16, 41, 16, 41, 148);
+    cr(15, 40, 16, 40, 148);
+    cr(12, 42, 12, 42, 56); cr(21, 42, 21, 42, 64);
+    cr(15, 52, 15, 52, 58); cr(21, 49, 21, 49, 54);
 
     // ================ 8. 场景道具 ================
     this.prop('car', 68, 22, { w: 2, d: 2 });                // A 大道经典烧车位
     this.blocked[this.idx(69, 22)] = 1; this.blocked[this.idx(68, 23)] = 1; this.blocked[this.idx(69, 23)] = 1;
     this.prop('car', 4, 21, { w: 2, d: 2 });                 // B 包点废车位
     this.blocked[this.idx(5, 21)] = 1; this.blocked[this.idx(4, 22)] = 1; this.blocked[this.idx(5, 22)] = 1;
-    this.prop('palm', 26, 57); this.prop('palm', 50, 66); this.prop('palm', 54, 39); this.prop('palm', 26, 19);
+    this.prop('palm', 25, 58); this.prop('palm', 49, 57); this.prop('palm', 54, 39); this.prop('palm', 26, 19);
+    this.prop('palm', 14, 57); this.prop('palm', 23, 56);    // 后花园棕榈树
     this.prop('barrels', 62, 33); this.prop('barrels', 67, 5); this.prop('barrels', 19, 5);
-    this.prop('barrels', 37, 52); this.prop('barrels', 53, 50);
-    this.prop('sandbags', 65, 5); this.prop('sandbags', 9, 5);
+    this.prop('barrels', 38, 52); this.prop('barrels', 53, 50); this.prop('barrels', 13, 49);
+    this.prop('sandbags', 65, 5); this.prop('sandbags', 9, 5); this.prop('sandbags', 18, 56);
 
     // ================ 9. 战术报点区域名 ================
     const A = (n, ...r) => this.area(n, ...r);
@@ -271,14 +292,15 @@ export class GameMap {
     A('A 大坑', 61, 41, 69, 53); A('A 大道', 60, 18, 69, 40); A('A 包斜坡', 63, 10, 69, 17);
     A('A 包点', 50, 4, 69, 18); A('A 小道', 38, 12, 49, 18); A('A 小栈道', 38, 25, 42, 40);
     A('警家斜坡', 55, 19, 59, 24); A('警家 (CT)', 36, 19, 54, 24);
-    A('中门', 31, 24, 35, 26); A('CT 中路', 25, 18, 35, 23); A('中路', 31, 27, 37, 55);
+    A('中门', 31, 24, 35, 26); A('CT 中路', 25, 18, 35, 23); A('中路', 31, 27, 37, 50);
     A('B 门', 20, 15, 24, 21); A('B 狗洞', 20, 10, 24, 14); A('B 包点', 4, 4, 19, 23);
-    A('B 通道口', 8, 24, 11, 26); A('B 通道', 7, 27, 11, 43); A('B 一层', 12, 39, 23, 43);
-    A('下通道', 17, 31, 30, 38); A('T 坡道', 24, 44, 30, 55); A('匪家 (T)', 22, 56, 55, 69);
+    A('B通', 8, 24, 11, 32); A('B2', 7, 33, 22, 43); A('B1', 16, 29, 30, 37);
+    A('后花园', 12, 44, 30, 59); A('暗道', 32, 51, 36, 62);
+    A('匪家 (T)', 24, 55, 55, 69);
 
     this.siteAreas = {
       A: ['A 小道', 'A 小栈道', 'A 包点', 'A 包斜坡', 'A 大道', 'A 大坑', '蓝箱', 'A 门', 'A 门房', '警家斜坡'],
-      B: ['B 包点', 'B 门', 'B 狗洞', 'B 通道口', 'B 通道', 'B 一层'],
+      B: ['B 包点', 'B 门', 'B 狗洞', 'B通', 'B2', 'B1'],
     };
 
     this.sites = {
@@ -287,12 +309,23 @@ export class GameMap {
     };
     this.buyZones = {
       CT: { x0: 36 * C, z0: 18.5 * C, x1: 55.5 * C, z1: 24.8 * C },
-      T: { x0: 22 * C, z0: 55.5 * C, x1: 55.5 * C, z1: 70 * C },
+      T: { x0: 24 * C, z0: 55.5 * C, x1: 55.5 * C, z1: 70 * C },
     };
     this.spawns = {
       CT: [[40, 21], [43, 20], [46, 22], [49, 21], [52, 22]].map(([x, z]) => this.cellCenter(x, z)),
       T: [[32, 65], [35, 66], [38, 65], [42, 66], [45, 64]].map(([x, z]) => this.cellCenter(x, z)),
     };
+    // 门扇真实碰撞与导航共享表（确保机器人寻路严格走门缝正中，绝不撞门框卡死）
+    this.doorObstacles = [
+      // A门双扇木门（门缝居中 x=57，净宽 102 单位）
+      { mn: [55 * C, 0, 42 * C - 4], mx: [56.7 * C, 160, 42 * C + 4] },
+      { mn: [58.3 * C, 0, 42 * C + 26], mx: [60 * C, 160, 42 * C + 34] },
+      // 中门双扇木门（保留经典对狙斜缝，净宽 72 单位居中 x=33）
+      { mn: [31 * C, -14, 25 * C - 4], mx: [33 * C - 4, 146, 25 * C + 4] },
+      { mn: [34 * C + 4, -18, 25 * C + 20], mx: [36 * C, 146, 25 * C + 28] },
+      // B门（净宽 124 单位，通行 cell (20,18)~(20,19)）
+      { mn: [20 * C - 4, 0, 17 * C], mx: [20 * C + 4, 156, 17 * C + 68] },
+    ];
     this._areaGrid = new Array(W * H).fill('');
     for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
       for (let i = 0; i < this.areas.length; i++) {
@@ -410,7 +443,7 @@ export class GameMap {
     // ---------------- 地面 ----------------
     const floorMat = (i) => {
       const zn = this.zone[i];
-      if (this.ceil[i] > 0 || zn === 'tunnel' || this.bridge[i]) return 'floorDark';
+      if (this.ceil[i] > 0 || zn === 'b1' || zn === 'b2' || zn === 'btunnel' || zn === 'suicide' || this.bridge[i]) return 'floorDark';
       if (zn === 'asite' || zn === 'bsite' || zn === 'ctspawn' || zn === 'short' || zn === 'aramp' || zn === 'adoors' || zn === 'bwindow') return 'floor';
       return 'sand';
     };
@@ -464,7 +497,7 @@ export class GameMap {
     for (const h of heights) {
       for (const rc of greedy(W, H, (x, z) => { const i = this.idx(x, z); return this.type[i] === FLOOR && this.rampId[i] < 0 && this.floorH[i] === h; })) {
         const zn = this.zone[this.idx(rc.x0, rc.z0)];
-        const mat = (zn === 'tunnel' || zn === 'adoors' || zn === 'ctspawn' || zn === 'asite' || zn === 'short') ? 'stone' : 'sand';
+        const mat = (zn === 'b1' || zn === 'b2' || zn === 'btunnel' || zn === 'suicide' || zn === 'adoors' || zn === 'ctspawn' || zn === 'asite' || zn === 'short') ? 'stone' : 'sand';
         world.add([rc.x0 * C, -192, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], mat);
       }
     }
@@ -578,20 +611,13 @@ export class GameMap {
       B.box('metal', [mn[0] - 0.4, mx[1] - 32, mn[2] - 0.4], [mx[0] + 0.4, mx[1] - 27, mx[2] + 0.4], { uv: 64, color: 0.45 });
     };
 
-    // 1) A 门（双扇斜掩经典木门 + 南北双拱楣）
+    // 1) A 门、2) 中门、3) B 门（门扇直接复用 this.doorObstacles，确保与导航网格 100% 一致）
     lintel(53, 51, 57, 51, 162);
     lintel(55, 42, 59, 42, 168);
-    door([55 * C, 0, 42 * C - 4], [55 * C + 124, 160, 42 * C + 4]);
-    door([60 * C - 120, 0, 42 * C + 26], [60 * C, 160, 42 * C + 34]);
-
-    // 2) 中门（经典斜开对狙门缝：T 家高台 x≈33.5 直瞄 CT 中路过点）
     lintel(31, 25, 35, 25, 152);
-    door([31 * C, -14, 25 * C - 4], [33 * C + 10, 146, 25 * C + 4]);
-    door([33 * C + 44, -18, 25 * C + 16], [36 * C, 146, 25 * C + 24]);
-
-    // 3) B 门 + B 狗洞窗框 + B 通道拱口
     lintel(20, 17, 20, 19, 164);
-    door([20 * C - 4, 0, 17 * C], [20 * C + 4, 156, 17 * C + 76]);
+    for (const d of this.doorObstacles) door(d.mn, d.mx);
+    // B 狗洞窗框 + B通拱口
     lintel(20, 10, 20, 12, 118); // B 狗洞上楣（窗台高 24，顶高 118，可蹲跳翻越）
     B.box('trim', [20 * C - 3, 22, 10 * C], [20 * C + 3, 26, 13 * C], { uv: 96, color: 0.88 });
     lintel(8, 24, 11, 24, 152);
@@ -787,8 +813,52 @@ export class GameMap {
   // ==================================================================
   //  双层立体 A* 导航（支持 A 小高架桥上层 y=+64 与警家桥洞下层 y=-48 独立通行）
   // ==================================================================
+  // 门扇 AABB 精确碰撞检测（2D Slab 方法），供 A* 与 clearLine 避开所有木门门扇
+  pointInDoor(cx, cz, pad = 16) {
+    const px = (cx + 0.5) * C, pz = (cz + 0.5) * C;
+    const doors = this.doorObstacles;
+    if (!doors) return false;
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i];
+      if (px > d.mn[0] - pad && px < d.mx[0] + pad && pz > d.mn[2] - pad && pz < d.mx[2] + pad) return true;
+    }
+    return false;
+  }
+
+  segmentHitsDoors(ax, az, bx, bz, pad = 18) {
+    const doors = this.doorObstacles;
+    if (!doors) return false;
+    const dx = bx - ax, dz = bz - az;
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i];
+      const x0 = d.mn[0] - pad, x1 = d.mx[0] + pad;
+      const z0 = d.mn[2] - pad, z1 = d.mx[2] + pad;
+      let tmin = 0, tmax = 1;
+      if (Math.abs(dx) < 1e-6) {
+        if (ax < x0 || ax > x1) continue;
+      } else {
+        let tx1 = (x0 - ax) / dx, tx2 = (x1 - ax) / dx;
+        if (tx1 > tx2) { const tmp = tx1; tx1 = tx2; tx2 = tmp; }
+        tmin = Math.max(tmin, tx1); tmax = Math.min(tmax, tx2);
+        if (tmin > tmax) continue;
+      }
+      if (Math.abs(dz) < 1e-6) {
+        if (az < z0 || az > z1) continue;
+      } else {
+        let tz1 = (z0 - az) / dz, tz2 = (z1 - az) / dz;
+        if (tz1 > tz2) { const tmp = tz1; tz1 = tz2; tz2 = tmp; }
+        tmin = Math.max(tmin, tz1); tmax = Math.min(tmax, tz2);
+        if (tmin > tmax) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   canStep(ax, az, bx, bz) {
     if (!this.walkable(ax, az) || !this.walkable(bx, bz)) return false;
+    if (this.pointInDoor(bx, bz, 16)) return false;
+    if (this.segmentHitsDoors((ax + 0.5) * C, (az + 0.5) * C, (bx + 0.5) * C, (bz + 0.5) * C, 18)) return false;
     const ia = this.idx(ax, az), ib = this.idx(bx, bz);
     const ra = this.rampId[ia], rb = this.rampId[ib];
     if (ra >= 0 && ra === rb) return true;
@@ -985,6 +1055,7 @@ export class GameMap {
       }
       return true;
     }
+    if (this.segmentHitsDoors(a.x, a.z, b.x, b.z, 19)) return false;
     const d = Math.hypot(b.x - a.x, b.z - a.z); const n = Math.ceil(d / 12);
     const invD = 1 / (d || 1);
     const px = -(b.z - a.z) * invD, pz = (b.x - a.x) * invD;
@@ -1088,8 +1159,9 @@ export class GameMap {
       const lbls = [
         ['A大坑', 66, 49.5], ['A大道', 65.5, 31], ['A门', 57, 45.5], ['蓝箱', 56.5, 36.2],
         ['A斜坡', 66.2, 13.5], ['A小道', 43.5, 15.2], ['警家(桥下)', 47.5, 22], ['中路', 34, 41],
-        ['中门', 33, 25.2], ['B门', 21.5, 18], ['狗洞', 21.5, 11.2], ['B通道', 9.2, 34],
-        ['下通道', 25.5, 32.6], ['匪家', 37, 65],
+        ['中门', 33, 25.2], ['B门', 21.5, 18], ['狗洞', 21.5, 11.2], ['B通', 9.8, 28],
+        ['B2', 15, 41], ['B1', 23.5, 31.2], ['后花园', 18.5, 52.5], ['暗道', 34, 56.5],
+        ['匪家', 39, 66],
       ];
       for (const [t, lx, lz] of lbls) {
         ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillText(t, lx * px + 1, lz * px + 1);

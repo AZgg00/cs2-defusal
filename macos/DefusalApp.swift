@@ -25,6 +25,960 @@ final class GameWindow: NSWindow {
     override func noResponder(for eventSelector: Selector) {}
 }
 
+// MARK: - 物理网卡直通网络桥（绕过 Shadowrocket / VPN 虚拟 TUN 网卡，零额外服务器实现直连打洞与免代理中转）
+final class PhysicalNetBridge {
+    private static let relayHost = "8.148.74.240"
+    private static let relayPort: UInt16 = 3478
+    private static let stunMagic: UInt32 = 0x2112A442
+    private static let stunMagicBytes: [UInt8] = [0x21, 0x12, 0xA4, 0x42]
+    private static let fpXor: UInt32 = 0x5354554E
+    private static let stunSeeds: [(String, UInt16)] = [
+        ("111.206.174.3", 3478),    // stun.miwifi.com
+        ("116.162.157.196", 3478),  // stun.hitv.com
+        ("106.12.251.193", 3478),   // stun.chat.bilibili.com
+        ("8.148.74.240", 3478),     // backup
+    ]
+    private static let crc32Table: [UInt32] = {
+        (0..<256).map { i -> UInt32 in
+            var c = UInt32(i)
+            for _ in 0..<8 {
+                c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
+            }
+            return c
+        }
+    }()
+
+    private struct PeerKey: Hashable {
+        let ip: UInt32 // host byte order
+        let port: UInt16
+    }
+
+    private final class RelaySession {
+        let clientPort: UInt16
+        let upstreamFd: Int32
+        let readSource: DispatchSourceRead
+        var lastActive: TimeInterval
+        var closed = false
+
+        init(clientPort: UInt16, upstreamFd: Int32, readSource: DispatchSourceRead, now: TimeInterval) {
+            self.clientPort = clientPort
+            self.upstreamFd = upstreamFd
+            self.readSource = readSource
+            self.lastActive = now
+        }
+
+        func close() {
+            guard !closed else { return }
+            closed = true
+            readSource.cancel()
+        }
+    }
+
+    private final class Allocation {
+        let clientPort: UInt16
+        let extFd: Int32
+        let readSource: DispatchSourceRead
+        let stunTxnId: [UInt8]
+        var pendingAllocTxnId: [UInt8]
+        var discovering = true
+        var discoveryTimer: DispatchSourceTimer?
+        var publicIP: UInt32?
+        var publicPort: UInt16?
+        var permissions = Set<UInt32>()
+        var chanToPeer: [UInt16: PeerKey] = [:]
+        var peerToChan: [PeerKey: UInt16] = [:]
+        var outboundPorts: [UInt32: Set<UInt16>] = [:]
+        var receivedFromPeers = Set<UInt32>()
+        var pinholeScheduledPeers = Set<UInt32>()
+        var pinholeTimers: [UInt32: DispatchSourceTimer] = [:]
+        var expiresAt: TimeInterval
+        var closed = false
+
+        init(clientPort: UInt16, extFd: Int32, readSource: DispatchSourceRead, stunTxnId: [UInt8], allocTxnId: [UInt8], expiresAt: TimeInterval) {
+            self.clientPort = clientPort
+            self.extFd = extFd
+            self.readSource = readSource
+            self.stunTxnId = stunTxnId
+            self.pendingAllocTxnId = allocTxnId
+            self.expiresAt = expiresAt
+        }
+
+        func cancelPinhole(for ip: UInt32) {
+            if let t = pinholeTimers.removeValue(forKey: ip) {
+                t.cancel()
+            }
+        }
+
+        func close() {
+            guard !closed else { return }
+            closed = true
+            discoveryTimer?.cancel()
+            discoveryTimer = nil
+            for (_, t) in pinholeTimers { t.cancel() }
+            pinholeTimers.removeAll()
+            readSource.cancel()
+        }
+    }
+
+    private let queue = DispatchQueue(label: "com.defusal.netbridge", qos: .userInteractive)
+    private let realm = "defusal.local"
+    let username: String
+    let password: String
+    private let nonce: String
+    private let md5Key: SymmetricKey
+    private(set) var directTurnPort: UInt16 = 0
+    private(set) var relayTurnPort: UInt16 = 0
+    private(set) var physIfName: String = ""
+
+    private var directFd: Int32 = -1
+    private var relayFd: Int32 = -1
+    private var directSource: DispatchSourceRead?
+    private var relaySource: DispatchSourceRead?
+    private var cleanupTimer: DispatchSourceTimer?
+    private var relaySessions: [UInt16: RelaySession] = [:]
+    private var allocations: [UInt16: Allocation] = [:]
+    private let relayDestIP: UInt32
+    private var stopped = false
+
+    private static func randomHex(bytes: Int) -> String {
+        var arr = [UInt8](repeating: 0, count: bytes)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes, &arr)
+        return arr.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func randomBytes(_ count: Int) -> [UInt8] {
+        var arr = [UInt8](repeating: 0, count: count)
+        _ = SecRandomCopyBytes(kSecRandomDefault, count, &arr)
+        return arr
+    }
+
+    private static func parseIPv4(_ s: String) -> UInt32? {
+        var addr = in_addr()
+        guard inet_pton(AF_INET, s, &addr) == 1 else { return nil }
+        return UInt32(bigEndian: addr.s_addr)
+    }
+
+    private static func formatIPv4(_ ip: UInt32) -> String {
+        let b0 = (ip >> 24) & 0xFF
+        let b1 = (ip >> 16) & 0xFF
+        let b2 = (ip >> 8) & 0xFF
+        let b3 = ip & 0xFF
+        return "\(b0).\(b1).\(b2).\(b3)"
+    }
+
+    private static func isPublicIPv4(_ ip: UInt32) -> Bool {
+        let a = (ip >> 24) & 0xFF
+        let b = (ip >> 16) & 0xFF
+        if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+        if a == 100 && b >= 64 && b <= 127 { return false }
+        if a == 169 && b == 254 { return false }
+        if a == 172 && b >= 16 && b <= 31 { return false }
+        if a == 192 && b == 168 { return false }
+        if a == 198 && (b == 18 || b == 19) { return false }
+        return true
+    }
+
+    private static func crc32(_ bytes: [UInt8], count: Int) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
+        for i in 0..<count {
+            let idx = Int((crc ^ UInt32(bytes[i])) & 0xFF)
+            crc = crc32Table[idx] ^ (crc >> 8)
+        }
+        return crc ^ 0xFFFFFFFF
+    }
+
+    private static func makeSockAddr(ip: UInt32, port: UInt16) -> sockaddr_in {
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: ip.bigEndian)
+        return addr
+    }
+
+    private static func sendUDP(fd: Int32, bytes: UnsafeRawPointer, count: Int, toIP ip: UInt32, port: UInt16) {
+        var addr = makeSockAddr(ip: ip, port: port)
+        withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                _ = sendto(fd, bytes, count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+    }
+
+    private static func sendUDPData(fd: Int32, data: [UInt8], toIP ip: UInt32, port: UInt16) {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            sendUDP(fd: fd, bytes: base, count: data.count, toIP: ip, port: port)
+        }
+    }
+
+    static func findPhysicalInterface() -> (name: String, index: UInt32, ip: String)? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        let skipPrefixes = ["utun", "tun", "tap", "lo", "awdl", "llw", "anpi", "gif", "stf", "bridge", "vmnet", "feth", "ipsec"]
+        var candidates: [(prio: Int, name: String, index: UInt32, ip: String)] = []
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let cur = ptr {
+            defer { ptr = cur.pointee.ifa_next }
+            let flags = UInt32(cur.pointee.ifa_flags)
+            guard (flags & UInt32(IFF_UP)) != 0,
+                  (flags & UInt32(IFF_RUNNING)) != 0,
+                  (flags & UInt32(IFF_LOOPBACK)) == 0,
+                  let sa = cur.pointee.ifa_addr,
+                  sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+
+            let name = String(cString: cur.pointee.ifa_name)
+            let lower = name.lowercased()
+            if skipPrefixes.contains(where: { lower.hasPrefix($0) }) { continue }
+
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: host)
+            if ip.hasPrefix("198.18.") || ip.hasPrefix("169.254.") || ip.hasPrefix("127.") ||
+               ip.hasPrefix("0.") || ip.hasPrefix("10.211.55.") || ip.hasPrefix("10.37.129.") {
+                continue
+            }
+            let idx = if_nametoindex(name)
+            guard idx != 0 else { continue }
+            let prio = lower == "en0" ? 0 : (lower.hasPrefix("en") ? 1 : 2)
+            candidates.append((prio, name, idx, ip))
+        }
+        candidates.sort { $0.prio < $1.prio }
+        guard let best = candidates.first else { return nil }
+        return (best.name, best.index, best.ip)
+    }
+
+    private static func makeUDPSocket(bindIP: UInt32, bindPort: UInt16, ifIndex: UInt32?) -> (fd: Int32, port: UInt16)? {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return nil }
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
+        var bufSize: Int32 = 524288
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+        if let idx = ifIndex {
+            var ifIdx = idx
+            if setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &ifIdx, socklen_t(MemoryLayout<UInt32>.size)) != 0 {
+                fputs("PhysicalNetBridge: IP_BOUND_IF(\(idx)) errno=\(errno)\n", stderr)
+                Darwin.close(fd)
+                return nil
+            }
+        }
+        var addr = makeSockAddr(ip: bindIP, port: bindPort)
+        let bindRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRes == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        var bound = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let got = withUnsafeMutablePointer(to: &bound) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(fd, sa, &len)
+            }
+        }
+        guard got == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        return (fd, UInt16(bigEndian: bound.sin_port))
+    }
+
+    init?() {
+        guard let destIP = Self.parseIPv4(Self.relayHost) else { return nil }
+        self.relayDestIP = destIP
+        self.username = "df" + Self.randomHex(bytes: 4)
+        self.password = Self.randomHex(bytes: 12)
+        self.nonce = Self.randomHex(bytes: 12)
+        let credData = Data("\(self.username):\(self.realm):\(self.password)".utf8)
+        self.md5Key = SymmetricKey(data: Data(Insecure.MD5.hash(data: credData)))
+
+        let loopback = Self.parseIPv4("127.0.0.1")!
+        guard let directSock = Self.makeUDPSocket(bindIP: loopback, bindPort: 0, ifIndex: nil),
+              let relaySock = Self.makeUDPSocket(bindIP: loopback, bindPort: 0, ifIndex: nil) else {
+            return nil
+        }
+        self.directFd = directSock.fd
+        self.directTurnPort = directSock.port
+        self.relayFd = relaySock.fd
+        self.relayTurnPort = relaySock.port
+        self.physIfName = Self.findPhysicalInterface()?.name ?? ""
+
+        let dSrc = DispatchSource.makeReadSource(fileDescriptor: directSock.fd, queue: queue)
+        dSrc.setEventHandler { [weak self] in self?.drainDirectListener() }
+        dSrc.setCancelHandler { Darwin.close(directSock.fd) }
+        self.directSource = dSrc
+        dSrc.resume()
+
+        let rSrc = DispatchSource.makeReadSource(fileDescriptor: relaySock.fd, queue: queue)
+        rSrc.setEventHandler { [weak self] in self?.drainRelayListener() }
+        rSrc.setCancelHandler { Darwin.close(relaySock.fd) }
+        self.relaySource = rSrc
+        rSrc.resume()
+
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(30), repeating: .seconds(30))
+        timer.setEventHandler { [weak self] in self?.cleanupExpired() }
+        self.cleanupTimer = timer
+        timer.resume()
+    }
+
+    func refreshPhysicalInterfaceName() -> String {
+        let name = Self.findPhysicalInterface()?.name ?? ""
+        physIfName = name
+        return name
+    }
+
+    func stop() {
+        queue.sync {
+            guard !stopped else { return }
+            stopped = true
+            cleanupTimer?.cancel()
+            cleanupTimer = nil
+            for (_, s) in relaySessions { s.close() }
+            relaySessions.removeAll()
+            for (_, a) in allocations { a.close() }
+            allocations.removeAll()
+            directSource?.cancel()
+            directSource = nil
+            relaySource?.cancel()
+            relaySource = nil
+            directFd = -1
+            relayFd = -1
+        }
+    }
+
+    private func cleanupExpired() {
+        let now = CACurrentMediaTime()
+        for (port, sess) in relaySessions where now - sess.lastActive > 90 {
+            sess.close()
+            relaySessions.removeValue(forKey: port)
+        }
+        for (port, alloc) in allocations where now > alloc.expiresAt {
+            alloc.close()
+            allocations.removeValue(forKey: port)
+        }
+    }
+
+    // MARK: - Component A: RelayForwarder (8.148.74.240:3478 via en0)
+    private func drainRelayListener() {
+        var buf = [UInt8](repeating: 0, count: 2048)
+        let now = CACurrentMediaTime()
+        while true {
+            var srcAddr = sockaddr_in()
+            var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = buf.withUnsafeMutableBytes { raw in
+                withUnsafeMutablePointer(to: &srcAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(relayFd, raw.baseAddress, raw.count, 0, sa, &addrLen)
+                    }
+                }
+            }
+            if n <= 0 { break }
+            let srcIP = UInt32(bigEndian: srcAddr.sin_addr.s_addr)
+            let clientPort = UInt16(bigEndian: srcAddr.sin_port)
+            guard srcIP == 0x7F000001 else { continue }
+
+            let sess: RelaySession
+            if let existing = relaySessions[clientPort], !existing.closed {
+                sess = existing
+            } else {
+                guard let phys = Self.findPhysicalInterface(),
+                      let up = Self.makeUDPSocket(bindIP: 0, bindPort: 0, ifIndex: phys.index) else {
+                    continue
+                }
+                physIfName = phys.name
+                let upFd = up.fd
+                let upSrc = DispatchSource.makeReadSource(fileDescriptor: upFd, queue: queue)
+                let newSess = RelaySession(clientPort: clientPort, upstreamFd: upFd, readSource: upSrc, now: now)
+                upSrc.setEventHandler { [weak self, weak newSess] in
+                    guard let self = self, let s = newSess, !s.closed else { return }
+                    self.drainRelayUpstream(s)
+                }
+                upSrc.setCancelHandler { Darwin.close(upFd) }
+                relaySessions[clientPort] = newSess
+                upSrc.resume()
+                sess = newSess
+            }
+            sess.lastActive = now
+            buf.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                Self.sendUDP(fd: sess.upstreamFd, bytes: base, count: n, toIP: relayDestIP, port: Self.relayPort)
+            }
+        }
+    }
+
+    private func drainRelayUpstream(_ sess: RelaySession) {
+        var buf = [UInt8](repeating: 0, count: 2048)
+        let now = CACurrentMediaTime()
+        while true {
+            var srcAddr = sockaddr_in()
+            var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = buf.withUnsafeMutableBytes { raw in
+                withUnsafeMutablePointer(to: &srcAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(sess.upstreamFd, raw.baseAddress, raw.count, 0, sa, &addrLen)
+                    }
+                }
+            }
+            if n <= 0 { break }
+            sess.lastActive = now
+            guard relayFd >= 0 else { continue }
+            buf.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                Self.sendUDP(fd: relayFd, bytes: base, count: n, toIP: 0x7F000001, port: sess.clientPort)
+            }
+        }
+    }
+
+    // MARK: - STUN/TURN 编解码工具 (RFC 5389 / 5766)
+    private static func appendAttr(_ out: inout [UInt8], type: UInt16, value: [UInt8]) {
+        out.append(UInt8((type >> 8) & 0xFF))
+        out.append(UInt8(type & 0xFF))
+        let len = UInt16(value.count)
+        out.append(UInt8((len >> 8) & 0xFF))
+        out.append(UInt8(len & 0xFF))
+        out.append(contentsOf: value)
+        let pad = (4 - (value.count & 3)) & 3
+        if pad > 0 { out.append(contentsOf: repeatElement(0, count: pad)) }
+    }
+
+    private static func xorAddrValue(ip: UInt32, port: UInt16) -> [UInt8] {
+        let xp = port ^ UInt16(stunMagic >> 16)
+        let xi = ip ^ stunMagic
+        return [
+            0x00, 0x01,
+            UInt8((xp >> 8) & 0xFF), UInt8(xp & 0xFF),
+            UInt8((xi >> 24) & 0xFF), UInt8((xi >> 16) & 0xFF),
+            UInt8((xi >> 8) & 0xFF), UInt8(xi & 0xFF),
+        ]
+    }
+
+    private static func parseXorAddr(_ bytes: ArraySlice<UInt8>) -> PeerKey? {
+        guard bytes.count >= 8 else { return nil }
+        let base = bytes.startIndex
+        guard bytes[base + 1] == 0x01 else { return nil }
+        let xp = (UInt16(bytes[base + 2]) << 8) | UInt16(bytes[base + 3])
+        let xi = (UInt32(bytes[base + 4]) << 24) | (UInt32(bytes[base + 5]) << 16) |
+                 (UInt32(bytes[base + 6]) << 8) | UInt32(bytes[base + 7])
+        return PeerKey(ip: xi ^ stunMagic, port: xp ^ UInt16(stunMagic >> 16))
+    }
+
+    private static func parsePlainAddr(_ bytes: ArraySlice<UInt8>) -> PeerKey? {
+        guard bytes.count >= 8 else { return nil }
+        let base = bytes.startIndex
+        guard bytes[base + 1] == 0x01 else { return nil }
+        let p = (UInt16(bytes[base + 2]) << 8) | UInt16(bytes[base + 3])
+        let ip = (UInt32(bytes[base + 4]) << 24) | (UInt32(bytes[base + 5]) << 16) |
+                 (UInt32(bytes[base + 6]) << 8) | UInt32(bytes[base + 7])
+        return PeerKey(ip: ip, port: p)
+    }
+
+    private static func errorCodeValue(_ code: Int, reason: String) -> [UInt8] {
+        var v: [UInt8] = [0, 0, UInt8(code / 100), UInt8(code % 100)]
+        v.append(contentsOf: reason.utf8)
+        return v
+    }
+
+    private func buildStunMessage(type: UInt16, txnId: [UInt8], attrs: [UInt8], withIntegrity: Bool, withFingerprint: Bool) -> [UInt8] {
+        var pkt = [UInt8]()
+        pkt.reserveCapacity(20 + attrs.count + (withIntegrity ? 24 : 0) + (withFingerprint ? 8 : 0))
+        pkt.append(UInt8((type >> 8) & 0xFF))
+        pkt.append(UInt8(type & 0xFF))
+        pkt.append(0); pkt.append(0)
+        pkt.append(contentsOf: Self.stunMagicBytes)
+        pkt.append(contentsOf: txnId)
+        pkt.append(contentsOf: attrs)
+
+        if withIntegrity {
+            // RFC 5389 §15.4: length covers attrs + MESSAGE-INTEGRITY (24B), excluding FINGERPRINT
+            let miLen = UInt16(attrs.count + 24)
+            pkt[2] = UInt8((miLen >> 8) & 0xFF)
+            pkt[3] = UInt8(miLen & 0xFF)
+            let mac = HMAC<Insecure.SHA1>.authenticationCode(for: pkt, using: md5Key)
+            Self.appendAttr(&pkt, type: 0x0008, value: Array(mac))
+        } else {
+            let len = UInt16(attrs.count)
+            pkt[2] = UInt8((len >> 8) & 0xFF)
+            pkt[3] = UInt8(len & 0xFF)
+        }
+
+        if withFingerprint {
+            let bodyLen = pkt.count - 20 + 8
+            pkt[2] = UInt8((bodyLen >> 8) & 0xFF)
+            pkt[3] = UInt8(bodyLen & 0xFF)
+            let fp = Self.crc32(pkt, count: pkt.count) ^ Self.fpXor
+            Self.appendAttr(&pkt, type: 0x8028, value: [
+                UInt8((fp >> 24) & 0xFF), UInt8((fp >> 16) & 0xFF),
+                UInt8((fp >> 8) & 0xFF), UInt8(fp & 0xFF),
+            ])
+        }
+        return pkt
+    }
+
+    private func sendToDirectClient(_ data: [UInt8], port: UInt16) {
+        guard directFd >= 0 else { return }
+        Self.sendUDPData(fd: directFd, data: data, toIP: 0x7F000001, port: port)
+    }
+
+    private func sendError(type: UInt16, txnId: [UInt8], clientPort: UInt16, code: Int, reason: String, includeChallenge: Bool) {
+        var attrs = [UInt8]()
+        Self.appendAttr(&attrs, type: 0x0009, value: Self.errorCodeValue(code, reason: reason))
+        if includeChallenge {
+            Self.appendAttr(&attrs, type: 0x0014, value: Array(realm.utf8))
+            Self.appendAttr(&attrs, type: 0x0015, value: Array(nonce.utf8))
+        }
+        let resp = buildStunMessage(type: type, txnId: txnId, attrs: attrs, withIntegrity: false, withFingerprint: true)
+        sendToDirectClient(resp, port: clientPort)
+    }
+
+    private struct ParsedStun {
+        let type: UInt16
+        let msgLen: Int
+        let txnId: [UInt8]
+        var username: String?
+        var realm: String?
+        var nonce: String?
+        var hasIntegrity = false
+        var integrityOffset = 0
+        var integrityValue: [UInt8]?
+        var lifetime: UInt32?
+        var requestedTransport: UInt8?
+        var channelNumber: UInt16?
+        var xorPeerAddrs: [PeerKey] = []
+        var xorMappedAddr: PeerKey?
+        var mappedAddr: PeerKey?
+        var dataPayload: [UInt8]?
+    }
+
+    private static func parseStun(_ pkt: [UInt8], count: Int) -> ParsedStun? {
+        guard count >= 20 else { return nil }
+        guard (pkt[0] & 0xC0) == 0 else { return nil }
+        let magic = (UInt32(pkt[4]) << 24) | (UInt32(pkt[5]) << 16) | (UInt32(pkt[6]) << 8) | UInt32(pkt[7])
+        guard magic == stunMagic else { return nil }
+        let type = (UInt16(pkt[0]) << 8) | UInt16(pkt[1])
+        let msgLen = Int((UInt16(pkt[2]) << 8) | UInt16(pkt[3]))
+        guard 20 + msgLen <= count else { return nil }
+        let txnId = Array(pkt[8..<20])
+        var parsed = ParsedStun(type: type, msgLen: msgLen, txnId: txnId)
+
+        var off = 20
+        let end = 20 + msgLen
+        while off + 4 <= end {
+            let aType = (UInt16(pkt[off]) << 8) | UInt16(pkt[off + 1])
+            let aLen = Int((UInt16(pkt[off + 2]) << 8) | UInt16(pkt[off + 3]))
+            let valStart = off + 4
+            let valEnd = valStart + aLen
+            guard valEnd <= end else { break }
+            let slice = pkt[valStart..<valEnd]
+            switch aType {
+            case 0x0006:
+                parsed.username = String(bytes: slice, encoding: .utf8)
+            case 0x0014:
+                parsed.realm = String(bytes: slice, encoding: .utf8)
+            case 0x0015:
+                parsed.nonce = String(bytes: slice, encoding: .utf8)
+            case 0x0008:
+                if aLen == 20 {
+                    parsed.hasIntegrity = true
+                    parsed.integrityOffset = off
+                    parsed.integrityValue = Array(slice)
+                }
+            case 0x000D:
+                if aLen >= 4 {
+                    parsed.lifetime = (UInt32(slice[valStart]) << 24) | (UInt32(slice[valStart + 1]) << 16) |
+                                      (UInt32(slice[valStart + 2]) << 8) | UInt32(slice[valStart + 3])
+                }
+            case 0x0019:
+                if aLen >= 1 { parsed.requestedTransport = slice[valStart] }
+            case 0x000C:
+                if aLen >= 2 {
+                    parsed.channelNumber = (UInt16(slice[valStart]) << 8) | UInt16(slice[valStart + 1])
+                }
+            case 0x0012:
+                if let p = parseXorAddr(slice) { parsed.xorPeerAddrs.append(p) }
+            case 0x0020:
+                parsed.xorMappedAddr = parseXorAddr(slice)
+            case 0x0001:
+                parsed.mappedAddr = parsePlainAddr(slice)
+            case 0x0013:
+                parsed.dataPayload = Array(slice)
+            default:
+                break
+            }
+            off = valStart + ((aLen + 3) & ~3)
+        }
+        return parsed
+    }
+
+    private func verifyAuth(_ msg: ParsedStun, rawPkt: [UInt8]) -> Bool {
+        guard msg.hasIntegrity,
+              let miVal = msg.integrityValue,
+              msg.username == username,
+              msg.realm == realm,
+              msg.nonce == nonce,
+              msg.integrityOffset >= 20 else {
+            return false
+        }
+        var copy = Array(rawPkt[0..<msg.integrityOffset])
+        let lenForHmac = UInt16(msg.integrityOffset - 20 + 24)
+        copy[2] = UInt8((lenForHmac >> 8) & 0xFF)
+        copy[3] = UInt8(lenForHmac & 0xFF)
+        let mac = Array(HMAC<Insecure.SHA1>.authenticationCode(for: copy, using: md5Key))
+        return mac == miVal
+    }
+
+    // MARK: - Component B: DirectEn0TurnServer (RFC 5766 over en0 + Smart NAT3<->NAT4 Pinhole Opener)
+    private func drainDirectListener() {
+        var buf = [UInt8](repeating: 0, count: 2048)
+        while true {
+            var srcAddr = sockaddr_in()
+            var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = buf.withUnsafeMutableBytes { raw in
+                withUnsafeMutablePointer(to: &srcAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(directFd, raw.baseAddress, raw.count, 0, sa, &addrLen)
+                    }
+                }
+            }
+            if n <= 0 { break }
+            let srcIP = UInt32(bigEndian: srcAddr.sin_addr.s_addr)
+            let clientPort = UInt16(bigEndian: srcAddr.sin_port)
+            guard srcIP == 0x7F000001 else { continue }
+
+            // ChannelData hot path: 0x4000 ~ 0x7FFF
+            if (buf[0] & 0xC0) == 0x40, n >= 4 {
+                let chanNum = (UInt16(buf[0]) << 8) | UInt16(buf[1])
+                let dataLen = Int((UInt16(buf[2]) << 8) | UInt16(buf[3]))
+                guard 4 + dataLen <= n,
+                      let alloc = allocations[clientPort], !alloc.closed,
+                      let peer = alloc.chanToPeer[chanNum] else { continue }
+                buf.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    Self.sendUDP(fd: alloc.extFd, bytes: base.advanced(by: 4), count: dataLen, toIP: peer.ip, port: peer.port)
+                }
+                continue
+            }
+
+            guard let msg = Self.parseStun(buf, count: n) else { continue }
+            switch msg.type {
+            case 0x0001: // STUN Binding Request
+                var attrs = [UInt8]()
+                Self.appendAttr(&attrs, type: 0x0020, value: Self.xorAddrValue(ip: 0x7F000001, port: clientPort))
+                let resp = buildStunMessage(type: 0x0101, txnId: msg.txnId, attrs: attrs, withIntegrity: false, withFingerprint: true)
+                sendToDirectClient(resp, port: clientPort)
+
+            case 0x0003: // Allocate Request
+                handleAllocate(msg, rawPkt: buf, clientPort: clientPort)
+
+            case 0x0004: // Refresh Request
+                handleRefresh(msg, rawPkt: buf, clientPort: clientPort)
+
+            case 0x0008: // CreatePermission Request
+                handleCreatePermission(msg, rawPkt: buf, clientPort: clientPort)
+
+            case 0x0009: // ChannelBind Request
+                handleChannelBind(msg, rawPkt: buf, clientPort: clientPort)
+
+            case 0x0016: // Send Indication
+                handleSendIndication(msg, clientPort: clientPort)
+
+            default:
+                break
+            }
+        }
+    }
+
+    private func sendAllocateSuccess(_ alloc: Allocation, txnId: [UInt8]) {
+        guard let pubIP = alloc.publicIP, let pubPort = alloc.publicPort else { return }
+        var attrs = [UInt8]()
+        Self.appendAttr(&attrs, type: 0x0016, value: Self.xorAddrValue(ip: pubIP, port: pubPort))
+        Self.appendAttr(&attrs, type: 0x0020, value: Self.xorAddrValue(ip: 0x7F000001, port: alloc.clientPort))
+        Self.appendAttr(&attrs, type: 0x000D, value: [0x00, 0x00, 0x02, 0x58]) // LIFETIME = 600s
+        let resp = buildStunMessage(type: 0x0103, txnId: txnId, attrs: attrs, withIntegrity: true, withFingerprint: true)
+        sendToDirectClient(resp, port: alloc.clientPort)
+    }
+
+    private func handleAllocate(_ msg: ParsedStun, rawPkt: [UInt8], clientPort: UInt16) {
+        if !verifyAuth(msg, rawPkt: rawPkt) {
+            sendError(type: 0x0113, txnId: msg.txnId, clientPort: clientPort, code: 401, reason: "Unauthorized", includeChallenge: true)
+            return
+        }
+        if let tr = msg.requestedTransport, tr != 17 {
+            sendError(type: 0x0113, txnId: msg.txnId, clientPort: clientPort, code: 442, reason: "Unsupported Transport Protocol", includeChallenge: false)
+            return
+        }
+        if let existing = allocations[clientPort], !existing.closed {
+            existing.expiresAt = CACurrentMediaTime() + 600
+            if existing.publicIP != nil {
+                sendAllocateSuccess(existing, txnId: msg.txnId)
+            } else {
+                existing.pendingAllocTxnId = msg.txnId
+            }
+            return
+        }
+        guard let phys = Self.findPhysicalInterface(),
+              let ext = Self.makeUDPSocket(bindIP: 0, bindPort: 0, ifIndex: phys.index) else {
+            sendError(type: 0x0113, txnId: msg.txnId, clientPort: clientPort, code: 500, reason: "No Physical Interface", includeChallenge: false)
+            return
+        }
+        physIfName = phys.name
+
+        let extFd = ext.fd
+        let extSrc = DispatchSource.makeReadSource(fileDescriptor: extFd, queue: queue)
+        let stunTxn = Self.randomBytes(12)
+        let alloc = Allocation(
+            clientPort: clientPort,
+            extFd: extFd,
+            readSource: extSrc,
+            stunTxnId: stunTxn,
+            allocTxnId: msg.txnId,
+            expiresAt: CACurrentMediaTime() + 600
+        )
+        extSrc.setEventHandler { [weak self, weak alloc] in
+            guard let self = self, let a = alloc, !a.closed else { return }
+            self.drainAllocationExternal(a)
+        }
+        extSrc.setCancelHandler { Darwin.close(extFd) }
+        allocations[clientPort] = alloc
+        extSrc.resume()
+
+        // 并行向国内原始 IPv4 STUN 发包（零 Fake-IP DNS 污染！）
+        let probePkt = buildStunMessage(type: 0x0001, txnId: stunTxn, attrs: [], withIntegrity: false, withFingerprint: false)
+        for (ipStr, port) in Self.stunSeeds {
+            if let ip = Self.parseIPv4(ipStr) {
+                Self.sendUDPData(fd: extFd, data: probePkt, toIP: ip, port: port)
+            }
+        }
+
+        let dt = DispatchSource.makeTimerSource(queue: queue)
+        dt.schedule(deadline: .now() + .milliseconds(1500))
+        dt.setEventHandler { [weak self, weak alloc] in
+            guard let self = self, let a = alloc, !a.closed, a.discovering else { return }
+            a.discovering = false
+            self.sendError(type: 0x0113, txnId: a.pendingAllocTxnId, clientPort: a.clientPort, code: 500, reason: "STUN Timeout", includeChallenge: false)
+            if self.allocations[a.clientPort] === a {
+                self.allocations.removeValue(forKey: a.clientPort)
+            }
+            a.close()
+        }
+        alloc.discoveryTimer = dt
+        dt.resume()
+    }
+
+    private func handleRefresh(_ msg: ParsedStun, rawPkt: [UInt8], clientPort: UInt16) {
+        if !verifyAuth(msg, rawPkt: rawPkt) {
+            sendError(type: 0x0114, txnId: msg.txnId, clientPort: clientPort, code: 401, reason: "Unauthorized", includeChallenge: true)
+            return
+        }
+        let life = min(UInt32(600), msg.lifetime ?? 600)
+        if let alloc = allocations[clientPort], !alloc.closed {
+            if life == 0 {
+                allocations.removeValue(forKey: clientPort)
+                alloc.close()
+            } else {
+                alloc.expiresAt = CACurrentMediaTime() + Double(life)
+            }
+        }
+        var attrs = [UInt8]()
+        Self.appendAttr(&attrs, type: 0x000D, value: [
+            UInt8((life >> 24) & 0xFF), UInt8((life >> 16) & 0xFF),
+            UInt8((life >> 8) & 0xFF), UInt8(life & 0xFF),
+        ])
+        let resp = buildStunMessage(type: 0x0104, txnId: msg.txnId, attrs: attrs, withIntegrity: true, withFingerprint: true)
+        sendToDirectClient(resp, port: clientPort)
+    }
+
+    private func handleCreatePermission(_ msg: ParsedStun, rawPkt: [UInt8], clientPort: UInt16) {
+        if !verifyAuth(msg, rawPkt: rawPkt) {
+            sendError(type: 0x0118, txnId: msg.txnId, clientPort: clientPort, code: 401, reason: "Unauthorized", includeChallenge: true)
+            return
+        }
+        guard let alloc = allocations[clientPort], !alloc.closed else {
+            sendError(type: 0x0118, txnId: msg.txnId, clientPort: clientPort, code: 437, reason: "Allocation Mismatch", includeChallenge: false)
+            return
+        }
+        alloc.expiresAt = CACurrentMediaTime() + 600
+        for p in msg.xorPeerAddrs {
+            alloc.permissions.insert(p.ip)
+        }
+        let resp = buildStunMessage(type: 0x0108, txnId: msg.txnId, attrs: [], withIntegrity: true, withFingerprint: true)
+        sendToDirectClient(resp, port: clientPort)
+    }
+
+    private func handleChannelBind(_ msg: ParsedStun, rawPkt: [UInt8], clientPort: UInt16) {
+        if !verifyAuth(msg, rawPkt: rawPkt) {
+            sendError(type: 0x0119, txnId: msg.txnId, clientPort: clientPort, code: 401, reason: "Unauthorized", includeChallenge: true)
+            return
+        }
+        guard let alloc = allocations[clientPort], !alloc.closed,
+              let ch = msg.channelNumber, (0x4000...0x7FFF).contains(ch),
+              let peer = msg.xorPeerAddrs.first else {
+            sendError(type: 0x0119, txnId: msg.txnId, clientPort: clientPort, code: 400, reason: "Bad Request", includeChallenge: false)
+            return
+        }
+        alloc.expiresAt = CACurrentMediaTime() + 600
+        alloc.permissions.insert(peer.ip)
+        if let oldPeer = alloc.chanToPeer[ch], oldPeer != peer {
+            alloc.peerToChan.removeValue(forKey: oldPeer)
+        }
+        if let oldCh = alloc.peerToChan[peer], oldCh != ch {
+            alloc.chanToPeer.removeValue(forKey: oldCh)
+        }
+        alloc.chanToPeer[ch] = peer
+        alloc.peerToChan[peer] = ch
+        let resp = buildStunMessage(type: 0x0109, txnId: msg.txnId, attrs: [], withIntegrity: true, withFingerprint: true)
+        sendToDirectClient(resp, port: clientPort)
+    }
+
+    private func handleSendIndication(_ msg: ParsedStun, clientPort: UInt16) {
+        guard let alloc = allocations[clientPort], !alloc.closed,
+              let peer = msg.xorPeerAddrs.first,
+              let payload = msg.dataPayload,
+              alloc.permissions.contains(peer.ip) else {
+            return
+        }
+        Self.sendUDPData(fd: alloc.extFd, data: payload, toIP: peer.ip, port: peer.port)
+        alloc.outboundPorts[peer.ip, default: []].insert(peer.port)
+
+        if Self.isPublicIPv4(peer.ip),
+           peer.ip != relayDestIP,
+           !alloc.receivedFromPeers.contains(peer.ip),
+           !alloc.pinholeScheduledPeers.contains(peer.ip) {
+            alloc.pinholeScheduledPeers.insert(peer.ip)
+            queue.asyncAfter(deadline: .now() + .milliseconds(180)) { [weak self, weak alloc] in
+                guard let self = self, let a = alloc, !a.closed else { return }
+                self.startNat3PinholeOpener(a, peerIP: peer.ip)
+            }
+        }
+    }
+
+    // 针对 NAT3 <-> 移动 NAT4 / CGNAT PBA 512 端口块，在 180ms 未收到直连回包后错峰打开本地 NAT3 洞口
+    private func startNat3PinholeOpener(_ alloc: Allocation, peerIP: UInt32) {
+        guard !alloc.closed, !alloc.receivedFromPeers.contains(peerIP) else { return }
+        let observed = alloc.outboundPorts[peerIP] ?? []
+        guard !observed.isEmpty else { return }
+        let minP = Int(observed.min()!)
+        let maxP = Int(observed.max()!)
+
+        var seen = Set<UInt16>(observed)
+        var probes: [UInt16] = []
+        probes.reserveCapacity(640)
+
+        // 1) 紧邻窗口：覆盖顺序递增型 NAT4
+        let lo = max(1024, minP - 32)
+        let hi = min(65534, maxP + 192)
+        for p in lo...hi {
+            let port = UInt16(p)
+            if seen.insert(port).inserted {
+                probes.append(port)
+                if probes.count >= 640 { break }
+            }
+        }
+        // 2) 512 端口 PBA 对齐块：覆盖中国移动 CGNAT 端口块分配
+        if probes.count < 640 {
+            for op in observed.sorted() {
+                let blockStart = max(1024, Int(op & ~UInt16(511)))
+                let blockEnd = min(65534, Int(op | UInt16(511)))
+                for p in blockStart...blockEnd {
+                    let port = UInt16(p)
+                    if seen.insert(port).inserted {
+                        probes.append(port)
+                        if probes.count >= 640 { break }
+                    }
+                }
+                if probes.count >= 640 { break }
+            }
+        }
+        guard !probes.isEmpty else { return }
+
+        var idx = 0
+        let dummy: [UInt8] = [0x00, 0x00] // RFC 7983 demux 安全忽略，仅用于打通本机 NAT3 出站映射
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(12))
+        timer.setEventHandler { [weak alloc] in
+            guard let a = alloc, !a.closed, !a.receivedFromPeers.contains(peerIP) else {
+                timer.cancel()
+                return
+            }
+            let end = min(probes.count, idx + 16)
+            while idx < end {
+                Self.sendUDPData(fd: a.extFd, data: dummy, toIP: peerIP, port: probes[idx])
+                idx += 1
+            }
+            if idx >= probes.count {
+                a.pinholeTimers.removeValue(forKey: peerIP)
+                timer.cancel()
+            }
+        }
+        alloc.pinholeTimers[peerIP] = timer
+        timer.resume()
+    }
+
+    private func drainAllocationExternal(_ alloc: Allocation) {
+        var buf = [UInt8](repeating: 0, count: 2048)
+        while true {
+            var srcAddr = sockaddr_in()
+            var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = buf.withUnsafeMutableBytes { raw in
+                withUnsafeMutablePointer(to: &srcAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        recvfrom(alloc.extFd, raw.baseAddress, raw.count, 0, sa, &addrLen)
+                    }
+                }
+            }
+            if n <= 0 { break }
+            let srcIP = UInt32(bigEndian: srcAddr.sin_addr.s_addr)
+            let srcPort = UInt16(bigEndian: srcAddr.sin_port)
+
+            if alloc.discovering,
+               let msg = Self.parseStun(buf, count: n),
+               msg.type == 0x0101,
+               msg.txnId == alloc.stunTxnId,
+               let mapped = msg.xorMappedAddr ?? msg.mappedAddr {
+                alloc.discovering = false
+                alloc.discoveryTimer?.cancel()
+                alloc.discoveryTimer = nil
+                alloc.publicIP = mapped.ip
+                alloc.publicPort = mapped.port
+                sendAllocateSuccess(alloc, txnId: alloc.pendingAllocTxnId)
+                continue
+            }
+
+            guard alloc.permissions.contains(srcIP) else { continue }
+            if !alloc.receivedFromPeers.contains(srcIP) {
+                alloc.receivedFromPeers.insert(srcIP)
+                alloc.cancelPinhole(for: srcIP)
+            }
+
+            let peer = PeerKey(ip: srcIP, port: srcPort)
+            if let ch = alloc.peerToChan[peer] {
+                var cd = [UInt8]()
+                cd.reserveCapacity(4 + n)
+                cd.append(UInt8((ch >> 8) & 0xFF))
+                cd.append(UInt8(ch & 0xFF))
+                cd.append(UInt8((n >> 8) & 0xFF))
+                cd.append(UInt8(n & 0xFF))
+                cd.append(contentsOf: buf[0..<n])
+                sendToDirectClient(cd, port: alloc.clientPort)
+            } else {
+                var attrs = [UInt8]()
+                Self.appendAttr(&attrs, type: 0x0012, value: Self.xorAddrValue(ip: srcIP, port: srcPort))
+                Self.appendAttr(&attrs, type: 0x0013, value: Array(buf[0..<n]))
+                let ind = buildStunMessage(type: 0x0017, txnId: Self.randomBytes(12), attrs: attrs, withIntegrity: false, withFingerprint: false)
+                sendToDirectClient(ind, port: alloc.clientPort)
+            }
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     var window: GameWindow!
     var webView: WKWebView!
@@ -44,8 +998,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var bgTickInFlight = false
     private var bgTickSentAt: TimeInterval = 0
     private let isSelfTest = CommandLine.arguments.contains("--self-test")
+    private let isNetSelfTest = CommandLine.arguments.contains("--self-test-net")
     private let updateTestDir = AppDelegate.argValue("--self-test-update-dir")
     private var isUpdateSelfTest: Bool { updateTestDir != nil }
+    private var netBridge: PhysicalNetBridge?
     private lazy var updateTestApply = CommandLine.arguments.contains("--self-test-update-apply")
     private lazy var updateBaseURL: String = {
         if updateTestDir != nil,
@@ -113,9 +1069,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             options: [.userInteractive, .latencyCritical, .idleSystemSleepDisabled],
             reason: "120Hz ProMotion Tactical FPS Rendering"
         )
-        if !isSelfTest && !isUpdateSelfTest {
+        if !isSelfTest && !isUpdateSelfTest && !isNetSelfTest {
             setupMainMenu()
             startEmbeddedLanServer()
+        }
+        if !isUpdateSelfTest {
+            netBridge = PhysicalNetBridge()
         }
 
         let config = WKWebViewConfiguration()
@@ -142,7 +1101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             height: winH
         )
 
-        let headlessTest = isSelfTest || isUpdateSelfTest
+        let headlessTest = isSelfTest || isUpdateSelfTest || isNetSelfTest
         window = GameWindow(
             contentRect: frame,
             styleMask: headlessTest ? [.borderless] : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -175,7 +1134,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setupMouseDisplayLink()
         installMouseDeltaMonitor()
 
-        loadActiveGame(recordInitial: true)
+        if isNetSelfTest {
+            installBridgeScript()
+            webView.loadHTMLString("<!doctype html><html><body>net-test</body></html>", baseURL: URL(string: "https://defusal.local/"))
+            window.setFrame(NSRect(x: 24, y: 24, width: 480, height: 320), display: false)
+            window.alphaValue = 0.0
+            window.orderBack(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20.0) {
+                fputs("NET_TEST_TIMEOUT\n", stderr)
+                exit(1)
+            }
+        } else {
+            loadActiveGame(recordInitial: true)
+        }
 
         if isSelfTest {
             // 保持极低非零不透明度以激活 WindowServer ProMotion CVDisplayLink，验证真实 120Hz 图层提交率且不打扰桌面焦点
@@ -191,7 +1162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 fputs("UPDATE_TEST_TIMEOUT\n", stderr)
                 exit(1)
             }
-        } else {
+        } else if !isNetSelfTest {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             window.makeFirstResponder(webView)
@@ -448,6 +1419,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
             return "null"
         }()
+        let netBridgeLit: String = {
+            guard let nb = netBridge else { return "null" }
+            let phys = jsStringLiteral(nb.refreshPhysicalInterfaceName())
+            let user = jsStringLiteral(nb.username)
+            let pass = jsStringLiteral(nb.password)
+            return "{ directTurnPort: \(nb.directTurnPort), relayTurnPort: \(nb.relayTurnPort), user: \(user), pass: \(pass), physIf: \(phys) }"
+        }()
         return """
         window.__nativeHost = {
           isNative: true,
@@ -455,6 +1433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
           displayMaxHz: \(cachedBridgeMaxHz),
           localIps: \(cachedBridgeLocalIpsJS),
+          netBridge: \(netBridgeLit),
           appVersion: '\(safeVer)',
           updateSource: '\(activeSource)',
           pendingUpdate: \(pendingLit),
@@ -790,6 +1769,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "onlineHost":
             isOnlineHost = (dict["value"] as? Bool) ?? false
             syncNativeBgHostTimer()
+        case "netTestDone":
+            let ok = (dict["ok"] as? Bool) ?? false
+            let json = (dict["result"] as? String) ?? "{}"
+            if ok {
+                print("NET_TEST_OK: \(json)")
+                exit(0)
+            } else {
+                fputs("NET_TEST_ERROR: \(json)\n", stderr)
+                exit(1)
+            }
         case "quit":
             setMouseCaptured(false)
             NSApp.terminate(nil)
@@ -867,6 +1856,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if isNetSelfTest {
+            runNetSelfTestJS()
+            return
+        }
         if isUpdateSelfTest {
             if didReloadForUpdateTest {
                 finishUpdateSelfTestReadback()
@@ -950,6 +1943,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
             }
         }
+    }
+
+    private func runNetSelfTestJS() {
+        let js = """
+        (async () => {
+          const post = (ok, obj) => window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'netTestDone', ok, result: JSON.stringify(obj) });
+          try {
+            const nb = window.__nativeHost?.netBridge;
+            if (!nb || !nb.directTurnPort || !nb.relayTurnPort) {
+              post(false, { error: 'missing netBridge', nb });
+              return;
+            }
+            const pc1 = new RTCPeerConnection({
+              iceServers: [{ urls: `turn:127.0.0.1:${nb.directTurnPort}?transport=udp`, username: nb.user, credential: nb.pass }],
+              iceTransportPolicy: 'relay',
+              bundlePolicy: 'max-bundle',
+            });
+            const pc2 = new RTCPeerConnection({
+              iceServers: [{ urls: `turn:127.0.0.1:${nb.relayTurnPort}?transport=udp`, username: 'dfturn', credential: 'CP8STJYSEz6wCvDc' }],
+              iceTransportPolicy: 'relay',
+              bundlePolicy: 'max-bundle',
+            });
+            const dc1 = pc1.createDataChannel('udp', { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+            const dc2 = pc2.createDataChannel('udp', { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+            const c1 = [], c2 = [];
+            pc1.onicecandidate = (e) => { if (e.candidate) { c1.push(e.candidate.candidate); pc2.addIceCandidate(e.candidate).catch(() => {}); } };
+            pc2.onicecandidate = (e) => { if (e.candidate) { c2.push(e.candidate.candidate); pc1.addIceCandidate(e.candidate).catch(() => {}); } };
+
+            const dcOpen = Promise.all([
+              new Promise((res, rej) => { dc1.onopen = res; setTimeout(() => rej(new Error('dc1 open timeout')), 12000); }),
+              new Promise((res, rej) => { dc2.onopen = res; setTimeout(() => rej(new Error('dc2 open timeout')), 12000); }),
+            ]);
+
+            const offer = await pc1.createOffer();
+            await pc1.setLocalDescription(offer);
+            await pc2.setRemoteDescription(offer);
+            const answer = await pc2.createAnswer();
+            await pc2.setLocalDescription(answer);
+            await pc1.setRemoteDescription(answer);
+
+            await dcOpen;
+            let pingMs = -1;
+            const gotPong = await new Promise((resolve) => {
+              const t = setTimeout(() => resolve(false), 4000);
+              dc2.onmessage = (e) => { if (e.data === 'PING') dc2.send('PONG'); };
+              dc1.onmessage = (e) => { if (e.data === 'PONG') { clearTimeout(t); pingMs = +(performance.now() - t0).toFixed(1); resolve(true); } };
+              const t0 = performance.now();
+              dc1.send('PING');
+            });
+
+            const readStats = async (pc) => {
+              const st = await pc.getStats();
+              let pair = null;
+              st.forEach((r) => {
+                if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded')) {
+                  if (!pair || r.nominated) pair = r;
+                }
+              });
+              const loc = pair ? st.get(pair.localCandidateId) : null;
+              const rem = pair ? st.get(pair.remoteCandidateId) : null;
+              return { loc: loc ? { type: loc.candidateType, addr: loc.address || loc.ip, port: loc.port, rel: loc.relatedAddress, url: loc.url } : null, rem: rem ? { type: rem.candidateType, addr: rem.address || rem.ip, port: rem.port } : null };
+            };
+            const s1 = await readStats(pc1);
+            const s2 = await readStats(pc2);
+            const directPubIp = s1.loc?.addr || '';
+            const relayAddr = s2.loc?.addr || '';
+            const ok = gotPong && !!directPubIp && directPubIp !== '127.0.0.1' && !directPubIp.startsWith('198.18.') && directPubIp !== '8.148.74.240' && relayAddr === '8.148.74.240';
+            pc1.close(); pc2.close();
+            post(ok, { physIf: nb.physIf, directTurnPort: nb.directTurnPort, relayTurnPort: nb.relayTurnPort, directPubIp, directPort: s1.loc?.port, relayAddr, relayPort: s2.loc?.port, pingMs, gotPong, s1, s2, c1Count: c1.length, c2Count: c2.length });
+          } catch (err) {
+            post(false, { error: String(err?.message || err) });
+          }
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     // MARK: - Native Background Host Timer (保持房主切到后台/被遮挡/切桌面时 60Hz 权威物理模拟不暂停)
@@ -1048,11 +2116,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             proc.terminate()
         }
         lanServerProc = nil
+        netBridge?.stop()
+        netBridge = nil
     }
 }
 
 let app = NSApplication.shared
-app.setActivationPolicy((CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--self-test-update-dir")) ? .accessory : .regular)
+app.setActivationPolicy((CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--self-test-net") || CommandLine.arguments.contains("--self-test-update-dir")) ? .accessory : .regular)
 let delegate = AppDelegate()
 app.delegate = delegate
 app.run()
