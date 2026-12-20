@@ -259,6 +259,8 @@ class WsPeer {
     this.knifeFinish = 'fade';
     this.weaponSkins = null;
     this.device = 'pc';
+    this.clientToken = '';
+    this._voluntaryLeave = false;
 
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 15000);
@@ -412,6 +414,7 @@ function serializeRoom(rm) {
     config: rm.config,
     peers: [...rm.peers.values()].map(p => ({
       id: p.id,
+      clientToken: p.clientToken || p.id,
       name: p.name,
       team: p.team,
       isHost: p === rm.host,
@@ -479,7 +482,14 @@ function leaveRoom(peer) {
     rm.host = rm.peers.values().next().value || null;
   }
   rebalanceAutoBots(rm);
-  broadcastRoom(rm, { t: 'peerLeft', peerId: peer.id, hostChanged: wasHost, newHostId: rm.host?.id || '' });
+  broadcastRoom(rm, {
+    t: 'peerLeft',
+    peerId: peer.id,
+    clientToken: peer.clientToken || peer.id,
+    voluntary: !!peer._voluntaryLeave,
+    hostChanged: wasHost,
+    newHostId: rm.host?.id || '',
+  });
   syncRoomState(rm);
 }
 
@@ -500,6 +510,8 @@ function handleWsMessage(peer, msg) {
       if (peer.room) leaveRoom(peer);
       const rm = getOrCreateRoom(msg.room || 'SAND-1');
       peer.name = String(msg.name || peer.name).trim().slice(0, 14) || peer.name;
+      peer.clientToken = String(msg.clientToken || '').trim().slice(0, 32) || peer.id;
+      peer._voluntaryLeave = false;
       peer.device = msg.device === 'ipad' ? 'ipad' : 'pc';
       peer.knifeId = msg.knifeId || peer.knifeId;
       peer.knifeFinish = msg.knifeFinish || peer.knifeFinish;
@@ -523,12 +535,26 @@ function handleWsMessage(peer, msg) {
 
       syncRoomState(rm);
       if (rm.host && rm.host !== peer) {
-        rm.host.send({ t: 'peerJoined', peer: { id: peer.id, name: peer.name, team: peer.team, device: peer.device, knifeId: peer.knifeId, knifeFinish: peer.knifeFinish, weaponSkins: peer.weaponSkins } });
+        rm.host.send({
+          t: 'peerJoined',
+          peer: {
+            id: peer.id,
+            clientToken: peer.clientToken || peer.id,
+            rejoin: !!msg.rejoin,
+            name: peer.name,
+            team: peer.team,
+            device: peer.device,
+            knifeId: peer.knifeId,
+            knifeFinish: peer.knifeFinish,
+            weaponSkins: peer.weaponSkins,
+          },
+        });
       }
       return;
     }
 
     case 'leave': {
+      peer._voluntaryLeave = true;
       leaveRoom(peer);
       return;
     }

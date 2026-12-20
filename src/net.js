@@ -1043,8 +1043,26 @@ const SLOT_LIST = ['primary', 'secondary', 'knife', 'grenade', 'c4'];
 const WEAP_IDS = Object.keys(WEAPONS);
 const WEAP_IDX = new Map(WEAP_IDS.map((k, i) => [k, i + 1]));
 
+const SESSION_KEY = 'defusal-mp-session-v1';
+const TAB_ID_KEY = 'defusal-tab-peer-id';
+const DISCONNECT_GRACE_MS = 120000;
+const SESSION_MAX_AGE_MS = 10 * 60 * 1000;
+
+function getOrInitTabId() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const saved = sessionStorage.getItem(TAB_ID_KEY);
+      if (saved && /^[a-z0-9_-]{4,24}$/i.test(saved)) return saved;
+      const fresh = randId('u', 7);
+      sessionStorage.setItem(TAB_ID_KEY, fresh);
+      return fresh;
+    }
+  } catch { }
+  return randId('u', 7);
+}
+
 export class MultiplayerManager {
-  constructor({ game, settings, isTablet, onRoomUpdate, onMatchStart, onMatchStop, onHostMigrated, onVersion }) {
+  constructor({ game, settings, isTablet, onRoomUpdate, onMatchStart, onMatchStop, onHostMigrated, onReconnectState, onVersion }) {
     this.game = game;
     this.settings = settings;
     this.isTablet = isTablet;
@@ -1052,6 +1070,7 @@ export class MultiplayerManager {
     this.onMatchStart = onMatchStart;
     this.onMatchStop = onMatchStop;
     this.onHostMigrated = onHostMigrated || null;
+    this.onReconnectState = onReconnectState || null;
     this.onVersion = onVersion;
 
     game.net = this;
@@ -1066,7 +1085,18 @@ export class MultiplayerManager {
     this._manualPendingLink = null;
 
     this.connected = false;
-    this.myId = randId('u', 7);
+    this.myId = getOrInitTabId();
+    this.clientToken = this.myId;
+    this.disconnectedSeats = new Map(); // token -> { peerId, clientToken, playerId, timer, disconnectedAt }
+    this.reconnecting = false;
+    this._reconnectTimer = 0;
+    this._reconnectAttempts = 0;
+    this._reconnectTarget = null;
+    this._reconnectGen = 0;
+    this._onBrowserOnline = () => { if (this.reconnecting) this.retryReconnectNow(); };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', this._onBrowserOnline);
+    }
     this.pingMs = 1;
     this.jitterMs = 0;
     this.routeLabel = '跨网直连';
@@ -1126,6 +1156,53 @@ export class MultiplayerManager {
   setTransportMode(mode) {
     this.transport = mode === 'ws' ? 'ws' : 'p2p';
     this.settings.netMode = this.transport;
+  }
+
+  saveSession(extra = {}) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const roomCode = extra.roomCode || this.room?.code || this.hostRoom?.code || '';
+      if (!roomCode) return;
+      const data = {
+        roomCode: String(roomCode).toUpperCase(),
+        transport: this.transport === 'ws' ? 'ws' : 'p2p',
+        serverAddr: this.customUrl || '',
+        peerId: this.clientToken || this.myId,
+        role: this.isHost() ? 'host' : 'client',
+        team: this.game?.local?.team || '',
+        inMatch: !!(this.room?.inMatch || this.game?.netRole === 'host' || this.game?.netRole === 'client'),
+        updatedAt: Date.now(),
+        ...extra,
+      };
+      localStorage.setItem(SESSION_KEY, JSON.stringify(data));
+    } catch { }
+  }
+
+  clearSession() {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(SESSION_KEY);
+    } catch { }
+  }
+
+  getSavedSession() {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || !data.roomCode || !data.updatedAt) { this.clearSession(); return null; }
+      if (Date.now() - Number(data.updatedAt) > SESSION_MAX_AGE_MS) { this.clearSession(); return null; }
+      return data;
+    } catch { return null; }
+  }
+
+  adoptSavedSessionIdentity(saved) {
+    if (!saved?.peerId) return;
+    this.myId = String(saved.peerId);
+    this.clientToken = String(saved.peerId);
+    try {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(TAB_ID_KEY, this.clientToken);
+    } catch { }
   }
 
   defaultWsUrl() {
@@ -1442,11 +1519,193 @@ export class MultiplayerManager {
     clearInterval(this._hostWatchTimer);
     this._hostWatchTimer = setInterval(() => {
       if (this.transport !== 'p2p' || this.p2pRole !== 'client' || this.game.netRole !== 'client') return;
-      if (this._migrating || this._intentionalClose || !this.room?.code) return;
-      if (this._lastSnapRecvAt > 0 && performance.now() - this._lastSnapRecvAt > 4000) {
-        this._tryMigrateFromLostHost();
+      if (this._migrating || this.reconnecting || this._intentionalClose || !this.room?.code) return;
+      if (this._lastSnapRecvAt > 0 && performance.now() - this._lastSnapRecvAt > 4500) {
+        this._beginAutoReconnect('与房主信号中断');
       }
     }, 1000);
+  }
+
+  _beginAutoReconnect(reason = '连接中断') {
+    if (this._intentionalClose || this.reconnecting) return;
+    const prevRoom = this.room;
+    const roomCode = prevRoom?.code || this._reconnectTarget?.roomCode || '';
+    if (!roomCode) return;
+    const wasInMatch = this.game.netRole === 'client';
+    const transport = this.transport === 'ws' ? 'ws' : 'p2p';
+    this.reconnecting = true;
+    this._reconnectGen++;
+    this._reconnectAttempts = 0;
+    this._reconnectTarget = {
+      roomCode,
+      transport,
+      oldHostId: prevRoom?.hostId || '',
+      prevRoom: prevRoom ? { ...prevRoom, peers: [...(prevRoom.peers || [])] } : null,
+      keepTeam: this.game.local?.team || '',
+      wasInMatch,
+      startedAt: Date.now(),
+    };
+    this.saveSession({ roomCode, transport, inMatch: wasInMatch, role: 'client', team: this.game.local?.team || '' });
+    clearInterval(this._hostWatchTimer);
+    this._hostWatchTimer = 0;
+    clearInterval(this._pingTimer);
+    this._pingTimer = 0;
+    this.connected = false;
+    if (this.clientLink) {
+      const old = this.clientLink;
+      this.clientLink = null;
+      try { old.close(false); } catch { }
+    }
+    if (this.ws) {
+      const oldWs = this.ws;
+      this.ws = null;
+      try { oldWs.onclose = null; oldWs.onerror = null; oldWs.close(); } catch { }
+    }
+    this.onReconnectState?.({
+      active: true,
+      attempt: 0,
+      maxAttempts: 24,
+      roomCode,
+      message: `${reason}，正在自动重连房间 [${roomCode}]…`,
+    });
+    this._scheduleReconnectAttempt(600);
+  }
+
+  _stopAutoReconnect(notify = true) {
+    const was = this.reconnecting;
+    this.reconnecting = false;
+    this._reconnectGen++;
+    clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = 0;
+    this._reconnectAttempts = 0;
+    this._reconnectTarget = null;
+    if (was && notify) {
+      this.onReconnectState?.({ active: false, roomCode: '', message: '' });
+    }
+  }
+
+  _scheduleReconnectAttempt(delayMs) {
+    clearTimeout(this._reconnectTimer);
+    const gen = this._reconnectGen;
+    this._reconnectTimer = setTimeout(() => {
+      if (this.reconnecting && gen === this._reconnectGen) this._attemptReconnect(gen);
+    }, delayMs);
+  }
+
+  retryReconnectNow() {
+    if (!this.reconnecting) return;
+    clearTimeout(this._reconnectTimer);
+    this._attemptReconnect(this._reconnectGen);
+  }
+
+  cancelReconnect() {
+    this._stopAutoReconnect(true);
+    this.disconnect(true);
+    this.onMatchStop?.('');
+  }
+
+  async _attemptReconnect(gen) {
+    if (!this.reconnecting || gen !== this._reconnectGen || this._intentionalClose) return;
+    const tgt = this._reconnectTarget;
+    if (!tgt) { this._stopAutoReconnect(true); return; }
+
+    this._reconnectAttempts++;
+    const attempt = this._reconnectAttempts;
+    const elapsed = Date.now() - tgt.startedAt;
+    if (attempt > 24 || elapsed > 90000) {
+      this._stopAutoReconnect(true);
+      this.room = null;
+      this.onRoomUpdate?.(null);
+      if (tgt.wasInMatch) {
+        this.game.netRole = 'offline';
+        this._clearFlyMeshes();
+        this.onMatchStop?.('重连超时，与房主的连接已断开');
+      }
+      return;
+    }
+
+    this.onReconnectState?.({
+      active: true,
+      attempt,
+      maxAttempts: 24,
+      roomCode: tgt.roomCode,
+      message: `正在重连房间 [${tgt.roomCode}]（第 ${attempt} 次）…`,
+    });
+
+    const code = tgt.roomCode;
+    const joinOpts = { rejoin: tgt.wasInMatch, keepTeam: tgt.keepTeam };
+
+    if (tgt.transport === 'ws') {
+      const ok = await this._connectWSInternal(code, '', joinOpts);
+      if (!this.reconnecting || gen !== this._reconnectGen) return;
+      if (ok) {
+        this._stopAutoReconnect(true);
+        this._lastSnapSeq = 0;
+        this._lastSnapRecvAt = performance.now();
+        this._resetClientNetClock();
+        this.saveSession({ roomCode: code, transport: 'ws', inMatch: tgt.wasInMatch, role: 'client' });
+        if (tgt.wasInMatch) {
+          this.game.hud?.message(`✅ 已自动重连回到房间 [${code}]`, 2.8, true);
+        }
+        return;
+      }
+    } else {
+      if (!this.sigBus || this.sigBus.closed || !this.sigBus.activeBrokerNames().length) {
+        const bus = new SignalingBus(this.myId);
+        this.sigBus = bus;
+        await bus.connect(
+          code,
+          this._optionalLocalSigWsUrl(),
+          (env) => this._onP2PSignal(env),
+          (names) => {
+            if (this.sigBus !== bus) return;
+            this.activeBrokers = names;
+            if (this._hostProbeResolver && names.length) bus.publish('whoIsHost', {});
+            this.onRoomUpdate?.(this.room);
+          }
+        );
+        if (!this.reconnecting || gen !== this._reconnectGen) return;
+      }
+
+      // 优先探测原房主与现存房主（不忽略 oldHostId），避免短暂抖动误触发迁移
+      const foundHostId = await this._probeExistingHost(3200, '');
+      if (!this.reconnecting || gen !== this._reconnectGen) return;
+
+      if (foundHostId) {
+        const ok = await this._dialP2PHost(code, foundHostId, joinOpts);
+        if (!this.reconnecting || gen !== this._reconnectGen) return;
+        if (ok) {
+          this._stopAutoReconnect(true);
+          this._lastSnapSeq = 0;
+          this._lastSnapRecvAt = performance.now();
+          this._resetClientNetClock();
+          if (tgt.wasInMatch) {
+            this._startHostStallWatchdog();
+            this.game.hud?.message(`✅ 已自动重连回到房间 [${code}]`, 2.8, true);
+          }
+          this.saveSession({ roomCode: code, transport: 'p2p', inMatch: tgt.wasInMatch, role: 'client' });
+          return;
+        }
+      } else {
+        // 仅当本机信令确认在线（而非本机断网）、原房主持续无响应且本机为第一顺位接管者时才晋升新房主
+        const onlineBrokers = this.sigBus?.activeBrokerNames().length || 0;
+        const remaining = (tgt.prevRoom?.peers || []).filter(p => p.id !== tgt.oldHostId);
+        if (attempt >= 2 && onlineBrokers > 0 && remaining.length > 0 && remaining[0].id === this.myId) {
+          this._stopAutoReconnect(true);
+          this._migrating = true;
+          try {
+            await this._promoteSelfToP2PHost(tgt.prevRoom, tgt.oldHostId, tgt.wasInMatch);
+            this.saveSession({ roomCode: code, transport: 'p2p', inMatch: tgt.wasInMatch, role: 'host' });
+          } finally {
+            this._migrating = false;
+          }
+          return;
+        }
+      }
+    }
+
+    const nextDelay = Math.min(4000, 1500 + attempt * 500);
+    this._scheduleReconnectAttempt(nextDelay);
   }
 
   _startHostPingTimer() {
@@ -1738,6 +1997,7 @@ export class MultiplayerManager {
     };
 
     this._syncP2PHostRoom();
+    this.saveSession({ roomCode: code, transport: 'p2p', role: 'host', inMatch: false });
     this.sigBus?.publish('hostHere', { hostId: this.myId, name: mePeer.name, ...this._hostLanHint() });
     this._startHostPingTimer();
   }
@@ -1813,6 +2073,7 @@ export class MultiplayerManager {
             t: 'join',
             room: code,
             peerId: this.myId,
+            clientToken: this.clientToken,
             rejoin: !!joinOpts.rejoin,
             team: joinOpts.keepTeam || undefined,
             name: (this.settings.name || (this.isTablet ? 'iPad玩家' : 'Mac玩家')).trim().slice(0, 14),
@@ -1821,6 +2082,7 @@ export class MultiplayerManager {
             knifeFinish: this.settings.knifeFinish,
             weaponSkins: this.settings.weaponSkins,
           });
+          this.saveSession({ roomCode: code, transport: 'p2p', role: 'client', inMatch: !!joinOpts.rejoin });
           this.onProgress?.('④ 即将进入房间…');
           this._joinRoomResolver = () => finish({ ok: true, diag: link.diagString(), reason: '' });
           joinWaitTimer = setTimeout(() => finish({ ok: true, diag: link.diagString(), reason: '' }), 3000);
@@ -1832,10 +2094,11 @@ export class MultiplayerManager {
             finish({ ok: false, diag, reason: 'ice_failed', aborted: this.p2pRole !== 'client' || !this.sigBus });
             return;
           }
-          if (!this._intentionalClose && !this._migrating && this.room?.code && this.p2pRole === 'client') {
-            this._tryMigrateFromLostHost();
+          if (!this._intentionalClose && !this._migrating && !this.reconnecting && this.room?.code && this.p2pRole === 'client') {
+            this._beginAutoReconnect('连接中断');
             return;
           }
+          if (this.reconnecting) return;
           const wasInMatch = this.game.netRole === 'client';
           if (this.clientLink === link) this._cleanupSocket();
           this.room = null;
@@ -1972,7 +2235,7 @@ export class MultiplayerManager {
           onClose: () => {
             if (this.hostPeers.get(from) === link) {
               this.hostPeers.delete(from);
-              this._p2pHostRemovePeer(from);
+              this._p2pHostRemovePeer(from, !!link._voluntaryLeave);
             }
           },
           onMessage: (msg) => {
@@ -2224,14 +2487,142 @@ export class MultiplayerManager {
     if (notifyUI) this.onRoomUpdate?.(this.room);
   }
 
-  _p2pHostRemovePeer(peerId) {
+  _clearAllDisconnectedSeats(removeEntities = false) {
+    for (const [token, seat] of this.disconnectedSeats) {
+      clearTimeout(seat.timer);
+      if (removeEntities && this.game.netRole === 'host') {
+        const idx = this.game.players.findIndex(p => p.id === seat.playerId || p.clientToken === token);
+        if (idx >= 0) {
+          const gp = this.game.players[idx];
+          if (gp.model) this.game.scene.remove(gp.model.root);
+          this.game.players.splice(idx, 1);
+        }
+      }
+    }
+    this.disconnectedSeats.clear();
+  }
+
+  _holdDisconnectedSeatOnHost(peerId, clientToken) {
+    const g = this.game;
+    const token = String(clientToken || peerId || '');
+    const gp = g.players.find(p => !p.isBot && (p.peerId === peerId || (token && p.clientToken === token)));
+    if (!gp) return false;
+    this.remoteInputs.delete(peerId);
+    gp.disconnected = true;
+    gp.pingMs = 0;
+    if (gp.inv.c4) g.dropBomb(gp);
+    if (this.hostRoom?.peers.has(peerId)) {
+      const rp = this.hostRoom.peers.get(peerId);
+      rp.disconnected = true;
+      rp.pingMs = 0;
+    }
+    const existing = this.disconnectedSeats.get(token);
+    if (existing) clearTimeout(existing.timer);
+    const timer = setTimeout(() => this._finalizeDisconnectedSeat(token), DISCONNECT_GRACE_MS);
+    this.disconnectedSeats.set(token, {
+      peerId,
+      clientToken: token,
+      playerId: gp.id,
+      timer,
+      disconnectedAt: Date.now(),
+    });
+    const note = `⚠ ${gp.name} 连接中断，已保留席位 2 分钟等待重连`;
+    g.hud?.message(note, 3.0, true);
+    this.emitEvent({ kind: 'toast', text: note, dur: 3.0, important: true });
+    this._metaDirty = true;
+    if (this.transport === 'p2p' && this.hostRoom) this._syncP2PHostRoom(true);
+    return true;
+  }
+
+  _finalizeDisconnectedSeat(token) {
+    const seat = this.disconnectedSeats.get(token);
+    if (!seat) return;
+    clearTimeout(seat.timer);
+    this.disconnectedSeats.delete(token);
+    const g = this.game;
+    if (this.hostRoom?.peers.has(seat.peerId)) {
+      this.hostRoom.peers.delete(seat.peerId);
+      this._rebalanceHostRoomBots();
+      this._syncP2PHostRoom(true);
+    }
+    const idx = g.players.findIndex(p => p.id === seat.playerId || p.clientToken === token);
+    if (idx >= 0) {
+      const p = g.players[idx];
+      if (p.inv.c4) g.dropBomb(p);
+      if (p.model) g.scene.remove(p.model.root);
+      g.players.splice(idx, 1);
+      const note = `${p.name} 重连超时，已移出对局`;
+      g.hud?.message(note, 2.4);
+      this.emitEvent({ kind: 'toast', text: note, dur: 2.4 });
+      this._metaDirty = true;
+      g.checkRoundEnd();
+    }
+  }
+
+  _p2pHostRemovePeer(peerId, voluntary = false) {
     const rm = this.hostRoom;
-    if (!rm || !rm.peers.has(peerId)) return;
+    if (!rm) return;
+    const peer = rm.peers.get(peerId);
+    const token = peer?.clientToken || peerId;
+    if (this.game.netRole === 'host' && rm.inMatch && !voluntary) {
+      if (this._holdDisconnectedSeatOnHost(peerId, token)) return;
+    }
+    if (this.disconnectedSeats.has(token)) {
+      clearTimeout(this.disconnectedSeats.get(token).timer);
+      this.disconnectedSeats.delete(token);
+    }
+    if (!rm.peers.has(peerId)) return;
     rm.peers.delete(peerId);
     this._rebalanceHostRoomBots();
     this._metaDirty = true;
     this._syncP2PHostRoom(true);
-    this._handleMessage({ t: 'peerLeft', peerId, hostChanged: false });
+    this._handleMessage({ t: 'peerLeft', peerId, clientToken: token, voluntary: true, hostChanged: false });
+  }
+
+  _rebindOrHotJoinHumanOnHost(peer) {
+    const g = this.game;
+    const token = String(peer.clientToken || peer.id || '');
+    const seat = token ? this.disconnectedSeats.get(token) : null;
+    const existing = seat
+      ? g.players.find(p => !p.isBot && (p.id === seat.playerId || p.clientToken === token))
+      : g.players.find(p => !p.isBot && (p.clientToken === token || p.peerId === peer.id));
+    if (existing) {
+      const oldPeerId = existing.peerId;
+      if (seat) {
+        clearTimeout(seat.timer);
+        this.disconnectedSeats.delete(token);
+      }
+      if (oldPeerId && oldPeerId !== peer.id) {
+        this.remoteInputs.delete(oldPeerId);
+        if (this.hostRoom?.peers.has(oldPeerId)) this.hostRoom.peers.delete(oldPeerId);
+      }
+      peer.team = existing.team;
+      existing.peerId = peer.id;
+      existing.clientToken = token;
+      existing.disconnected = false;
+      existing.isRemote = true;
+      existing.pingMs = peer.pingMs || 8;
+      if (peer.name) existing.name = peer.name;
+      if (WEAPONS[peer.knifeId]?.slot === 'knife') existing.knifeId = peer.knifeId;
+      if (peer.knifeFinish) existing.knifeFinish = peer.knifeFinish;
+      if (peer.weaponSkins) Object.assign(existing.weaponSkins, peer.weaponSkins);
+      existing._forceReconcile = true;
+      if (this.hostRoom) {
+        const rp = this.hostRoom.peers.get(peer.id);
+        if (rp) { rp.team = existing.team; rp.disconnected = false; }
+      }
+      const note = `✅ ${existing.name} 已重连回到对局`;
+      g.hud?.message(note, 2.8, true);
+      this.emitEvent({ kind: 'toast', text: note, dur: 2.8, important: true });
+      this._metaDirty = true;
+      if (this.transport === 'p2p' && this.hostRoom) this._syncP2PHostRoom(true);
+      this._broadcastMeta();
+      this._broadcastFastSnapshot();
+      this.syncRemotePurchases(existing);
+      return true;
+    }
+    this._hotJoinHumanOnHost(peer);
+    return false;
   }
 
   _p2pHostHandlePeerMsg(peerId, link, msg) {
@@ -2240,12 +2631,18 @@ export class MultiplayerManager {
 
     switch (msg.t) {
       case 'join': {
+        const token = String(msg.clientToken || peerId).trim().slice(0, 32) || peerId;
         const ctN = [...rm.peers.values()].filter(p => p.team === 'CT').length;
         const tN = [...rm.peers.values()].filter(p => p.team === 'T').length;
+        const existingPlayer = this.game.netRole === 'host'
+          ? this.game.players.find(p => !p.isBot && (p.clientToken === token || p.peerId === peerId))
+          : null;
         const peer = {
           id: peerId,
+          clientToken: token,
+          disconnected: false,
           name: String(msg.name || '跨网玩家').trim().slice(0, 14) || '跨网玩家',
-          team: (msg.team === 'CT' || msg.team === 'T' || msg.team === 'SPEC') ? msg.team : (ctN <= tN ? 'CT' : 'T'),
+          team: existingPlayer ? existingPlayer.team : ((msg.team === 'CT' || msg.team === 'T' || msg.team === 'SPEC') ? msg.team : (ctN <= tN ? 'CT' : 'T')),
           isHost: false,
           pingMs: link.pingMs || 8,
           jitterMs: link.jitterMs || 1,
@@ -2260,14 +2657,17 @@ export class MultiplayerManager {
         this._metaDirty = true;
         this._syncP2PHostRoom(true);
         if (this.game.netRole === 'host') {
-          this._hotJoinHumanOnHost(peer);
-          this._broadcastMeta();
-          this._broadcastFastSnapshot();
+          const rebound = this._rebindOrHotJoinHumanOnHost(peer);
+          if (!rebound) {
+            this._broadcastMeta();
+            this._broadcastFastSnapshot();
+          }
         }
         break;
       }
 
       case 'leave':
+        link._voluntaryLeave = true;
         link.close(true);
         break;
 
@@ -2322,6 +2722,10 @@ export class MultiplayerManager {
     this._intentionalClose = false;
     this.connGen = gen;
     this.transport = 'ws';
+    return this._connectWSInternal(roomCode, initMode, {});
+  }
+
+  _connectWSInternal(roomCode = 'SAND-1', initMode = '', joinOpts = {}) {
     const url = this.defaultWsUrl();
     return new Promise((resolve) => {
       let settled = false;
@@ -2330,24 +2734,31 @@ export class MultiplayerManager {
       try { ws = new WebSocket(url); } catch { done(false); return; }
       this.ws = ws;
 
-      const timeout = setTimeout(() => done(false), 3500);
+      const timeout = setTimeout(() => {
+        if (!settled) { try { ws.close(); } catch { } done(false); }
+      }, 3500);
 
       ws.onopen = () => {
         clearTimeout(timeout);
         this.connected = true;
         this.routeLabel = '同网连接';
         this._sendWsPing();
+        clearInterval(this._pingTimer);
         this._pingTimer = setInterval(() => this._sendWsPing(), 1000);
         this.send({
           t: 'join',
           room: roomCode,
           initMode,
+          clientToken: this.clientToken,
+          rejoin: !!joinOpts.rejoin,
+          team: joinOpts.keepTeam || undefined,
           name: this.settings.name || (this.isTablet ? 'iPad玩家' : 'Mac玩家'),
           device: this.isTablet ? 'ipad' : 'pc',
           knifeId: this.settings.knifeId,
           knifeFinish: this.settings.knifeFinish,
           weaponSkins: this.settings.weaponSkins,
         });
+        this.saveSession({ roomCode, transport: 'ws', inMatch: !!joinOpts.rejoin });
         done(true);
       };
 
@@ -2359,9 +2770,17 @@ export class MultiplayerManager {
 
       ws.onclose = () => {
         clearTimeout(timeout);
+        const wasMe = this.ws === ws;
+        if (!wasMe) { done(false); return; }
+        const hadRoom = !!this.room?.code;
+        const wasClient = this.game.netRole === 'client';
         this._cleanupSocket();
         done(false);
-        this.onRoomUpdate?.(null);
+        if (!this._intentionalClose && !this.reconnecting && hadRoom && wasClient) {
+          this._beginAutoReconnect('服务器连接中断');
+          return;
+        }
+        if (!this.reconnecting) this.onRoomUpdate?.(null);
       };
 
       ws.onerror = () => {
@@ -2374,6 +2793,8 @@ export class MultiplayerManager {
   disconnect(leaveMatch = true) {
     this._intentionalClose = true;
     this._migrating = false;
+    this._stopAutoReconnect(true);
+    this._clearAllDisconnectedSeats(false);
     clearTimeout(this._migCleanupTimer);
     this._migCleanupTimer = 0;
     this._migExpectedPeers = null;
@@ -2398,6 +2819,7 @@ export class MultiplayerManager {
     this.hostRoom = null;
     this.p2pRole = '';
     if (leaveMatch) {
+      this.clearSession();
       this.game.netRole = 'offline';
       this.clientMeta.clear();
       this._clearFlyMeshes();
@@ -2532,6 +2954,7 @@ export class MultiplayerManager {
     const cfg = this.room.config;
     const humans = this.room.peers.map(p => ({
       peerId: p.id,
+      clientToken: p.clientToken || p.id,
       name: p.name,
       team: p.team,
       isLocal: p.id === this.myId,
@@ -2540,6 +2963,7 @@ export class MultiplayerManager {
       knifeFinish: p.knifeFinish,
       weaponSkins: p.weaponSkins,
     }));
+    this._clearAllDisconnectedSeats(false);
     this.remoteInputs.clear();
     this._snapSeq = 0;
     this._metaDirty = true;
@@ -2559,12 +2983,14 @@ export class MultiplayerManager {
     } else {
       this.send({ t: 'startMatch' });
     }
+    this.saveSession({ inMatch: true, role: 'host' });
     this.onMatchStart?.('host');
     this._broadcastMeta();
     this._broadcastFastSnapshot();
   }
 
   hostStopMatch() {
+    this._clearAllDisconnectedSeats(false);
     if (this.transport === 'p2p' && this.hostRoom) {
       this.hostRoom.inMatch = false;
       this._syncP2PHostRoom(true);
@@ -2572,6 +2998,7 @@ export class MultiplayerManager {
     } else {
       this.send({ t: 'stopMatch' });
     }
+    this.saveSession({ inMatch: false, role: 'host' });
   }
 
   _resetClientNetClock() {
@@ -2659,7 +3086,7 @@ export class MultiplayerManager {
 
       case 'peerJoined': {
         if (this.game.netRole === 'host' && msg.peer) {
-          this._hotJoinHumanOnHost(msg.peer);
+          this._rebindOrHotJoinHumanOnHost(msg.peer);
           this._metaDirty = true;
         }
         break;
@@ -2667,6 +3094,14 @@ export class MultiplayerManager {
 
       case 'peerLeft': {
         if (this.game.netRole === 'host' && msg.peerId) {
+          const token = String(msg.clientToken || msg.peerId);
+          if (!msg.voluntary && this._holdDisconnectedSeatOnHost(msg.peerId, token)) {
+            break;
+          }
+          if (this.disconnectedSeats.has(token)) {
+            clearTimeout(this.disconnectedSeats.get(token).timer);
+            this.disconnectedSeats.delete(token);
+          }
           this.remoteInputs.delete(msg.peerId);
           const idx = this.game.players.findIndex(p => p.peerId === msg.peerId);
           if (idx >= 0) {
@@ -2851,6 +3286,7 @@ export class MultiplayerManager {
     if (peer.team === 'SPEC') {
       const hp = new Player(peer.name || '玩家', 'SPEC', false);
       hp.peerId = peer.id;
+      hp.clientToken = String(peer.clientToken || peer.id);
       hp.isRemote = true;
       hp.pingMs = peer.pingMs || 8;
       hp.alive = false;
@@ -2871,6 +3307,7 @@ export class MultiplayerManager {
     }
     const hp = new Player(peer.name || '玩家', peer.team || 'CT', false);
     hp.peerId = peer.id;
+    hp.clientToken = String(peer.clientToken || peer.id);
     hp.isRemote = true;
     hp.pingMs = peer.pingMs || 8;
     hp.knifeId = WEAPONS[peer.knifeId]?.slot === 'knife' ? peer.knifeId : 'karambit';
@@ -3037,6 +3474,7 @@ export class MultiplayerManager {
       p.inv.primary?.skin || 'vanilla',
       p.inv.secondary?.skin || 'vanilla',
       p.inv.grenades,
+      p.disconnected ? 1 : 0,
     ]);
     const dropped = g.dropped.map(d => [d.item.id, d.item.skin || 'vanilla', Math.round(d.pos.x * 10) / 10, Math.round(d.pos.y * 10) / 10, Math.round(d.pos.z * 10) / 10]);
     this.send({
@@ -3186,11 +3624,13 @@ export class MultiplayerManager {
     const seenIds = new Set();
     if (Array.isArray(m.pls)) {
       for (const row of m.pls) {
-        const [id, peerId, name, team, isBot, k, deaths, a, mvp, score, ping, knifeId, knifeFin, priSkin, secSkin, nades] = row;
+        const [id, peerId, name, team, isBot, k, deaths, a, mvp, score, ping, knifeId, knifeFin, priSkin, secSkin, nades, dis] = row;
         seenIds.add(id);
-        this.clientMeta.set(id, { peerId, name, team, isBot, k, deaths, a, mvp, score, ping, knifeId, knifeFin, priSkin, secSkin, nades });
+        this.clientMeta.set(id, { peerId, name, team, isBot, k, deaths, a, mvp, score, ping, knifeId, knifeFin, priSkin, secSkin, nades, dis: !!dis });
 
-        let p = g.players.find(q => (peerId && q.peerId === peerId) || (!peerId && q.id === id) || q.id === id);
+        let p = (peerId && peerId === this.myId && g.local)
+          ? g.local
+          : g.players.find(q => (peerId && q.peerId === peerId) || (!peerId && q.id === id) || q.id === id);
         if (!p) {
           p = new Player(name, team, !!isBot);
           p.id = id;
@@ -3204,6 +3644,7 @@ export class MultiplayerManager {
         p.peerId = peerId;
         p.name = name;
         p.isBot = !!isBot;
+        p.disconnected = !!dis;
         p.pingMs = peerId === this.myId ? this.pingMs : ping;
         if (p.team !== team) { p.team = team; g.makeModel(p); }
         if (p.team === 'SPEC') p.alive = false;
@@ -3827,6 +4268,10 @@ export class MultiplayerManager {
           g.local.roundPurchases = ev.list.map(x => ({ id: x.id, price: x.price, _clientOk: x.ok }));
           if (g.hud?.buyOpen) g.hud.renderBuy();
         }
+        break;
+      }
+      case 'toast': {
+        if (ev.text) g.hud?.message(String(ev.text), ev.dur || 2.8, !!ev.important);
         break;
       }
     }

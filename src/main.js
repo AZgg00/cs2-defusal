@@ -36,7 +36,7 @@ const allowSoftwarePacer = false;
 const DEFAULTS = {
   sens: 1.25, volume: 0.6, voice: true, rawInput: true, wheelJump: false, difficulty: 'normal',
   radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
-  resScale: 1.0, autoDrs: false, relayFallback: true,
+  resScale: 1.0, autoDrs: false, relayFallback: true, botAdaptive: true,
   touchMode: 'auto', gyroMode: 'always', gyroSpace: 'player', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false, gyroCal: null,
   touchLayout: null, touchLayoutLibrary: [],
   targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
@@ -158,6 +158,7 @@ const game = new Game({ scene, world, map, effects, audio, hud: null });
 const hud = new HUD(game, settings);
 hud.audio = audio;
 hud.onSaveSettings = saveSettings;
+game.botLearner?.setEnabled(settings.botAdaptive !== false);
 game.hud = hud;
 game.vm = vm;
 
@@ -428,6 +429,13 @@ const touchCtl = new TouchGyroController({
 
 const updater = new AutoUpdater({ getState: () => state });
 
+const reconnEl = document.createElement('div');
+reconnEl.className = 'net-reconn hidden';
+reconnEl.innerHTML = `<span class="nr-msg">连接中断，正在自动重连…</span><div class="nr-acts"><button type="button" class="nr-retry" id="nr-retry">立即重试</button><button type="button" class="nr-cancel" id="nr-cancel">退出对局</button></div>`;
+document.body.appendChild(reconnEl);
+reconnEl.querySelector('#nr-retry').onclick = () => netMgr.retryReconnectNow();
+reconnEl.querySelector('#nr-cancel').onclick = () => { reconnEl.classList.add('hidden'); netMgr.cancelReconnect(); mainMenu(); };
+
 const netMgr = new MultiplayerManager({
   game,
   settings,
@@ -436,8 +444,9 @@ const netMgr = new MultiplayerManager({
     if (menuTouchActive) { pendingLobbyDraw = true; return; }
     renderLobbyIfOpen?.();
   },
-  onMatchStart: () => { enterPlayingUI(); },
+  onMatchStart: () => { reconnEl.classList.add('hidden'); enterPlayingUI(); },
   onMatchStop: (reason) => {
+    reconnEl.classList.add('hidden');
     if (!reason && netMgr.connected && netMgr.room) {
       returnToLobby();
     } else if (state !== 'menu') {
@@ -448,8 +457,19 @@ const netMgr = new MultiplayerManager({
     }
   },
   onHostMigrated: () => {
+    reconnEl.classList.add('hidden');
     syncBgHostTicker();
     renderLobbyIfOpen?.();
+  },
+  onReconnectState: (st) => {
+    if (st?.active) {
+      const msgEl = reconnEl.querySelector('.nr-msg');
+      if (msgEl) msgEl.textContent = st.message || `连接中断，正在自动重连房间 [${st.roomCode}]…`;
+      reconnEl.classList.remove('hidden');
+      if (locked) exitLock();
+    } else {
+      reconnEl.classList.add('hidden');
+    }
   },
   onVersion: (v) => updater.observeVersion(v),
 });
@@ -641,6 +661,13 @@ function canSpecEnemies() {
   return !!me && (me.team === 'SPEC' || game.netRole === 'offline');
 }
 
+function canFreeSpectate() {
+  const me = game.local;
+  return !!me && (me.team === 'SPEC' || game.netRole === 'offline');
+}
+
+let _lastSpecLockTipAt = 0;
+
 function specList() {
   const all = canSpecEnemies();
   const myTeam = game.local?.team;
@@ -678,6 +705,20 @@ function selectSpectateIndex(idx) {
 }
 
 function cycleSpecMode() {
+  if (!canFreeSpectate()) {
+    view.specMode = 'first';
+    game.specMode = 'first';
+    view.specXray = false;
+    if (!view.spectating || !view.spectating.alive || view.spectating.team !== game.local?.team) {
+      cycleSpectate(1);
+    }
+    const now = performance.now();
+    if (now - _lastSpecLockTipAt > 1500) {
+      _lastSpecLockTipAt = now;
+      hud.message('联机对战仅限第一视角观战队友', 1.4);
+    }
+    return;
+  }
   const list = specList();
   const order = ['first', 'third', 'free'];
   let next = order[(order.indexOf(view.specMode) + 1) % order.length];
@@ -858,9 +899,19 @@ function mainMenu() {
   const nativeBtns = isNativeApp() ? `
         <button class="btn" id="b-fs">切换全屏模式 <small style="color:#999;font-size:11px;margin-left:6px">⌃⌘F / F11</small></button>
         <button class="btn" id="b-quit-app">退出桌面游戏 <small style="color:#999;font-size:11px;margin-left:6px">⌘Q</small></button>` : '';
+  const savedSess = netMgr.getSavedSession();
+  const rejoinHtml = savedSess ? `
+      <div class="mp-rejoin-bar" style="width:348px;margin-bottom:10px">
+        <span>🔄 上次房间 <b>[${escHtml(savedSess.roomCode)}]</b>${savedSess.inMatch ? ' 对局中' : ''}</span>
+        <div class="mr-acts">
+          <button type="button" class="go" id="b-rejoin-last">⚡ 一键重连</button>
+          <button type="button" id="b-rejoin-dismiss" title="忽略">✕</button>
+        </div>
+      </div>` : '';
   const m = showMenu(`
     <div class="panel">
       <div class="logo">爆破<span>行动</span><small>DEFUSAL · 战术爆破</small></div>
+      ${rejoinHtml}
       <div class="btns" style="width:348px">
         <button class="btn primary" id="b-play">开始单机 / 自定义人机赛</button>
         <button class="btn" id="b-mp" style="border-color:rgba(142,224,122,0.55)">⚡ 在线联机对战 (Mac + iPad) <small style="display:block;font-size:11px;color:#8ee07a;font-weight:600;margin-top:2px">跨网 / 同网好友开黑 · 低延迟 · 1v1 / 1v多 / 5v5 / 自定义人机 / 观战</small></button>
@@ -870,6 +921,15 @@ function mainMenu() {
       </div>
     </div>
     <div class="foot">120Hz 高刷 · 好友跨网联机 · 陀螺仪瞄准 · 经典地图「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)${isNativeApp() && window.__nativeHost.appVersion ? ` · 版本 ${escHtml(String(window.__nativeHost.appVersion).slice(0, 7))}` : ''}</div>`, 'main');
+  const rjGo = m.querySelector('#b-rejoin-last');
+  if (rjGo && savedSess) rjGo.onclick = () => {
+    netMgr.adoptSavedSessionIdentity(savedSess);
+    netMgr.setTransportMode(savedSess.transport);
+    netMgr.customUrl = savedSess.serverAddr || '';
+    multiplayerMenu(savedSess.roomCode, savedSess.role === 'host' ? 'host' : 'client');
+  };
+  const rjDis = m.querySelector('#b-rejoin-dismiss');
+  if (rjDis) rjDis.onclick = () => { netMgr.clearSession(); rjDis.closest('.mp-rejoin-bar')?.remove(); };
   m.querySelector('#b-play').onclick = teamMenu;
   m.querySelector('#b-mp').onclick = () => {
     if (touchCtl.active && touchCtl.gyroNeedsPerm && !touchCtl.gyroGranted && window.isSecureContext && (settings.gyroMode || 'always') !== 'off') {
@@ -1010,6 +1070,10 @@ function teamMenu() {
         <div class="row"><label>人机难度</label><div class="seg" id="diff">
           ${['easy', 'normal', 'hard', 'expert'].map(d => `<button data-d="${d}" class="${d === diff ? 'on' : ''}">${{ easy: '简单', normal: '普通', hard: '困难', expert: '专家' }[d]}</button>`).join('')}
         </div></div>
+        ${(() => {
+          const bst = game.botLearner?.getStats(mapId);
+          return bst ? `<div class="sub" style="margin:-4px 0 6px;color:${bst.enabled ? '#8ee07a' : '#8892a2'}">${bst.enabled ? `🤖 自适应训练已开启（等级 Lv.${bst.level} · 已训练 ${bst.totalRounds} 回合 · 防退化保护运行中）` : '🤖 自适应训练已关闭（可在设置中开启）'}</div>` : '';
+        })()}
         <div class="row"><label>起始金钱 / 赛制</label>
           <div class="seg" id="smoney">${[[800, '$800 竞技'], [16000, '$16000 满钱练枪']].map(([v, l]) => `<button data-m="${v}" class="${startMoney === v ? 'on' : ''}">${l}</button>`).join('')}</div>
           <div class="seg" id="srounds" style="margin-left:10px">${[[6, '短局(先赢6)'], [9, '中局(先赢9)'], [13, '标准MR12(先赢13)']].map(([v, l]) => `<button data-r="${v}" class="${winRounds === v ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -1293,6 +1357,10 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             </div>
           </div>
 
+          ${(() => {
+            const savedSess = netMgr.getSavedSession();
+            return savedSess ? `<div class="mp-rejoin-bar" style="margin-top:10px"><span>🔄 检测到上次未结束的房间 <b>[${escHtml(savedSess.roomCode)}]</b>${savedSess.inMatch ? '（对局进行中）' : ''}</span><div class="mr-acts"><button type="button" class="go" id="mp-rejoin-last">⚡ 一键重连</button><button type="button" id="mp-rejoin-dismiss">✕</button></div></div>` : '';
+          })()}
           ${connErr ? `<div style="margin-top:10px;padding:9px 13px;background:rgba(220,55,45,0.22);border:1px solid #ff6659;font-size:13px;border-radius:5px;color:#ffd6d2"><div>${escHtml(connErr)}</div>${connErrDetail ? `<details style="margin-top:4px;font-size:11px;color:#ffb4ad"><summary style="cursor:pointer">查看详情</summary><div style="font-family:monospace;margin-top:2px">${escHtml(connErrDetail)}</div></details>` : ''}${connErrLanUrl ? `<a href="${escHtml(connErrLanUrl)}" class="kb-btn" style="display:inline-block;margin-top:6px;padding:5px 10px;text-decoration:none;color:#8ee07a;border-color:#8ee07a">🏠 同 Wi-Fi 快捷连接 →</a>` : ''}</div>` : ''}
           ${connecting ? `<div style="margin-top:10px;padding:10px 14px;background:rgba(34,112,185,0.24);border:1px solid #7cc4ff;font-size:14px;border-radius:5px;display:flex;justify-content:space-between;align-items:center"><span id="mp-conn-msg">${escHtml(connectingMsg)}</span><button type="button" class="kb-btn" id="mp-cancel-conn" style="padding:5px 12px">取消</button></div>` : ''}
 
@@ -1423,6 +1491,20 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
         netMgr.disconnect(true);
         drawUI();
       };
+
+      const mpRjGo = m.querySelector('#mp-rejoin-last');
+      if (mpRjGo) mpRjGo.onclick = () => {
+        const sv = netMgr.getSavedSession();
+        if (!sv) return;
+        commitName(nameInp.value);
+        netMgr.adoptSavedSessionIdentity(sv);
+        netMgr.setTransportMode(sv.transport);
+        netMgr.customUrl = sv.serverAddr || '';
+        if (sv.role === 'host') doCreateHostRoom(sv.roomCode);
+        else doJoinRoom(sv.roomCode);
+      };
+      const mpRjDis = m.querySelector('#mp-rejoin-dismiss');
+      if (mpRjDis) mpRjDis.onclick = () => { netMgr.clearSession(); mpRjDis.closest('.mp-rejoin-bar')?.remove(); };
 
       bindManualOfflineHandlers(m, () => hostInp.value.trim() || hostDraftCode);
 
@@ -1812,7 +1894,7 @@ function keysMenu(back) {
     ['高爆手雷 / 闪光弹', `${kb('nadeHe')} / ${kb('nadeFlash')}`], ['烟雾弹 / 燃烧瓶·弹', `${kb('nadeSmoke')} / ${kb('nadeFire')}`],
     ['上一把武器 / 丢弃', `${kb('lastWeapon')} / ${kb('drop')}`], ['雷达缩小 / 放大', `${kb('radarOut')} / ${kb('radarIn')}`],
     ['检视武器 / 转刀', kb('inspect')], ['CS2 刀具库', kb('armory')], ['购买菜单', kb('buy')], ['计分板 + 全图雷达', kb('scoreboard')],
-    ['大地图', kb('map')], ['观战切换玩家', '左键 / 右键 / 1-9'], ['观战切视角 / 透视', '空格 / X（自由视角 E/Q 升降）'], ['暂停', 'Esc'],
+    ['大地图', kb('map')], ['观战切换玩家', '左键 / 右键 / 1-9'], ['观战切视角 / 透视', '空格 / X（仅单机或观战席可用）'], ['暂停', 'Esc'],
   ];
   const m = showMenu(`<div class="panel"><div class="panel-head"><h2>操作说明</h2><button type="button" class="btn btn-back-top" id="k-back-top">← 返回</button></div>
     <div class="sub">完全按 CS2 默认键位。按 <b>K</b> 可随时切换爪子刀、蝴蝶刀、M9 刺刀、刺刀、骷髅匕首、廓尔喀刀及 8 款经典涂装，按 <b>3</b> 切刀，按 <b>F</b> 触发专属转刀/甩刀检视动作。</div>
@@ -1861,6 +1943,16 @@ function settingsMenu(back) {
         <b id="s-rzlbl" style="color:#ffd24a;font-size:12px;min-width:42px">${(+s.radarZoom || 0.9).toFixed(2).replace(/\.?0+$/, '')}×</b>
       </div>
     </div>
+    <h2 style="font-size:18px;margin-top:16px">🤖 人机自适应训练</h2>
+    ${(() => {
+      const bst = game.botLearner?.getStats(map?.id || 'sandline') || { enabled: true, totalRounds: 0, mapRounds: 0, level: 1, recentWinRate: 50, hotspotCount: 0, guardTriggers: 0 };
+      return `
+      <div class="row"><label>自适应学习</label>
+        <div class="seg" id="s-botadapt">${[[true, '开启（越打越聪明）'], [false, '关闭']].map(([k, l]) => `<button type="button" data-ba="${k}" class="${(s.botAdaptive !== false) === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <button type="button" class="bknife-btn" id="s-bot-reset" style="margin-left:10px">重置训练记忆</button>
+      </div>
+      <div class="sub" id="s-bot-stats" style="margin:-2px 0 8px">当前等级：<b>Lv.${bst.level}</b> · 总训练 <b>${bst.totalRounds}</b> 回合（本图 ${bst.mapRounds} 回合）· 近期人机胜率 <b>${bst.recentWinRate}%</b> · 记忆高危点位 <b>${bst.hotspotCount}</b> 处 · 防退化回滚保护触发 <b>${bst.guardTriggers}</b> 次<br>仅在基础难度之上做有界战术学习（硬底线保护，绝不越打越傻），并保留探索随机性防套路。</div>`;
+    })()}
     <h2 style="font-size:18px;margin-top:16px">📱 iPad 触屏与陀螺仪</h2>
     <div class="row"><label>下蹲按键模式</label><div class="seg" id="s-crouch">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-cm="${k}" class="${(s.crouchMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><label>静步按键模式</label><div class="seg" id="s-walk">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-wm="${k}" class="${(s.walkMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
@@ -1976,6 +2068,21 @@ function settingsMenu(back) {
     saveSettings();
     if (touchCtl) { touchCtl.walkLatch = false; touchCtl.el?.walk?.classList.remove('latched', 'held'); }
   });
+  m.querySelectorAll('#s-botadapt button').forEach(b => b.onclick = () => {
+    s.botAdaptive = b.dataset.ba === 'true';
+    game.botLearner?.setEnabled(s.botAdaptive);
+    m.querySelectorAll('#s-botadapt button').forEach(x => x.classList.toggle('on', x === b));
+    saveSettings();
+  });
+  const botResetB = $('#s-bot-reset');
+  if (botResetB) botResetB.onclick = () => {
+    game.botLearner?.reset();
+    const st = game.botLearner?.getStats(map?.id || 'sandline');
+    const stEl = $('#s-bot-stats');
+    if (st && stEl) {
+      stEl.innerHTML = `已重置全部学习记忆！当前等级：<b>Lv.${st.level}</b> · 总训练 <b>${st.totalRounds}</b> 回合（本图 ${st.mapRounds} 回合）· 近期人机胜率 <b>${st.recentWinRate}%</b> · 记忆高危点位 <b>${st.hotspotCount}</b> 处 · 防退化回滚保护触发 <b>${st.guardTriggers}</b> 次<br>仅在基础难度之上做有界战术学习（硬底线保护，绝不越打越傻），并保留探索随机性防套路。`;
+    }
+  };
   m.querySelectorAll('#s-aimassist button').forEach(b => b.onclick = () => {
     s.aimAssist = b.dataset.aa === 'true';
     m.querySelectorAll('#s-aimassist button').forEach(x => x.classList.toggle('on', x === b));
@@ -2410,17 +2517,23 @@ function updateCamera(dt) {
     const r = me.flashUntil - game.time;
     const op = r > 0 ? String(+Math.min(1, r / Math.max(0.6, me.flashDur * 0.55)).toFixed(3)) : '0';
     if (op !== _flashOp) { _flashOp = op; flashEl.style.opacity = op; }
-  } else if (view.specMode === 'free') {
-    restoreLastSpecModel();
-    game.spectating = null;
-    game.specMode = 'free';
-    if (me.model && me.team !== 'SPEC') me.model.root.visible = true;
-    camera.position.copy(view.freePos);
-    camera.rotation.set(view.freePitch, view.freeYaw, 0);
-    if (_scopeVis) { _scopeVis = false; scopeEl.classList.add('hidden'); }
-    vm.visible = false;
-    if (_flashOp !== '0') { _flashOp = '0'; flashEl.style.opacity = '0'; }
   } else {
+    if (!canFreeSpectate() && view.specMode !== 'first') {
+      view.specMode = 'first';
+      game.specMode = 'first';
+      view.specXray = false;
+    }
+    if (view.specMode === 'free') {
+      restoreLastSpecModel();
+      game.spectating = null;
+      game.specMode = 'free';
+      if (me.model && me.team !== 'SPEC') me.model.root.visible = true;
+      camera.position.copy(view.freePos);
+      camera.rotation.set(view.freePitch, view.freeYaw, 0);
+      if (_scopeVis) { _scopeVis = false; scopeEl.classList.add('hidden'); }
+      vm.visible = false;
+      if (_flashOp !== '0') { _flashOp = '0'; flashEl.style.opacity = '0'; }
+    } else {
     // CS2 第一视角 / 第三人称跟随观战
     const allowEnemy = canSpecEnemies();
     let t = view.spectating;
@@ -2507,6 +2620,7 @@ function updateCamera(dt) {
       const r = t.flashUntil - game.time;
       const op = r > 0 ? String(+Math.min(1, r / Math.max(0.6, t.flashDur * 0.55)).toFixed(3)) : '0';
       if (op !== _flashOp) { _flashOp = op; flashEl.style.opacity = op; }
+    }
     }
   }
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
@@ -2627,13 +2741,14 @@ function renderStep(now) {
       specMode: view.specMode,
       specXray: view.specXray,
       canSeeAll: canSpecEnemies() || privAssist.isRadarEspActive(),
+      canSwitchSpecMode: canFreeSpectate(),
       freePos: view.freePos,
       freeYaw: view.freeYaw,
       hideCross: !me.alive && (view.specMode !== 'first' || !view.spectating),
       spread: fp && fp.alive ? ((fp === me && privAssist.isNoSpreadActive()) ? 0 : inaccuracy(fp, fp.activeWeapon())) : 0,
       targetId,
     });
-    touchCtl.updateHUDState(game, dt, view, canSpecEnemies());
+    touchCtl.updateHUDState(game, dt, view, canSpecEnemies(), canFreeSpectate());
   }
   if (settings.shadows) {
     if (state === 'menu' && menuCamera) {

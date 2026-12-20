@@ -127,12 +127,19 @@ export class TeamAI {
     const g = this.game;
     this.intel = [];
     const bots = g.players.filter(p => p.team === this.team && p.isBot);
+    const mapId = g.map?.id || 'sandline';
+    const learner = g.botLearner;
     if (g.map?.mode === 'aim') {
       this.plan = { mode: 'aim', callout: null };
-      const pool = shuffle([...(REDLINE_SPOTS[this.team] || REDLINE_SPOTS.CT)]);
+      const rawPool = REDLINE_SPOTS[this.team] || REDLINE_SPOTS.CT;
+      const picked = learner
+        ? learner.pickWeightedSpot(mapId, 'red_' + this.team, rawPool)
+        : shuffle([...rawPool]).map((spot, idx) => ({ spot, key: `red_${this.team}_${idx}` }));
       bots.forEach((p, i) => {
         if (!p.brain) return;
-        p.brain.aimSpot = pool[i % pool.length];
+        const entry = picked[i % picked.length];
+        p.brain.aimSpot = entry.spot;
+        p.brain.spotKey = entry.key;
         p.brain.aimRotateAt = g.time + 2.8 + Math.random() * 2.5;
       });
       return;
@@ -145,11 +152,13 @@ export class TeamAI {
         { site: 'B', rush: true,  lanes: ['B_rush', 'B_rush', 'B_rush', 'B_rush', 'B_rush'] },
         { site: 'B', rush: false, lanes: ['B_rush', 'B_rush', 'Mid_to_B', 'Mid_to_B', 'Mid_to_B'] },
       ];
-      const tac = tactics[Math.floor(Math.random() * tactics.length)];
+      const choice = learner ? learner.pickTTactic(mapId, tactics) : { index: Math.floor(Math.random() * tactics.length), tactic: null };
+      const tac = choice.tactic || tactics[choice.index] || tactics[0];
       // 自主快速推进（Rush 局开局直冲，常规局集结 3~6.5 秒即同步执行，绝不依赖真人或原地发呆）
       const exec = tac.rush ? g.roundTime - 1.5 : g.roundTime - (3 + Math.random() * 3.5);
       this.plan = {
         site: tac.site,
+        tacticId: String(choice.index),
         exec,
         executing: tac.rush,
         rush: tac.rush,
@@ -160,19 +169,29 @@ export class TeamAI {
       shuffle([...bots]).forEach((p, i) => {
         if (!p.brain) return;
         p.brain.route = tac.lanes[i % tac.lanes.length];
+        p.brain.spotKey = `T_${choice.index}_${p.brain.route}`;
         p.brain.packOffset = ((i % 3) - 1) * 52;
         p.brain.packRank = i;
       });
     } else {
-      // CT 标准 2-1-2 阵型（按实际 CT 人机数自动弹性分配：1v1/少人局优先覆盖双包点与中门）
-      this.plan = { alert: null, defuserId: -1, callout: null };
-      const roleOrder = bots.length <= 2 ? shuffle(['A', 'B']) : bots.length === 3 ? ['A', 'B', 'mid'] : ['A', 'B', 'mid', 'A', 'B'];
-      const usedA = shuffle([...SPOTS.holdA]), usedB = shuffle([...SPOTS.holdB]), usedM = shuffle([...SPOTS.holdMid]);
+      // CT 弹性阵型（按实际 CT 人机数与自适应热度分配，始终确保 A/B 双包点有守卫）
+      const formPick = learner
+        ? learner.pickCTFormation(mapId, bots.length)
+        : { formation: 'c212', roleOrder: bots.length <= 2 ? shuffle(['A', 'B']) : bots.length === 3 ? ['A', 'B', 'mid'] : ['A', 'B', 'mid', 'A', 'B'] };
+      this.plan = { alert: null, defuserId: -1, callout: null, formation: formPick.formation };
+      const roleOrder = formPick.roleOrder;
+      const usedA = learner ? learner.pickWeightedSpot(mapId, 'holdA', SPOTS.holdA).reverse() : shuffle([...SPOTS.holdA]).map((spot, idx) => ({ spot, key: `holdA_${idx}` }));
+      const usedB = learner ? learner.pickWeightedSpot(mapId, 'holdB', SPOTS.holdB).reverse() : shuffle([...SPOTS.holdB]).map((spot, idx) => ({ spot, key: `holdB_${idx}` }));
+      const usedM = learner ? learner.pickWeightedSpot(mapId, 'holdMid', SPOTS.holdMid).reverse() : shuffle([...SPOTS.holdMid]).map((spot, idx) => ({ spot, key: `holdMid_${idx}` }));
       shuffle([...bots]).forEach((p, i) => {
         if (!p.brain) return;
         const role = roleOrder[i % roleOrder.length];
         p.brain.role = role;
-        p.brain.hold = role === 'A' ? (usedA.pop() || SPOTS.holdA[0]) : role === 'B' ? (usedB.pop() || SPOTS.holdB[0]) : (usedM.pop() || SPOTS.holdMid[0]);
+        const picked = role === 'A' ? (usedA.pop() || { spot: SPOTS.holdA[0], key: 'holdA_0' })
+          : role === 'B' ? (usedB.pop() || { spot: SPOTS.holdB[0], key: 'holdB_0' })
+          : (usedM.pop() || { spot: SPOTS.holdMid[0], key: 'holdMid_0' });
+        p.brain.hold = picked.spot;
+        p.brain.spotKey = picked.key;
       });
     }
   }
@@ -284,7 +303,8 @@ export class BotBrain {
     this.jiggle = 0; this.jiggleT = 0;
     this.burst = 0; this.pauseUntil = 0;
     this.thinkT = ((this.p?.id || 0) * 0.017) % 0.09;
-    this.hold = this.hold || null; this.route = this.route || null; this.stage = 0;
+    this.hold = this.hold || null; this.route = this.route || null; this.spotKey = this.spotKey || ''; this.stage = 0;
+    this.dangerLook = null; this.dangerCheckAt = 0; this._aimHeightScale = 1.0;
     this.plantSpot = null; this.postSpot = null; this.siteSpot = null;
     this.escort = false; this.humanBuddySynced = false; this.packOffset = 0; this.packRank = 0;
     this.scanAlt = false; this.scanT = 1.5 + Math.random() * 2;
@@ -337,7 +357,8 @@ export class BotBrain {
     const t = this.target;
     if (t && t.alive && !blind) {
       const eye = p.eyePos(_a);
-      const aimP = this.aimHead ? headPos(t, _b) : _b.set(t.pos.x, t.pos.y + t.height * 0.68, t.pos.z);
+      const hScale = (!t.isBot && this._aimHeightScale) ? this._aimHeightScale : 1.0;
+      const aimP = this.aimHead ? headPos(t, _b) : _b.set(t.pos.x, t.pos.y + t.height * 0.68 * hScale, t.pos.z);
       const dx = aimP.x - eye.x, dy = aimP.y - eye.y, dz = aimP.z - eye.z;
       const dist = Math.hypot(dx, dy, dz);
 
@@ -434,6 +455,28 @@ export class BotBrain {
             moveDir = (this._holdJig || (this._holdJig = new THREE.Vector3())).set(Math.cos(p.yaw) * this.jiggle, 0, -Math.sin(p.yaw) * this.jiggle);
             this.walkMode = true;
           }
+        }
+      } else if (moveDir && (this.dangerLook || g.time >= (this.dangerCheckAt || 0))) {
+        if (g.time >= (this.dangerCheckAt || 0)) {
+          this.dangerCheckAt = g.time + 0.4;
+          const dl = g.botLearner?.getNearbyDangerLook(g.map?.id, p.pos, p.team, p.forward(_pFwd));
+          if (dl) {
+            const eye = p.eyePos(_a);
+            const dx = dl.x - eye.x, dy = dl.y - eye.y, dz = dl.z - eye.z;
+            const d = Math.hypot(dx, dy, dz) || 1;
+            if (!g.world.raycast(eye.x, eye.y, eye.z, dx / d, dy / d, dz / d, d)) {
+              this.dangerLook = (this.dangerLook || new THREE.Vector3()).set(dl.x, dl.y, dl.z);
+            } else {
+              this.dangerLook = null;
+            }
+          } else {
+            this.dangerLook = null;
+          }
+        }
+        if (this.dangerLook) look = this.dangerLook;
+        else if (this.routeLook) {
+          const dLook = Math.hypot(this.routeLook.x - p.pos.x, this.routeLook.z - p.pos.z);
+          if (dLook < 1100 && dLook > 80) look = this.routeLook;
         }
       } else if (this.routeLook && moveDir) {
         // 推进途中视线预瞄前方爆头线转角，而不是低头看脚下路点
@@ -735,10 +778,14 @@ export class BotBrain {
         const r = sk.reaction[0] + Math.random() * (sk.reaction[1] - sk.reaction[0]);
         const dir = _pDir.subVectors(best.pos, p.pos).normalize();
         const off = 1 - Math.max(0, dir.dot(fwd));
-        // 若早已在预瞄该角度，反应时间再缩短 35%
-        this.reactAt = g.time + r * (0.65 + off * 0.85);
-        this.aimHead = Math.random() < sk.head;
-        const e = sk.err * (0.55 + Math.random() * 0.8) * (1 + Math.min(1, best.speed2D() / 250) * 0.55);
+        const bonus = (!best.isBot && g.botLearner)
+          ? g.botLearner.getCombatBonus(g.map?.id, p.pos, best, off < 0.18)
+          : { reactionMul: 1, errMul: 1, headBonus: 0, aimHeightScale: 1 };
+        this._aimHeightScale = bonus.aimHeightScale || 1;
+        // 若早已在预瞄该角度，反应时间再缩短 35%，并叠加防退化有界学习加成
+        this.reactAt = g.time + r * (0.65 + off * 0.85) * bonus.reactionMul;
+        this.aimHead = Math.random() < Math.min(0.95, sk.head + bonus.headBonus);
+        const e = sk.err * (0.55 + Math.random() * 0.8) * (1 + Math.min(1, best.speed2D() / 250) * 0.55) * bonus.errMul;
         this.errYaw = (Math.random() - 0.5) * 2 * e; this.errPitch = (Math.random() - 0.5) * e;
         this.burst = 0; this.burstCount = p.shotsInBurst;
         g.teamAI[p.team]?.report(best.pos, best, 'spot');
@@ -994,7 +1041,8 @@ export class BotBrain {
       }
       this.setGoal(this.holdPos, 'hold_' + this.role, this.holdLook, this.holdAlt);
       if (this.atGoal && !this.nadeDone && (this.lastSeenRecent() || (this.lookAt && g.time < this.lookUntil))) {
-        this.tryUtility('hold');
+        const earlyUrg = g.botLearner?.getEarlyUtilityUrgency?.(g.map?.id) || 0;
+        if (earlyUrg > 0.55 || this.lastSeenRecent() || Math.random() < 0.65) this.tryUtility('hold');
       }
     }
   }

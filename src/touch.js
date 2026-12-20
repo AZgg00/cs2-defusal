@@ -1326,7 +1326,7 @@ export class TouchGyroController {
   }
 
   // 每帧由 main.js 调用：同步 HUD 武器/投掷物/拆下包状态（带脏检查缓存，稳态零 DOM 写入），并输出触控+陀螺仪输入增量
-  updateHUDState(game, dt, view = null, canXray = false) {
+  updateHUDState(game, dt, view = null, canXray = false, canSwitchMode = true) {
     if (this.jumpPulse > 0) this.jumpPulse = Math.max(0, this.jumpPulse - dt);
     if (this.reloadPulse > 0) this.reloadPulse = Math.max(0, this.reloadPulse - dt);
     if (this.editing) {
@@ -1341,8 +1341,9 @@ export class TouchGyroController {
     const isSpec = !me.alive;
     this._cls('isSpec', this.root, 'spectating', isSpec);
     if (isSpec) {
-      const mode = view?.specMode || 'first';
+      const mode = canSwitchMode ? (view?.specMode || 'first') : 'first';
       this._cls('specFree', this.root, 'spec-free', mode === 'free');
+      this._cls('tsModeH', E.tsMode, 'hidden', !canSwitchMode);
       this._txt('tsMode', E.tsMode, mode === 'free' ? '👁 自由视角' : mode === 'third' ? '👁 第三人称' : '👁 第一视角');
       this._cls('tsXrayH', E.tsXray, 'hidden', !canXray);
       this._cls('tsXrayOn', E.tsXray, 'on', !!view?.specXray);

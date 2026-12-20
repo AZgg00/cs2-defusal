@@ -558,3 +558,13 @@ body.touch-editing #hud { opacity: 0.35; pointer-events: none !important; }
 .touch-ui.spectating .t-wbar,
 .touch-ui.spectating #tb-buy,
 .touch-ui.spectating:not(.spec-free) .t-joy-zone { display: none !important; }
+.net-reconn { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 95; background: rgba(14,18,26,0.95); border: 1px solid rgba(240,184,74,0.85); border-top: 3px solid #f0b84a; border-radius: 8px; padding: 10px 16px; display: flex; align-items: center; gap: 12px; color: #f6e7c2; font-size: 13px; font-weight: 600; box-shadow: 0 10px 30px rgba(0,0,0,0.65); pointer-events: auto; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); flex-wrap: wrap; max-width: 92vw; }
+.net-reconn.hidden { display: none; }
+.net-reconn .nr-acts { display: flex; gap: 6px; align-items: center; }
+.net-reconn button { font: 700 12px/1 inherit; padding: 6px 10px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.1); color: #fff; cursor: pointer; }
+.net-reconn button.nr-retry { background: #e0a832; border-color: #ffd24a; color: #1a1205; }
+.net-reconn button.nr-cancel { color: #ffb4ad; border-color: rgba(255,102,89,0.5); }
+.mp-rejoin-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: rgba(240,184,74,0.14); border: 1px solid rgba(240,184,74,0.55); border-left: 4px solid #f0b84a; border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; font-size: 13px; color: #ffe7a8; flex-wrap: wrap; }
+.mp-rejoin-bar .mr-acts { display: flex; gap: 6px; align-items: center; }
+.mp-rejoin-bar button { font: 700 12px/1 inherit; padding: 6px 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.08); color: #fff; cursor: pointer; }
+.mp-rejoin-bar button.go { background: #e0a832; border-color: #ffd24a; color: #1a1205; }

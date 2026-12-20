@@ -8,6 +8,7 @@ import { playerMove, resolvePlayerCollisions, rescuePlayerFromSolid } from './ph
 import { updateWeapon, switchSlot, switchGrenade, patternAt } from './weapons.js';
 import { CharacterModel } from './characters.js';
 import { BotBrain, TeamAI, botBuy } from './bots.js';
+import { BotLearner } from './bot_learner.js';
 import { GrenadeSystem } from './grenades.js';
 import { buildWorldGun } from './viewmodel.js';
 
@@ -26,6 +27,7 @@ export class Game {
     this.players = [];
     this.local = null;
     this.teamAI = { T: new TeamAI(this, 'T'), CT: new TeamAI(this, 'CT') };
+    this.botLearner = new BotLearner();
     this.grenades = new GrenadeSystem(this);
     this.dropped = [];
     this.friendlyFire = false;
@@ -96,6 +98,7 @@ export class Game {
     for (const h of humans) {
       const hp = new Player(h.name || '玩家', h.team || 'CT', false);
       hp.peerId = h.peerId || '';
+      hp.clientToken = h.clientToken || h.peerId || '';
       hp.isRemote = !h.isLocal;
       hp.pingMs = h.pingMs || 1;
       hp.knifeId = WEAPONS[h.knifeId]?.slot === 'knife' ? h.knifeId : 'karambit';
@@ -852,6 +855,7 @@ export class Game {
     this.hud?.bombPlanted(this);
     this.noise(b.pos, 99999, p);
     this.teamAI.CT.plan.alert = { site, t: this.time, urgent: true, pos: b.pos.clone() };
+    if (this.netRole !== 'client') this.botLearner?.recordPlant({ mapId: this.map?.id || 'sandline', site, planter: p });
     if (this.netRole === 'host') this.net?.emitEvent({ kind: 'bombPlanted', site, x: +b.pos.x.toFixed(1), y: +b.pos.y.toFixed(1), z: +b.pos.z.toFixed(1) });
   }
 
@@ -1140,6 +1144,15 @@ export class Game {
     this.hud?.killfeed({ attacker, victim, weapon: weaponId, weaponLabel: wLabel, headshot, wallbang, assister, blind });
     if (victim === this.local) this.hud?.died(attacker, weaponId, headshot, wLabel);
     this.teamAI[victim.team]?.onTeammateKilled?.(victim, attacker);
+    if (this.netRole !== 'client') {
+      this.botLearner?.recordKill({
+        mapId: this.map?.id || 'sandline',
+        attacker,
+        victim,
+        roundElapsed: this.time - (this.roundStartTime || 0),
+        map: this.map,
+      });
+    }
     if (this.netRole === 'host') {
       const lastCard = attacker && attacker !== victim && attacker.team !== victim.team ? attacker.roundCards[attacker.roundCards.length - 1] : null;
       this.net?.emitEvent({
@@ -1209,6 +1222,16 @@ export class Game {
     if (this.scores.T >= this.winRounds || this.scores.CT >= this.winRounds || total >= this.halfRounds * 2) { this.matchOver = true; this.phaseT = 8; }
     else if (total === this.halfRounds) this.phaseT = ROUND.endDelay + 2;
     this.hud?.roundEnd(this, winner, reason, this.mvp);
+    if (this.netRole !== 'client') {
+      this.botLearner?.recordRoundEnd({
+        mapId: this.map?.id || 'sandline',
+        winner,
+        reason,
+        players: this.players,
+        tTacticId: this.teamAI.T.plan?.tacticId ?? null,
+        ctFormation: this.teamAI.CT.plan?.formation ?? null,
+      });
+    }
     if (this.netRole === 'host') {
       this.net?.emitEvent({ kind: 'roundEnd', winner, reason, mvpId: this.mvp?.id || 0, scores: this.scores, history: this.history, matchOver: this.matchOver });
     }

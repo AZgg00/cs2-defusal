@@ -415,7 +415,10 @@ export class HUD {
         const modeTxt = mode === 'third' ? '第三人称' : '第一视角';
         const swName = activeSpec.activeLabel ? activeSpec.activeLabel() : (activeSpec.activeWeapon()?.name || '');
         const xBadge = view.specXray ? `<span class="sp-x">透视开</span>` : '';
-        const hintHtml = isTouch ? '' : `<small>左/右键 切换玩家 · 1-9 直选 · 空格 切视角${canSeeAll ? ' · X 透视' : ''}</small>`;
+        const canSwitchMode = view.canSwitchSpecMode !== undefined ? !!view.canSwitchSpecMode : canSeeAll;
+        const hintHtml = isTouch ? '' : (canSwitchMode
+          ? `<small>左/右键 切换玩家 · 1-9 直选 · 空格 切视角${canSeeAll ? ' · X 透视' : ''}</small>`
+          : `<small>左/右键 切换队友 · 1-9 直选</small>`);
         specHtml = `<div class="sp-row"><span class="sp-mode">${modeTxt}</span><b class="${tLow}">${activeSpec.name}</b><span class="sp-kd">${activeSpec.kills}/${activeSpec.assists}/${activeSpec.deaths}</span><span class="sp-mon">$${activeSpec.money}</span><span class="sp-hp">${activeSpec.health} HP</span>${swName ? `<span class="sp-wpn">${swName}</span>` : ''}${xBadge}</div>${hintHtml}`;
       } else {
         specHtml = '<div class="sp-row"><span class="sp-mode">观战中</span><span>等待下一回合…</span></div>';
@@ -781,7 +784,7 @@ export class HUD {
     const g = this.game, me = g.local;
     const canSeeAll = me.team === 'SPEC' || g.netRole === 'offline';
     const row = p => `<tr class="${p === me ? 'me' : ''} ${p.alive ? '' : 'dead'}">
-      <td class="nm">${p.alive ? '' : ICON.skull}${p.name}${p.inv.c4 && (canSeeAll || p.team === me.team) ? ' <span class="c4tag">C4</span>' : ''}${p.defuser && (canSeeAll || p.team === me.team) ? ' <span class="kittag">拆</span>' : ''}</td>
+      <td class="nm">${p.alive ? '' : ICON.skull}${p.name}${p.disconnected ? ' <span style="color:#ff9f5a;font-size:11px;margin-left:4px">[掉线重连中]</span>' : ''}${p.inv.c4 && (canSeeAll || p.team === me.team) ? ' <span class="c4tag">C4</span>' : ''}${p.defuser && (canSeeAll || p.team === me.team) ? ' <span class="kittag">拆</span>' : ''}</td>
       <td>${(canSeeAll || p.team === me.team) ? '$' + p.money + `<small class="sb-min">≥$${g.minNextMoney(p)}</small>` : ''}</td><td>${p.kills}</td><td>${p.assists}</td><td>${p.deaths}</td><td>${p.mvps ? '★' + p.mvps : ''}</td><td>${p.score + p.kills * 0}</td><td class="ping">${p.isBot ? 'BOT' : ((p.pingMs ?? g.localPingMs ?? 1) + 'ms')}</td></tr>`;
     const team = t => g.players.filter(p => p.team === t).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
     const specs = g.players.filter(p => p.team === 'SPEC');
