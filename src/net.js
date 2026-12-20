@@ -174,7 +174,7 @@ export function drawQrCode(canvas, text) {
 export class AutoUpdater {
   constructor({ getState }) {
     this.getState = getState;
-    this.initialVersion = null;
+    this.initialVersion = (typeof window !== 'undefined' && window.__BUILD_VERSION__) ? String(window.__BUILD_VERSION__) : '';
     this.promptedVersion = null;
     this.banner = null;
     this.init();

@@ -88,6 +88,7 @@ class Tex {
 // ---------------- 沙岩砌块墙（CS2 Source 2 干净通透石材：清晰砖缝 + 低噪点平滑石面）----------------
 function sandstone(seed, tint = [0.84, 0.73, 0.56], S = 512) {
   const r = rng(seed), t = new Tex(S);
+  t.rough = new Float32Array(S * S);
   const n1 = fbm(S, 4, 4, r), n2 = fbm(S, 12, 2, r), streak = fbm(S, 4, 2, r);
   const rows = []; let y = 0;
   while (y < S) { const hgt = Math.round(S / 8 * (0.78 + r() * 0.44)); rows.push({ y0: y, y1: Math.min(S, y + hgt), off: r() * S, blocks: [] }); y += hgt; }
@@ -107,22 +108,24 @@ function sandstone(seed, tint = [0.84, 0.73, 0.56], S = 512) {
       const nn = n1[i], soft = n2[i];
       const edge = e + (nn - 0.5) * 1.4 * (0.4 + b.chip * 0.6);
       let h, k;
-      if (edge < mortar) { h = 0.34; k = 0.80 + soft * 0.04; }
+      if (edge < mortar) { h = 0.34; k = 0.80 + soft * 0.04; t.rough[i] = 0.96; }
       else {
         h = 0.52 + smooth(mortar, mortar + 4.5, edge) * 0.14 + (nn - 0.5) * 0.06 + (soft - 0.5) * 0.03;
         k = b.c * (0.95 + (nn - 0.5) * 0.08 + (soft - 0.5) * 0.035);
+        t.rough[i] = 0.72 + nn * 0.14;
       }
       const st = 1 - Math.max(0, streak[(py >> 3) * S + px] - 0.60) * 0.18;
       const c = k * st;
       t.set(i, tint[0] * c * (1 + b.hue), tint[1] * c, tint[2] * c * (1 - b.hue), h);
     }
   }
-  return t.build(1.05);
+  return t.build(1.25);
 }
 
 // ---------------- 灰泥墙（CS2 明亮干净沙城粉刷墙面，细腻柔和，高角色辨识度）----------------
 function plaster(seed, tint = [0.89, 0.83, 0.72], S = 512) {
   const r = rng(seed), t = new Tex(S);
+  t.rough = new Float32Array(S * S);
   const n1 = fbm(S, 4, 4, r), n2 = fbm(S, 12, 2, r), patch = fbm(S, 3, 3, r), stain = fbm(S, 4, 3, r);
   const bh = S / 20, bw = S / 8;
   for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
@@ -137,17 +140,19 @@ function plaster(seed, tint = [0.89, 0.83, 0.72], S = 512) {
     const h = plH * (1 - exposed) + brH * exposed;
     const st = 1 - Math.max(0, stain[i] - 0.58) * 0.22;
     const pc = (0.96 + (n1[i] - 0.5) * 0.07 + (n2[i] - 0.5) * 0.025) * st;
+    t.rough[i] = exposed > 0.2 ? 0.94 : (0.78 + n1[i] * 0.10);
     t.set(i,
       tint[0] * pc * (1 - exposed) + 0.72 * brickC * exposed,
       tint[1] * pc * (1 - exposed) + 0.59 * brickC * exposed,
       tint[2] * pc * (1 - exposed) + 0.47 * brickC * exposed, h);
   }
-  return t.build(0.85);
+  return t.build(1.0);
 }
 
 // ---------------- 石板铺地（CS2 干净石灰岩石砖，线条锐利无颗粒）----------------
 function paving(seed, tint = [0.74, 0.67, 0.56], S = 512) {
   const r = rng(seed), t = new Tex(S);
+  t.rough = new Float32Array(S * S);
   const n1 = fbm(S, 6, 3, r), dirt = fbm(S, 3, 3, r), sandM = fbm(S, 4, 3, r);
   const rows = 8; const rh = S / rows;
   const rowData = [];
@@ -164,6 +169,7 @@ function paving(seed, tint = [0.74, 0.67, 0.56], S = 512) {
       const d = 1 - Math.max(0, dirt[i] - 0.56) * 0.22;
       const c = b.c * (0.95 + (n1[i] - 0.5) * 0.07) * d;
       const sc = 0.88 + (n1[i] - 0.5) * 0.06;
+      t.rough[i] = (grout || sandAmt > 0.35) ? 0.96 : (0.66 + n1[i] * 0.14);
       t.set(i,
         tint[0] * c * (1 + b.hue) * (1 - sandAmt) + 0.83 * sc * sandAmt,
         tint[1] * c * (1 - sandAmt) + 0.72 * sc * sandAmt,
@@ -171,7 +177,7 @@ function paving(seed, tint = [0.74, 0.67, 0.56], S = 512) {
         h * (1 - sandAmt * 0.5) + sandAmt * 0.42);
     }
   }
-  return t.build(0.95);
+  return t.build(1.2);
 }
 
 // ---------------- 沙地（CS2 Source 2 细腻丝滑沙漠细沙，彻底去除黑点碎石颗粒）----------------
@@ -205,6 +211,7 @@ function concrete(seed, S = 512) {
 // ---------------- 木板 ----------------
 function planks(seed, base = [0.45, 0.32, 0.20], S = 512, n = 4, vertical = true) {
   const r = rng(seed), t = new Tex(S);
+  t.rough = new Float32Array(S * S);
   const n1 = fbm(S, 4, 4, r), grain = fbm(S, 16, 3, r);
   const pw = S / n, pl = [];
   for (let k = 0; k < n; k++) pl.push({ c: 0.8 + r() * 0.35, ph: r() * 100, knot: [r() * S, r() * S] });
@@ -219,6 +226,7 @@ function planks(seed, base = [0.45, 0.32, 0.20], S = 512, n = 4, vertical = true
     const g = Math.sin((a * 0.9 + grain[gi] * 14 + p.ph + knot * 6) * 1.0) * 0.5 + 0.5;
     const h = gap ? 0.1 : 0.6 + g * 0.08 + (n1[i] - 0.5) * 0.15 - knot * 0.1;
     const c = gap ? 0.3 : p.c * (0.82 + g * 0.2 + (n1[i] - 0.5) * 0.2) * (1 - knot * 0.4);
+    t.rough[i] = gap ? 0.96 : (0.70 + g * 0.14);
     t.set(i, base[0] * c, base[1] * c, base[2] * c, h);
   }
   return t.build(2.5);
@@ -227,6 +235,7 @@ function planks(seed, base = [0.45, 0.32, 0.20], S = 512, n = 4, vertical = true
 // ---------------- 木箱 ----------------
 function crate(seed, S = 512) {
   const r = rng(seed), t = new Tex(S);
+  t.rough = new Float32Array(S * S);
   const n1 = fbm(S, 4, 5, r), grain = fbm(S, 16, 3, r);
   const frame = S * 0.09;
   for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
@@ -235,38 +244,37 @@ function crate(seed, S = 512) {
     const diag = Math.abs(x - y) < frame * 0.7;
     const pl = Math.floor(y / (S / 6)), ly = y % (S / 6);
     const g = Math.sin((y * 0.9 + grain[y * S + ((x * 0.1) | 0)] * 14 + pl * 13)) * 0.5 + 0.5;
-    let h, c;
+    let h, c, rg = 0.74 + g * 0.12;
     if (inFrame || diag) {
       const vert = x < frame || x > S - frame;
       const gg = Math.sin((vert ? x : y) * 0.9 + (vert ? grain[((y * 0.1) | 0) * S + x] : grain[y * S + ((x * 0.1) | 0)]) * 14) * 0.5 + 0.5;
       h = 0.8 + gg * 0.05 + (n1[i] - 0.5) * 0.1; c = 0.72 + gg * 0.15 + (n1[i] - 0.5) * 0.2;
+      rg = 0.74 + gg * 0.12;
       const ed = Math.min(Math.abs(x - frame), Math.abs(x - (S - frame)), Math.abs(y - frame), Math.abs(y - (S - frame)));
-      if (ed < 2) h -= 0.2;
-    } else { const gap = ly < 2; h = gap ? 0.2 : 0.5 + g * 0.06; c = gap ? 0.35 : 0.85 + g * 0.18 + (n1[i] - 0.5) * 0.2; }
+      if (ed < 2) { h -= 0.2; rg = 0.96; }
+    } else { const gap = ly < 2; h = gap ? 0.2 : 0.5 + g * 0.06; c = gap ? 0.35 : 0.85 + g * 0.18 + (n1[i] - 0.5) * 0.2; if (gap) rg = 0.96; }
     for (const [cx, cy] of [[frame / 2, frame / 2], [S - frame / 2, frame / 2], [frame / 2, S - frame / 2], [S - frame / 2, S - frame / 2]]) {
-      const d = Math.hypot(x - cx, y - cy); if (d < 6) { h = 0.95 - d * 0.03; c = 0.3; }
+      const d = Math.hypot(x - cx, y - cy); if (d < 6) { h = 0.95 - d * 0.03; c = 0.3; rg = 0.42; }
     }
+    t.rough[i] = rg;
     t.set(i, 0.56 * c, 0.40 * c, 0.24 * c, h);
   }
   return t.build(3);
 }
 
-// ---------------- 瓦楞铁皮 ----------------
-function corrugated(seed, base = [0.16, 0.30, 0.50], S = 512) {
+// ---------------- 瓦楞铁皮（中性底纹共享，便于各金属/集装箱/油桶通过 color 独立着色）----------------
+function corrugated(seed, base = [0.92, 0.92, 0.92], S = 512) {
   const r = rng(seed), t = new Tex(S);
   const n1 = fbm(S, 4, 5, r), chip = fbm(S, 12, 4, r), rust = fbm(S, 6, 4, r);
   t.rough = new Float32Array(S * S);
   for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
     const i = y * S + x;
     const wave = Math.sin(x / S * Math.PI * 2 * 12);
-    const ch = chip[i] > 0.68; const ru = Math.max(0, rust[i] - 0.55) * 2;
-    const k = 0.85 + (n1[i] - 0.5) * 0.2 + wave * 0.06;
-    let R = base[0] * k, G = base[1] * k, B = base[2] * k;
-    if (ch) { R = 0.42; G = 0.26; B = 0.16; }
-    R = R * (1 - ru) + 0.45 * ru; G = G * (1 - ru) + 0.24 * ru; B = B * (1 - ru) + 0.12 * ru;
+    const ch = chip[i] > 0.72; const ru = Math.max(0, rust[i] - 0.58) * 1.8;
+    const k = 0.86 + (n1[i] - 0.5) * 0.22 + wave * 0.08 - (ch ? 0.24 : 0) - ru * 0.16;
     const edgeY = Math.min(y, S - y) < 10 ? -0.2 : 0;
-    t.set(i, R, G, B, wave * 0.25 + (ch ? -0.05 : 0) + edgeY);
-    t.rough[i] = ch || ru > 0.3 ? 0.9 : 0.55;
+    t.set(i, base[0] * k, base[1] * k, base[2] * k, wave * 0.28 + (ch ? -0.06 : 0) + edgeY);
+    t.rough[i] = ch || ru > 0.3 ? 0.92 : 0.48;
   }
   return t.build(3);
 }
@@ -677,12 +685,22 @@ export function humanFaceTex(team = 'CT') {
   return humanFaceCache[team];
 }
 
-// 启动阶段一次性预热全部红皮、刀具涂装与面部贴图，彻底杜绝买枪/观战切人时的懒加载卡顿
+// 启动阶段一次性预热全部红皮、刀具涂装与面部贴图；同时提供后台分帧版本避免阻塞首屏加载
+const _skinWarmQueue = [
+  ...['vanilla', 'fade', 'doppler', 'ruby', 'emerald', 'tiger', 'crimson', 'case'].map(k => () => knifeFinishMat(k)),
+  ...['bloodsport', 'howl', 'killconfirmed', 'wildfire', 'cyrex', 'printstream', 'asiimov', 'dlore', 'vulcan', 'neonrider', 'fade'].map(s => () => gunSkinMats(s)),
+  () => humanFaceTex('CT'),
+  () => humanFaceTex('T'),
+];
+let _skinWarmIdx = 0;
 export function warmupSkins() {
-  for (const k of ['vanilla', 'fade', 'doppler', 'ruby', 'emerald', 'tiger', 'crimson', 'case']) knifeFinishMat(k);
-  for (const s of ['bloodsport', 'howl', 'killconfirmed', 'wildfire', 'cyrex', 'printstream', 'asiimov', 'dlore', 'vulcan', 'neonrider', 'fade']) gunSkinMats(s);
-  humanFaceTex('CT');
-  humanFaceTex('T');
+  for (const fn of _skinWarmQueue) fn();
+  _skinWarmIdx = _skinWarmQueue.length;
+}
+export function warmupSkinsStep() {
+  if (_skinWarmIdx >= _skinWarmQueue.length) return true;
+  _skinWarmQueue[_skinWarmIdx++]();
+  return _skinWarmIdx >= _skinWarmQueue.length;
 }
 
 // ======================================================================
@@ -847,38 +865,45 @@ let cache = null;
 export function getMaterials() {
   if (cache) return cache;
   const std = (tex, opts = {}) => new THREE.MeshStandardMaterial({
-    ...tex, normalScale: new THREE.Vector2(0.45, 0.45), roughness: 0.90, metalness: 0, vertexColors: true, ...opts,
+    ...tex, normalScale: new THREE.Vector2(0.85, 0.85), roughness: 0.92, metalness: 0, vertexColors: true, ...opts,
   });
+  const baseSandstone = sandstone(1, [0.96, 0.96, 0.96], 512);
+  const basePlaster = plaster(3, [0.96, 0.96, 0.96], 512);
+  const baseConcrete = concrete(6, 256);
+  const baseCorr = corrugated(9, [0.92, 0.92, 0.92], 256);
+  const basePlanks = planks(11, [0.92, 0.92, 0.92], 512, 4, true);
+  const baseBeam = planks(15, [0.92, 0.92, 0.92], 256, 1, false);
+  const ns95 = () => new THREE.Vector2(0.95, 0.95);
   cache = {
-    sandstone: std(sandstone(1, [0.82, 0.70, 0.52])),
-    sandstoneDark: std(sandstone(2, [0.74, 0.60, 0.43])),
-    sandstoneLight: std(sandstone(13, [0.86, 0.76, 0.60])),
-    plaster: std(plaster(3, [0.88, 0.83, 0.72])),
-    plasterWarm: std(plaster(4, [0.86, 0.72, 0.55])),
-    floor: std(paving(5, [0.70, 0.63, 0.52])),
-    floorDark: std(concrete(6), { color: 0xb0a898 }),
-    sand: std(sand(7)),
-    crate: std(crate(8), { roughness: 0.85 }),
-    blue: std(corrugated(9), { metalness: 0.35, roughness: 0.6 }),
-    metal: std(corrugated(10, [0.32, 0.36, 0.30]), { metalness: 0.4, roughness: 0.6 }),
-    wood: std(planks(11, [0.42, 0.29, 0.17], 512, 4, true)),
-    woodDoor: std(planks(14, [0.40, 0.31, 0.21], 512, 5, true)),
-    beam: std(planks(15, [0.36, 0.25, 0.15], 256, 1, false)),
-    trim: std(trimStone(12)),
-    dark: new THREE.MeshStandardMaterial({ color: 0x15110c, roughness: 1 }),
+    sandstone: std(baseSandstone, { color: 0xd8b888, normalScale: ns95() }),
+    sandstoneDark: std(baseSandstone, { color: 0xbf9b6e }),
+    sandstoneLight: std(baseSandstone, { color: 0xe3cba0 }),
+    plaster: std(basePlaster, { color: 0xe4d7bc }),
+    plasterWarm: std(basePlaster, { color: 0xdeb98e }),
+    floor: std(paving(5, [0.76, 0.69, 0.58]), { normalScale: ns95() }),
+    floorDark: std(baseConcrete, { color: 0xb0a898 }),
+    sand: std(sand(7, 256)),
+    crate: std(crate(8), { normalScale: ns95(), roughness: 1.0 }),
+    blue: std(baseCorr, { color: 0x2b5086, metalness: 0.38, roughness: 0.95, normalScale: ns95() }),
+    metal: std(baseCorr, { color: 0x566052, metalness: 0.48, roughness: 0.9 }),
+    wood: std(basePlanks, { color: 0x704e2e, roughness: 1.0 }),
+    woodDoor: std(basePlanks, { color: 0x6b5338, normalScale: ns95(), roughness: 1.0 }),
+    beam: std(baseBeam, { color: 0x5e4228, roughness: 1.0 }),
+    trim: std(trimStone(12, 256)),
+    dark: new THREE.MeshStandardMaterial({ color: 0x15110c, roughness: 0.85, metalness: 0.1 }),
     cloth: new THREE.MeshStandardMaterial({ color: 0xa8502e, roughness: 0.95, side: THREE.DoubleSide }),
     cloth2: new THREE.MeshStandardMaterial({ color: 0x3f6a7a, roughness: 0.95, side: THREE.DoubleSide }),
     wire: new THREE.LineBasicMaterial({ color: 0x1a1612 }),
     foliage: new THREE.MeshStandardMaterial({ color: 0x55702f, roughness: 0.85, side: THREE.DoubleSide }),
-    bark: new THREE.MeshStandardMaterial({ ...planks(16, [0.40, 0.31, 0.22], 256, 1, false), roughness: 1 }),
-    barrel: new THREE.MeshStandardMaterial({ ...corrugated(17, [0.45, 0.20, 0.12]), metalness: 0.4, roughness: 0.65 }),
-    barrel2: new THREE.MeshStandardMaterial({ ...corrugated(18, [0.22, 0.32, 0.22]), metalness: 0.4, roughness: 0.65 }),
+    bark: new THREE.MeshStandardMaterial({ ...baseBeam, color: 0x6a523b, roughness: 1 }),
+    barrel: new THREE.MeshStandardMaterial({ ...baseCorr, color: 0x7a3822, metalness: 0.45, roughness: 0.9 }),
+    barrel2: new THREE.MeshStandardMaterial({ ...baseCorr, color: 0x3c583c, metalness: 0.45, roughness: 0.9 }),
     sandbag: new THREE.MeshStandardMaterial({ ...fabric(19, [0.62, 0.55, 0.40]), roughness: 1 }),
-    arenaWall: std(plaster(20, [0.76, 0.78, 0.81])),
-    arenaWallDark: std(sandstone(21, [0.46, 0.48, 0.52])),
-    arenaFloor: std(concrete(22), { color: 0x8e939b }),
-    redPaint: new THREE.MeshStandardMaterial({ color: 0xc92424, roughness: 0.62, metalness: 0.08, vertexColors: true }),
-    redCrate: std(corrugated(23, [0.26, 0.28, 0.31]), { metalness: 0.38, roughness: 0.55 }),
+    arenaWall: std(basePlaster, { color: 0xc6cbd2 }),
+    arenaWallDark: std(baseSandstone, { color: 0x7a7f88 }),
+    arenaFloor: std(baseConcrete, { color: 0x8e939b }),
+    redPaint: new THREE.MeshStandardMaterial({ color: 0xc92424, roughness: 0.58, metalness: 0.12, vertexColors: true }),
+    redCrate: std(baseCorr, { color: 0x454a52, metalness: 0.42, roughness: 0.88 }),
   };
   return cache;
 }

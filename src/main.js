@@ -13,8 +13,8 @@ import { Effects, setSmokeCamera } from './effects.js';
 import { audio } from './audio.js';
 import { Game } from './game.js';
 import { HUD } from './hud.js';
-import { ViewModel, warmupWorldGuns } from './viewmodel.js';
-import { skyTexture, warmupSkins } from './textures.js';
+import { ViewModel, warmupWorldGunsStep } from './viewmodel.js';
+import { skyTexture, warmupSkinsStep } from './textures.js';
 import { switchSlot, switchGrenade, inaccuracy } from './weapons.js';
 import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
 import { CharacterModel, rayPlayer } from './characters.js';
@@ -107,7 +107,7 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 const glCtx = renderer.getContext();
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.02;
+renderer.toneMappingExposure = 1.06;
 renderer.shadowMap.enabled = settings.shadows;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
@@ -131,13 +131,13 @@ let sceneEnvTex = null;
   const envScene = new THREE.Scene();
   envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 24, 12), new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide })));
   sceneEnvTex = pm.fromScene(envScene, 0.03).texture;
-  scene.environmentIntensity = 0.45;
+  scene.environmentIntensity = 0.55;
   pm.dispose();
 }
-// 光照：CS2 沙漠正午高通透漫反射反弹光（提亮背阴面以增强远距离人物轮廓清晰度，同时保持阳光立体明暗）
-const hemiLight = new THREE.HemisphereLight(0xd8ebff, 0xc4a87e, 1.08);
+// 光照：CS2 沙漠正午立体阳光对比（均衡/高画质启用天空 IBL 环境反射，保持背阴面层次与金属真实高光）
+const hemiLight = new THREE.HemisphereLight(0x9bc4f0, 0x9b7e58, 0.78);
 scene.add(hemiLight);
-const sun = new THREE.DirectionalLight(0xfff4df, 3.45);
+const sun = new THREE.DirectionalLight(0xfff1d6, 3.75);
 const CENTER = new THREE.Vector3(W * C / 2, 0, H * C / 2);
 sun.position.copy(CENTER).add(new THREE.Vector3(-1500, 3800, 1700));
 sun.target.position.copy(CENTER);
@@ -153,7 +153,7 @@ const world = new World();
 map.build(scene, world);
 const effects = new Effects(scene);
 const vm = new ViewModel();
-vm.initEnv(renderer, skyTex);
+vm.initEnv(renderer, skyTex, sceneEnvTex);
 const game = new Game({ scene, world, map, effects, audio, hud: null });
 const hud = new HUD(game, settings);
 hud.audio = audio;
@@ -256,10 +256,10 @@ function setupQuality() {
   drsScale = 1;
   baseDpr = computeTargetDpr();
   renderer.setPixelRatio(baseDpr);
-  const wantEnv = q === 'high' ? sceneEnvTex : null;
+  const wantEnv = q === 'low' ? null : sceneEnvTex;
   if (scene.environment !== wantEnv) {
     scene.environment = wantEnv;
-    hemiLight.intensity = q === 'high' ? 0.88 : 1.08;
+    hemiLight.intensity = q === 'low' ? 1.05 : 0.78;
   }
   const wantShadowType = isTabletDevice
     ? (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
@@ -289,10 +289,8 @@ function setupQuality() {
 }
 addEventListener('resize', resize); setupQuality();
 
-// 启动期在最终画质配置下一次性预热全部红皮贴图、第三人称角色/枪模、粒子/弹道/弹孔着色器（避免 Windows D3D11/ANGLE 首次交火编着色器卡顿）
-warmupSkins();
-warmupWorldGuns();
-vm.setTeam('CT'); vm.setWeapon('ak47', false, 'bloodsport');
+// 启动期仅预编译当前场景与主力双枪着色器（毫秒级秒开主菜单），其余红皮/枪模在后台空闲分帧预热
+vm.setTeam('CT'); vm.setWeapon('ak47', false, 'vanilla');
 const _warmCT = new CharacterModel('CT', 'realistic'); _warmCT.setWeapon('m4a4', 'vanilla'); scene.add(_warmCT.root);
 const _warmT = new CharacterModel('T', 'realistic'); _warmT.setWeapon('ak47', 'vanilla'); scene.add(_warmT.root);
 effects.warmupForCompile();
@@ -2921,6 +2919,19 @@ mainMenu();
   }
 }
 restartLoop();
+// 后台空闲分帧渐进预热全部皮肤与第三人称枪模（零阻塞进入菜单，且绝不引起局内首帧掉帧）
+{
+  let skinDone = false, gunDone = false;
+  const idleWarm = () => {
+    if (skinDone && gunDone) return;
+    if (state === 'menu') {
+      if (!skinDone) skinDone = warmupSkinsStep();
+      else gunDone = warmupWorldGunsStep();
+    }
+    setTimeout(idleWarm, state === 'menu' ? 32 : 250);
+  };
+  setTimeout(idleWarm, 80);
+}
 window.__game = game;
 window.__net = netMgr;
 window.__view = view;

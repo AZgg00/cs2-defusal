@@ -731,10 +731,9 @@ export class GameMap {
         const mn = [c.x0 * C, fy, c.z0 * C], mx = [(c.x1 + 1) * C, fy + c.h, (c.z1 + 1) * C];
         world.add(mn, mx, 'wood', { pen: true });
         // 单体双层叠放 Xbox：底层满宽 + 上层微内缩 1.5u 严丝合缝叠放 + 铁包角箍带
-        B.box('crate', [mn[0], fy, mn[2]], [mx[0], fy + 28, mx[2]], { fit: true, ao: fy, color: 0.92 });
-        B.box('crate', [mn[0] + 1.5, fy + 28, mn[2] + 1.5], [mx[0] - 1.5, mx[1], mx[2] - 1.5], { fit: true, color: 1.0 });
+        this.addDetailedCrate(B, [mn[0], fy, mn[2]], [mx[0], fy + 28, mx[2]], fy, 0.92);
+        this.addDetailedCrate(B, [mn[0] + 1.5, fy + 28, mn[2] + 1.5], [mx[0] - 1.5, mx[1], mx[2] - 1.5], null, 1.0);
         B.box('metal', [mn[0] - 0.6, fy + 26.5, mn[2] - 0.6], [mx[0] + 0.6, fy + 29.5, mx[2] + 0.6], { uv: 64, color: 0.48 });
-        B.box('metal', [mn[0] + 0.7, mx[1] - 3, mn[2] + 0.7], [mx[0] - 0.7, mx[1] + 0.4, mx[2] - 0.7], { uv: 64, color: 0.55 });
         continue;
       }
       const ins = c.mat === 'blue' ? 3 : (c.h <= 34 ? 1 : 5);
@@ -751,8 +750,7 @@ export class GameMap {
         continue;
       }
       if (c.h <= 34) {
-        B.box('crate', mn, mx, { fit: true, ao: fy, color: 0.95 });
-        B.box('metal', [mn[0] - 0.8, mx[1] - 3, mn[2] - 0.8], [mx[0] + 0.8, mx[1] + 0.4, mx[2] + 0.8], { uv: 64, color: 0.55 });
+        this.addDetailedCrate(B, mn, mx, fy, 0.95);
         continue;
       }
       for (let z = c.z0; z <= c.z1; z++) for (let x = c.x0; x <= c.x1; x++) {
@@ -762,7 +760,7 @@ export class GameMap {
           const sh = k > 0 ? 3 + hash(x, z, k) * 4 : 0;
           const ox = k > 0 ? (hash(x, z, 9) - 0.5) * 6 : 0;
           const a = [x * C + ins + sh + ox, fy + k * lh, z * C + ins + sh], b = [(x + 1) * C - ins - sh + ox, fy + (k + 1) * lh, (z + 1) * C - ins - sh];
-          B.box('crate', a, b, { fit: true, ao: k === 0 ? fy : null, color: 0.9 + hash(x, z, k) * 0.15 });
+          this.addDetailedCrate(B, a, b, k === 0 ? fy : null, 0.9 + hash(x, z, k) * 0.15);
         }
       }
     }
@@ -970,7 +968,7 @@ export class GameMap {
             const sh = k > 0 ? 3 : 0;
             const a = [x * C + ins + sh, k * lh, z * C + ins + sh];
             const b = [(x + 1) * C - ins - sh, (k + 1) * lh, (z + 1) * C - ins - sh];
-            B.box('crate', a, b, { fit: true, ao: k === 0 ? 0 : null, color: 0.95 + (hash(x, z, k) - 0.5) * 0.08 });
+            this.addDetailedCrate(B, a, b, k === 0 ? 0 : null, 0.95 + (hash(x, z, k) - 0.5) * 0.08);
           }
         }
       }
@@ -1053,6 +1051,18 @@ export class GameMap {
     } else if (h1 < 0.45 && free > 150) {
       const m = new THREE.Matrix4().makeTranslation(cx + along[0] * 22 + dx * 4, (g + top) / 2, cz + along[2] * 22 + dz * 4);
       B.geo('metal', new THREE.CylinderGeometry(2.2, 2.2, top - g - 4, 8), m, 0.7);
+    } else if (h1 < 0.54 && free > 165) {
+      // CS2 沙城墙面空调外机（金属机身 + 散热格栅 + 底部三角支架）
+      const ay = g + 126 + hash(x, z, 13) * 32;
+      bx3('metal', -16, 16, ay, ay + 24, 0, 14, { uv: 64, bottom: true, color: 0.88 });
+      bx3('dark', -11, 5, ay + 3, ay + 21, 13.5, 14.8, { uv: 32 });
+      bx3('metal', 7, 13, ay + 3, ay + 21, 13.5, 14.5, { uv: 32, color: 0.65 });
+      bx3('metal', -12, -9, ay - 6, ay, 0, 13, { uv: 32, color: 0.48 });
+      bx3('metal', 9, 12, ay - 6, ay, 0, 13, { uv: 32, color: 0.48 });
+    } else if (h1 < 0.62 && flat && free > 180) {
+      // 石材转角壁柱 / 扶壁立体层次，破除整面平砖盒感
+      bx3('sandstoneDark', -30, -22, g, top - 16, 0, 6, { uv: 192, ao: g, color: 0.86 });
+      bx3('trim', -31, -21, top - 20, top - 12, 0, 8, { uv: 96, bottom: true, color: 0.90 });
     }
   }
 
@@ -1084,6 +1094,25 @@ export class GameMap {
     scene.add(line);
   }
 
+  // 3D 立体木箱渲染（内缩箱体 + 4 根凸出木角柱 + 上下木框梁 + 钢包角片），不改变物理碰撞箱
+  addDetailedCrate(B, mn, mx, ao, color = 1.0) {
+    const [x0, y0, z0] = mn, [x1, y1, z1] = mx;
+    const h = y1 - y0;
+    const r = Math.min(2.0, (x1 - x0) * 0.05, (z1 - z0) * 0.05, h * 0.08);
+    // 略微内缩的核心板面（保留木箱纹理贴合）
+    B.box('crate', [x0 + r * 0.55, y0 + r * 0.3, z0 + r * 0.55], [x1 - r * 0.55, y1 - r * 0.3, z1 - r * 0.55], { fit: true, ao, color });
+    // 上下凸出横梁边框
+    const railH = Math.min(3.4, h * 0.14);
+    B.box('wood', [x0, y0, z0], [x1, y0 + railH, z1], { uv: 96, ao, color: color * 0.88 });
+    B.box('wood', [x0, y1 - railH, z0], [x1, y1, z1], { uv: 96, color: color * 0.96 });
+    // 四角立体立柱 + 钢制包角片
+    const pw = Math.min(3.8, (x1 - x0) * 0.12);
+    for (const [cx, cz] of [[x0, z0], [x1 - pw, z0], [x0, z1 - pw], [x1 - pw, z1 - pw]]) {
+      B.box('wood', [cx, y0 + railH, cz], [cx + pw, y1 - railH, cz + pw], { uv: 96, color: color * 0.90 });
+      B.box('metal', [cx - 0.3, y1 - 3.6, cz - 0.3], [cx + pw + 0.3, y1 + 0.2, cz + pw + 0.3], { uv: 48, color: 0.52 });
+    }
+  }
+
   buildProp(B, world, p, r) {
     const cx = (p.x + 0.5) * C, cz = (p.z + 0.5) * C, fy = this.floorH[this.idx(p.x, p.z)];
     const M4 = () => new THREE.Matrix4();
@@ -1093,8 +1122,11 @@ export class GameMap {
         const a = k * 2.2 + hash(p.x, p.z, 1) * 6, d = k ? 16 : 0;
         const bx = cx + Math.cos(a) * d, bz = cz + Math.sin(a) * d;
         const m = M4().makeTranslation(bx, fy + 22, bz);
-        B.geo(k % 2 ? 'barrel2' : 'barrel', new THREE.CylinderGeometry(11, 11, 44, 16), m, y => 0.55 + 0.45 * smoothstep(fy, fy + 30, y));
-        for (const yy of [8, 36]) B.geo('metal', new THREE.TorusGeometry(11.2, 1, 4, 16).rotateX(Math.PI / 2), M4().makeTranslation(bx, fy + yy, bz), 0.6);
+        B.geo(k % 2 ? 'barrel2' : 'barrel', new THREE.CylinderGeometry(11, 11, 44, 16), m, y => 0.58 + 0.42 * smoothstep(fy, fy + 30, y));
+        for (const yy of [1.2, 14, 30, 42.8]) B.geo('metal', new THREE.TorusGeometry(11.15, yy < 2 || yy > 42 ? 1.15 : 0.85, 5, 16).rotateX(Math.PI / 2), M4().makeTranslation(bx, fy + yy, bz), yy < 2 || yy > 42 ? 0.52 : 0.62);
+        // 顶部内凹深色盖面与加油口盖帽
+        B.geo('dark', new THREE.CylinderGeometry(9.8, 9.8, 1.0, 14), M4().makeTranslation(bx, fy + 43.2, bz), 0.72);
+        B.geo('metal', new THREE.CylinderGeometry(1.6, 1.6, 2.0, 8), M4().makeTranslation(bx + 4.5, fy + 44.0, bz + 2), 0.65);
         world.add([bx - 11, fy, bz - 11], [bx + 11, fy + 44, bz + 11], 'metal');
       }
     } else if (p.type === 'palm') {
@@ -1125,13 +1157,41 @@ export class GameMap {
       }
       world.add([cx - 30, fy, cz - 10], [cx + 30, fy + 34, cz + 10], 'sand');
     } else if (p.type === 'car') {
+      // CS2 沙城废旧轿车（保留原有物理 AABB，升级为斜引擎盖 + 四支柱 + 前后挡风玻璃 + 保险杠 + 前后灯 + 轮毂）
       const x0 = p.x * C + 10, z0 = p.z * C + 14, x1 = (p.x + 2) * C - 10, z1 = (p.z + 2) * C - 14;
-      const yb = fy + 14;
-      B.box('barrel', [x0, yb, z0], [x1, yb + 28, z1], { uv: 96, color: 0.8 });
-      B.box('barrel', [x0 + 22, yb + 28, z0 + 6], [x1 - 30, yb + 54, z1 - 6], { uv: 96, color: 0.75 });
-      B.box('dark', [x0 + 24, yb + 32, z0 + 5], [x1 - 32, yb + 50, z1 - 5]);
+      const yb = fy + 13;
+      const czMid = (z0 + z1) * 0.5;
+      // 车身主体与微斜引擎盖
+      B.box('barrel', [x0, yb, z0 + 1], [x1, yb + 24, z1 - 1], { uv: 96, ao: yb, color: 0.78 });
+      B.box('barrel', [x1 - 36, yb + 23, z0 + 3], [x1 - 3, yb + 27, z1 - 3], { uv: 96, color: 0.84 });
+      B.box('barrel', [x0 + 3, yb + 23, z0 + 3], [x0 + 24, yb + 26, z1 - 3], { uv: 96, color: 0.80 });
+      // 前后金属保险杠
+      B.box('metal', [x0 - 2.5, yb - 1, z0 + 2], [x0 + 3, yb + 7, z1 - 2], { uv: 64, color: 0.52 });
+      B.box('metal', [x1 - 3, yb - 1, z0 + 2], [x1 + 2.5, yb + 7, z1 - 2], { uv: 64, color: 0.52 });
+      // 车头灯与车尾灯
+      for (const lz of [z0 + 10, z1 - 10]) {
+        B.box('trim', [x1 - 1, yb + 12, lz - 6], [x1 + 1.2, yb + 19, lz + 6], { uv: 32, color: 0.92 });
+        B.box('redPaint', [x0 - 1.2, yb + 12, lz - 7], [x0 + 1, yb + 19, lz + 7], { uv: 32, color: 0.88 });
+      }
+      // 车厢深色玻璃内芯 + 车顶面板 + 四根斜向 A/C 柱
+      const cx0 = x0 + 22, cx1 = x1 - 32;
+      B.box('dark', [cx0 + 6, yb + 25, z0 + 6], [cx1 - 6, yb + 49, z1 - 6], { uv: 64 });
+      B.box('barrel', [cx0 + 8, yb + 49, z0 + 5], [cx1 - 8, yb + 53, z1 - 5], { uv: 96, color: 0.72 });
+      for (const sz of [z0 + 6.5, z1 - 6.5]) {
+        // 前风挡斜 A 柱
+        const mA = M4().makeRotationZ(0.42).setPosition(cx1 - 3, yb + 37, sz);
+        B.geo('barrel', new THREE.BoxGeometry(3.2, 26, 3.2), mA, 0.72);
+        // 后窗斜 C 柱
+        const mC = M4().makeRotationZ(-0.36).setPosition(cx0 + 3, yb + 37, sz);
+        B.geo('barrel', new THREE.BoxGeometry(3.6, 26, 3.2), mC, 0.72);
+        // 中 B 柱
+        B.box('barrel', [(cx0 + cx1) * 0.5 - 1.4, yb + 24, sz - 1.4], [(cx0 + cx1) * 0.5 + 1.4, yb + 50, sz + 1.4], { uv: 64, color: 0.70 });
+      }
+      // 四只橡胶轮胎 + 金属轮毂
       for (const [wx, wz] of [[x0 + 18, z0], [x1 - 18, z0], [x0 + 18, z1], [x1 - 18, z1]]) {
-        B.geo('dark', new THREE.CylinderGeometry(13, 13, 8, 12).rotateX(Math.PI / 2), M4().makeTranslation(wx, fy + 12, wz), 0.6);
+        const sgn = wz < czMid ? -1 : 1;
+        B.geo('dark', new THREE.CylinderGeometry(13, 13, 8.5, 14).rotateX(Math.PI / 2), M4().makeTranslation(wx, fy + 12.5, wz), 0.58);
+        B.geo('metal', new THREE.CylinderGeometry(7.2, 7.2, 9.2, 10).rotateX(Math.PI / 2), M4().makeTranslation(wx, fy + 12.5, wz + sgn * 0.2), 0.72);
       }
       world.add([x0, fy, z0 - 4], [x1, yb + 54, z1 + 4], 'metal');
     }

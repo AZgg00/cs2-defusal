@@ -318,29 +318,34 @@ function realisticMats(team) {
   const F = (seed, base, camo, rough = 0.92) => new THREE.MeshStandardMaterial({ ...fabric(seed, base, camo, 128), roughness: rough, vertexColors: true });
   const gearMat = new THREE.MeshStandardMaterial({
     map: whiteFab.map, normalMap: whiteFab.normalMap, normalScale: new THREE.Vector2(0.55, 0.55),
-    roughness: 0.74, metalness: 0.08, vertexColors: true,
+    roughness: 0.48, metalness: 0.12, vertexColors: true,
+  });
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.14, metalness: 0.48, vertexColors: true,
   });
   const faceMat = new THREE.MeshStandardMaterial({
-    map: humanFaceTex(team), roughness: 0.62, metalness: 0.02, vertexColors: true,
+    map: humanFaceTex(team), roughness: 0.60, metalness: 0.02, vertexColors: true,
   });
   const tint = (hex) => ({ mat: gearMat, col: new THREE.Color(hex) });
+  const visorTint = (hex) => ({ mat: visorMat, col: new THREE.Color(hex) });
   const white = new THREE.Color(0xffffff);
   const wrap = (mat) => ({ mat, col: white });
 
   if (team === 'CT') {
     realMatCache.CT = {
       face: wrap(faceMat),
-      skin: { mat: gearMat, col: new THREE.Color(0xd0a282) },
+      skin: { mat: gearMat, col: new THREE.Color(0xc99c7c) },
       top: wrap(F(111, [0.19, 0.24, 0.31], [[0.13, 0.17, 0.23], [0.27, 0.32, 0.38]])),
       pants: wrap(F(112, [0.17, 0.21, 0.27], [[0.11, 0.14, 0.19], [0.24, 0.28, 0.34]])),
       vest: tint(0x232830),
-      plate: tint(0x2d333c),
-      pouch: tint(0x363d47),
-      helmet: tint(0x2b343f),
+      plate: tint(0x2f353f),
+      pouch: tint(0x373e48),
+      helmet: tint(0x2a333e),
       rail: tint(0x16191e),
-      headset: tint(0x1d2228),
+      headset: tint(0x1b2026),
       goggleFrame: tint(0x121418),
-      goggleLens: tint(0x3b4d5e),
+      goggleLens: visorTint(0x203446),
+      mask: tint(0x1a1e24),
       boots: tint(0x17181c),
       sole: tint(0x0c0d10),
       gloves: tint(0x1a1d22),
@@ -350,7 +355,7 @@ function realisticMats(team) {
   } else {
     realMatCache.T = {
       face: wrap(faceMat),
-      skin: { mat: gearMat, col: new THREE.Color(0xbc8c6a) },
+      skin: { mat: gearMat, col: new THREE.Color(0xb88866) },
       top: wrap(F(211, [0.46, 0.39, 0.29], [[0.37, 0.30, 0.21], [0.54, 0.47, 0.36]])),
       pants: wrap(F(212, [0.24, 0.23, 0.20], [[0.18, 0.17, 0.15], [0.30, 0.28, 0.24]])),
       vest: tint(0x3b3324),
@@ -358,6 +363,7 @@ function realisticMats(team) {
       pouch: tint(0x574a33),
       bandana: tint(0x7d191e),
       shemagh: tint(0x8c7b5c),
+      shades: visorTint(0x161b22),
       boots: tint(0x2c2118),
       sole: tint(0x120e0b),
       gloves: tint(0x221e1a),
@@ -431,15 +437,15 @@ const headGeoCache = {};
 function buildHumanHeadGeo(key = 'std') {
   if (headGeoCache[key]) return headGeoCache[key];
   const rings = [
-    { y: 2.3, rx: 1.55, rz: 1.75, oz: 0.95 },  // 下巴尖
-    { y: 3.3, rx: 2.75, rz: 3.15, oz: 0.60 },  // 下颌底缘
-    { y: 4.8, rx: 3.55, rz: 4.05, oz: 0.30 },  // 下颌角与嘴部
-    { y: 6.4, rx: 3.95, rz: 4.45, oz: 0.15 },  // 颧骨与鼻底
-    { y: 7.9, rx: 4.02, rz: 4.62, oz: 0.05 },  // 眼眶中部
-    { y: 9.2, rx: 4.08, rz: 4.78, oz: 0.10 },  // 眉弓（前突）
-    { y: 10.7, rx: 4.00, rz: 4.72, oz: -0.05 }, // 额头与颅顶过渡
-    { y: 12.0, rx: 3.35, rz: 3.95, oz: -0.18 }, // 头顶弧面
-    { y: 12.9, rx: 1.90, rz: 2.25, oz: -0.25 }, // 颅顶收口
+    { y: 2.0, rx: 1.32, rz: 1.50, oz: 0.80 },  // 下巴尖（收小 ~14% 实现 CS2 ~1:7.2 写实头身比）
+    { y: 2.9, rx: 2.36, rz: 2.70, oz: 0.50 },  // 下颌底缘
+    { y: 4.2, rx: 3.04, rz: 3.48, oz: 0.25 },  // 下颌角与嘴部
+    { y: 5.5, rx: 3.40, rz: 3.84, oz: 0.12 },  // 颧骨与鼻底
+    { y: 6.8, rx: 3.46, rz: 3.98, oz: 0.04 },  // 眼眶中部
+    { y: 8.0, rx: 3.52, rz: 4.10, oz: 0.08 },  // 眉弓（前突）
+    { y: 9.2, rx: 3.44, rz: 4.04, oz: -0.04 }, // 额头与颅顶过渡
+    { y: 10.3, rx: 2.86, rz: 3.38, oz: -0.15 }, // 头顶弧面
+    { y: 11.1, rx: 1.62, rz: 1.92, oz: -0.22 }, // 颅顶收口
   ];
   const geo = loftGeo(rings, 22, (th, v) => {
     const front = Math.max(0, Math.cos(th));
@@ -512,13 +518,13 @@ function getRealisticTemplate(team) {
   torso.add(rbox(13.8, 2.1, 9.3, 0.8, M.strap, 0, 5.2, 0.05));
   torso.add(rbox(2.6, 2.3, 1.2, 0.3, M.pouch, 0, 5.2, 4.6));
   const shirtGeo = loftGeo([
-    { y: 5.2, rx: 6.55, rz: 4.35, oz: 0.05 },
-    { y: 9.2, rx: 7.05, rz: 4.65, oz: 0.12 },
-    { y: 14.0, rx: 8.15, rz: 5.25, oz: 0.25 },
-    { y: 18.2, rx: 8.85, rz: 5.35, oz: 0.15 },
-    { y: 20.8, rx: 7.80, rz: 4.55, oz: -0.05 },
-    { y: 22.4, rx: 4.20, rz: 3.35, oz: -0.15 },
-    { y: 23.4, rx: 3.05, rz: 2.85, oz: -0.15 },
+    { y: 5.2, rx: 6.45, rz: 4.30, oz: 0.05 },
+    { y: 9.2, rx: 7.15, rz: 4.65, oz: 0.12 },
+    { y: 14.0, rx: 8.35, rz: 5.30, oz: 0.25 },
+    { y: 18.2, rx: 9.15, rz: 5.45, oz: 0.15 },
+    { y: 20.8, rx: 8.05, rz: 4.60, oz: -0.05 },
+    { y: 22.4, rx: 4.25, rz: 3.35, oz: -0.15 },
+    { y: 23.6, rx: 2.95, rz: 2.75, oz: -0.15 },
   ], 18, (th, v) => {
     const pec = Math.exp(-Math.pow((v - 0.58) * 4.5, 2)) * Math.pow(Math.max(0, Math.cos(th)), 2) * 0.45;
     const spine = -Math.exp(-Math.pow((Math.abs(th) - Math.PI) * 3.5, 2)) * 0.28;
@@ -538,6 +544,9 @@ function getRealisticTemplate(team) {
     }
     torso.add(rbox(5.6, 2.4, 0.8, 0.25, M.patch, 0, 17.6, 6.1, -0.05));
     torso.add(rbox(2.4, 4.2, 1.6, 0.4, M.rail, -4.8, 18.4, 5.4));
+    // 肩后战术电台短天线
+    const ant = part(new THREE.CylinderGeometry(0.18, 0.22, 10.5, 6), M.rail, -5.2, 23.5, -5.2);
+    ant.rotation.x = -0.12; torso.add(ant);
     torso.add(rbox(9.2, 9.4, 2.8, 1.1, M.pouch, 0, 15.2, -6.3));
   } else {
     torso.add(rbox(12.2, 7.2, 1.7, 0.7, M.vest, 0, 12.2, 5.25));
@@ -552,52 +561,66 @@ function getRealisticTemplate(team) {
   }
   compactBone(torso);
 
-  const neck = new THREE.Group(); neck.position.set(0, 22.6, -0.1); torso.add(neck);
+  const neck = new THREE.Group(); neck.position.set(0, 23.0, -0.1); torso.add(neck);
   const neckGeo = loftGeo([
-    { y: -0.8, rx: 2.95, rz: 2.85, oz: -0.05 },
-    { y: 1.4, rx: 2.45, rz: 2.45, oz: 0.05 },
-    { y: 3.4, rx: 2.35, rz: 2.40, oz: 0.15 },
+    { y: -0.8, rx: 2.65, rz: 2.55, oz: -0.05 },
+    { y: 1.4, rx: 2.25, rz: 2.25, oz: 0.05 },
+    { y: 3.1, rx: 2.15, rz: 2.20, oz: 0.12 },
   ], 14);
-  neck.add(part(neckGeo, M.skin));
+  neck.add(part(neckGeo, team === 'CT' ? M.mask : M.skin));
   neck.add(part(buildHumanHeadGeo('human'), M.face));
   const noseGeo = loftGeo([
-    { y: 6.0, rx: 0.68, rz: 0.85, oz: 4.45 },
-    { y: 6.5, rx: 0.56, rz: 1.05, oz: 4.72 },
-    { y: 7.7, rx: 0.42, rz: 0.72, oz: 4.55 },
-    { y: 8.8, rx: 0.46, rz: 0.55, oz: 4.42 },
+    { y: 5.2, rx: 0.58, rz: 0.72, oz: 3.85 },
+    { y: 5.7, rx: 0.48, rz: 0.90, oz: 4.08 },
+    { y: 6.7, rx: 0.36, rz: 0.62, oz: 3.92 },
+    { y: 7.6, rx: 0.40, rz: 0.48, oz: 3.82 },
   ], 10);
-  neck.add(part(noseGeo, M.skin));
+  if (team !== 'CT') neck.add(part(noseGeo, M.skin));
   for (const s of [-1, 1]) {
     const ear = new THREE.SphereGeometry(1, 8, 8);
-    ear.scale(0.45, 1.25, 0.82);
-    neck.add(part(ear, M.skin, s * 4.08, 7.4, -0.15));
+    ear.scale(0.40, 1.05, 0.72);
+    neck.add(part(ear, team === 'CT' ? M.mask : M.skin, s * 3.50, 6.4, -0.15));
   }
   if (team === 'CT') {
-    const helmDome = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.54);
-    helmDome.scale(4.55, 4.75, 5.15);
-    neck.add(part(helmDome, M.helmet, 0, 9.1, -0.12, -0.10));
-    neck.add(rbox(2.0, 1.8, 1.1, 0.3, M.rail, 0, 10.6, 4.75, -0.15));
+    // CS2 特战干员：比例紧致的 Ops-Core FAST 高切头盔 + NVG 底座 + 战术耳机 + 护目镜直戴眼部 + 黑色防弹面罩
+    const helmDome = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    helmDome.scale(3.98, 4.18, 4.48);
+    neck.add(part(helmDome, M.helmet, 0, 8.0, -0.12, -0.08));
+    neck.add(rbox(1.85, 1.55, 1.0, 0.25, M.rail, 0, 9.4, 4.12, -0.15));
     for (const s of [-1, 1]) {
-      neck.add(rbox(0.7, 1.1, 4.2, 0.25, M.rail, s * 4.35, 9.6, 0.6, 0.12));
-      const cup = new THREE.CylinderGeometry(1.55, 1.55, 1.3, 12); cup.rotateZ(Math.PI / 2);
-      neck.add(part(cup, M.headset, s * 4.45, 7.35, -0.15));
-      neck.add(rbox(0.32, 4.2, 0.45, 0.1, M.strap, s * 3.7, 5.4, 1.2, 0.32, 0, -s * 0.22));
+      neck.add(rbox(0.62, 0.95, 3.65, 0.2, M.rail, s * 3.80, 8.4, 0.5, 0.12));
+      const cup = new THREE.CylinderGeometry(1.38, 1.38, 1.15, 12); cup.rotateZ(Math.PI / 2);
+      neck.add(part(cup, M.headset, s * 3.88, 6.35, -0.12));
+      neck.add(rbox(0.28, 3.6, 0.4, 0.1, M.strap, s * 3.18, 4.6, 1.05, 0.30, 0, -s * 0.22));
     }
-    neck.add(rbox(2.2, 0.55, 0.7, 0.2, M.strap, 0, 2.55, 1.95));
-    neck.add(rbox(7.4, 1.9, 1.4, 0.55, M.goggleFrame, 0, 10.55, 4.45, -0.18));
-    neck.add(rbox(6.6, 1.3, 0.6, 0.35, M.goggleLens, 0, 10.55, 4.95, -0.18));
-    neck.add(rbox(0.3, 0.3, 3.6, 0.1, M.rail, -3.1, 5.4, 2.1, 0.25, 0.48, 0));
-    neck.add(rbox(0.65, 0.55, 0.85, 0.2, M.rail, -1.8, 4.8, 3.9));
+    neck.add(rbox(2.0, 0.5, 0.6, 0.18, M.strap, 0, 2.2, 1.68));
+    // 反光防弹战术护目镜（覆盖眼部）+ 下半脸黑色战术巴拉克拉法面罩与呼吸阀
+    neck.add(rbox(6.65, 2.05, 1.35, 0.5, M.goggleFrame, 0, 7.15, 3.55));
+    neck.add(rbox(5.95, 1.48, 0.65, 0.32, M.goggleLens, 0, 7.15, 4.02));
+    const maskGeo = loftGeo([
+      { y: 2.0, rx: 1.55, rz: 1.75, oz: 0.78 },
+      { y: 3.3, rx: 2.85, rz: 3.22, oz: 0.42 },
+      { y: 4.9, rx: 3.38, rz: 3.85, oz: 0.25 },
+      { y: 6.1, rx: 3.55, rz: 4.05, oz: 0.18 },
+    ], 16);
+    neck.add(part(maskGeo, M.mask));
+    neck.add(rbox(2.1, 1.4, 1.0, 0.35, M.rail, 0, 4.45, 3.82)); // 呼吸防护模块
+    neck.add(rbox(0.28, 0.28, 3.1, 0.1, M.rail, -2.65, 4.7, 1.85, 0.22, 0.46, 0));
+    neck.add(rbox(0.58, 0.48, 0.72, 0.18, M.rail, -1.55, 4.2, 3.4));
   } else {
-    const hairCap = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.50);
-    hairCap.scale(4.34, 4.58, 5.14);
-    neck.add(part(hairCap, M.hair, 0, 9.2, -0.14, -0.10));
-    const bandRing = new THREE.CylinderGeometry(4.32, 4.36, 1.5, 20, 1, true);
+    // CS2 沙城悍匪（Elite Crew）：包头巾 + 反光包围式战术墨镜 + 阿拉伯方巾
+    const hairCap = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52);
+    hairCap.scale(3.76, 3.98, 4.42);
+    neck.add(part(hairCap, M.hair, 0, 8.05, -0.14, -0.08));
+    const bandRing = new THREE.CylinderGeometry(3.78, 3.80, 1.38, 20, 1, true);
     bandRing.scale(1.02, 1, 1.18);
-    neck.add(part(bandRing, M.bandana, 0, 9.85, 0.04, 0.05));
-    neck.add(part(new THREE.SphereGeometry(1.05, 8, 7), M.bandana, 0, 9.3, -5.0));
-    neck.add(rbox(0.9, 3.4, 0.45, 0.2, M.bandana, -0.7, 7.6, -5.2, 0.22, 0, 0.24));
-    neck.add(rbox(0.9, 3.1, 0.45, 0.2, M.bandana, 0.8, 7.8, -5.15, 0.18, 0, -0.26));
+    neck.add(part(bandRing, M.bandana, 0, 8.65, 0.04, 0.05));
+    neck.add(part(new THREE.SphereGeometry(0.92, 8, 7), M.bandana, 0, 8.15, -4.35));
+    neck.add(rbox(0.8, 3.0, 0.4, 0.18, M.bandana, -0.62, 6.65, -4.5, 0.22, 0, 0.24));
+    neck.add(rbox(0.8, 2.7, 0.4, 0.18, M.bandana, 0.7, 6.85, -4.45, 0.18, 0, -0.26));
+    // 标志性反光包围式战术墨镜
+    neck.add(rbox(6.15, 1.32, 1.25, 0.35, M.shades, 0, 7.05, 3.68));
+    for (const s of [-1, 1]) neck.add(rbox(0.32, 0.48, 3.2, 0.1, M.shades, s * 3.15, 7.12, 1.85));
   }
   compactBone(neck);
 

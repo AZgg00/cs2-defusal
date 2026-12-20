@@ -42,8 +42,11 @@ const singleFile = path.join(out, '爆破行动.html');
 fs.writeFileSync(singleFile, singleHtml);
 
 // 2. PWA / GitHub Pages 自动热更新版（同时发布单文件桌面内核 app.html 与校验清单供 macOS .app 自动在线更新）
-const pwaHtml = inlineCore(rawHtml, true);
-const version = crypto.createHash('sha1').update(pwaHtml).digest('hex').slice(0, 12);
+const version = crypto.createHash('sha1').update(singleHtml).digest('hex').slice(0, 12);
+const pwaHtml = inlineCore(rawHtml, true).replace(
+  '<script type="module">',
+  () => `<script>window.__BUILD_VERSION__=${JSON.stringify(version)};</script><script type="module">`
+);
 const appSha256 = crypto.createHash('sha256').update(singleHtml, 'utf8').digest('hex');
 const appBytes = Buffer.byteLength(singleHtml, 'utf8');
 const builtAt = new Date().toISOString();
@@ -73,17 +76,36 @@ fs.writeFileSync(path.join(pwaDir, 'manifest.webmanifest'), JSON.stringify({
 }, null, 2));
 
 fs.writeFileSync(path.join(pwaDir, 'sw.js'), `const CACHE = 'defusal-pwa-${version}';
-self.addEventListener('install', () => self.skipWaiting());
+const SHELL = ['./', './index.html', './icon.svg', './manifest.webmanifest'];
+self.addEventListener('install', e => {
+  self.skipWaiting();
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {}));
+});
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())
 ));
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin || url.pathname.endsWith('/version.json') || url.pathname.endsWith('/api/version')) {
+    return;
+  }
+  const baseUrl = url.origin + url.pathname;
   e.respondWith(
-    fetch(e.request, { cache: 'no-store' }).then(res => {
-      if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {}); }
-      return res;
-    }).catch(() => caches.match(e.request))
+    caches.match(e.request, { ignoreSearch: true }).then(cached => {
+      const bgFetch = fetch(baseUrl, { cache: 'no-store' }).then(res => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then(c => c.put(baseUrl, copy)).catch(() => {});
+        }
+        return res;
+      }).catch(() => cached);
+      if (cached) {
+        e.waitUntil(bgFetch);
+        return cached;
+      }
+      return bgFetch;
+    })
   );
 });
 `);

@@ -8,28 +8,37 @@ import { WEAPONS } from './config.js';
 import { flashStar, gunMetal, gunWood, fabric, knifeFinishMat, gunSkinMats } from './textures.js';
 
 const M = {};
-const TEX = {};
-function texOf(kind, base) {
-  const k = kind + base.join(',');
-  if (!TEX[k]) TEX[k] = kind === 'wood' ? gunWood(7) : gunMetal(k.length * 13 + 5, base);
-  return TEX[k];
+let _sharedMetalTex = null, _sharedWoodTex = null;
+function texOf(kind) {
+  if (kind === 'wood') {
+    if (!_sharedWoodTex) _sharedWoodTex = gunWood(7);
+    return _sharedWoodTex;
+  }
+  if (!_sharedMetalTex) _sharedMetalTex = gunMetal(19, [0.92, 0.92, 0.92], 256);
+  return _sharedMetalTex;
 }
 function m(name, color, rough = 0.6, metal = 0.3, kind = 'metal') {
   if (!M[name]) {
-    const c = new THREE.Color(color);
-    const t = texOf(kind, [c.r, c.g, c.b].map(v => +v.toFixed(2)));
-    M[name] = new THREE.MeshStandardMaterial({ map: t.map, normalMap: t.normalMap, normalScale: new THREE.Vector2(0.4, 0.4), color: kind === 'wood' ? color : 0xffffff, roughness: rough, metalness: metal });
+    const t = texOf(kind);
+    M[name] = new THREE.MeshStandardMaterial({
+      map: t.map, normalMap: t.normalMap, normalScale: new THREE.Vector2(0.62, 0.62),
+      color, roughness: rough, metalness: metal,
+    });
   }
   return M[name];
 }
-const steel = () => m('steel', 0x4a4c50, 0.38, 0.55);
-const black = () => m('black', 0x2c2d30, 0.45, 0.35);
-const polymer = () => m('poly', 0x2e2f32, 0.7, 0.05);
-const woodM = () => m('wood', 0xfff0e4, 0.5, 0.0, 'wood');
-const olive = () => m('olive', 0x56633f, 0.65, 0.15);
-const chrome = () => m('chrome', 0xb4b6ba, 0.2, 0.95);
-const gripDark = () => m('gripDark', 0x1a1b1e, 0.78, 0.08);
-const brass = () => m('brass', 0xc49a45, 0.32, 0.85);
+const steel = () => m('steel', 0x52565c, 0.30, 0.76);
+const black = () => m('black', 0x282b30, 0.36, 0.58);
+const polymer = () => m('poly', 0x272a2e, 0.68, 0.08);
+const woodM = () => m('wood', 0xffe8d2, 0.44, 0.02, 'wood');
+const olive = () => m('olive', 0x4c5a38, 0.56, 0.16);
+const chrome = () => m('chrome', 0xc8ccd2, 0.16, 0.96);
+const gripDark = () => m('gripDark', 0x181a1e, 0.76, 0.08);
+const brass = () => m('brass', 0xd2a84e, 0.26, 0.90);
+const sightDot = () => {
+  if (!M.sightDot) M.sightDot = new THREE.MeshStandardMaterial({ color: 0xeaffea, emissive: 0x6dff7e, emissiveIntensity: 0.75, roughness: 0.3, metalness: 0.0 });
+  return M.sightDot;
+};
 
 const geoCache = new Map();
 function B(w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
@@ -353,20 +362,49 @@ export function buildGun(model, finish = 'vanilla') {
       const mAcc = sk ? sk.accent : woodM();
       const mMag = sk ? sk.accent : steel();
       const mTrim = sk ? sk.trim : steel();
-      g.add(B(2.0, 2.6, 13, mBody, 0, 2.4, -4));
-      g.add(B(1.7, 0.6, 12, mBody, 0, 3.9, -4));
-      g.add(B(2.3, 2.2, 7.5, mWood, 0, 2.0, -14));
-      g.add(B(1.6, 1.1, 7, mWood, 0, 3.4, -14));
-      g.add(Cyl(0.42, 13, mTrim, 0, 2.6, -22));
-      g.add(Cyl(0.33, 9, mTrim, 0, 3.55, -19));
-      g.add(B(0.4, 1.5, 0.6, mTrim, 0, 3.6, -27.5));
-      g.add(Cyl(0.55, 2.4, mTrim, 0, 2.6, -29));
-      g.add(B(1.5, 3.4, 2.0, mAcc, 0, -0.4, 0.6, -0.3));
-      g.add(B(1.7, 2.6, 9, mWood, 0, 1.6, 7.5, 0.12));
-      g.add(B(1.8, 3.6, 2.4, mAcc, 0, 0.8, 11.5, 0.12));
-      g.add(B(0.3, 1.6, 2.6, mTrim, 0, 0.6, -1.6));
-      mag.add(B(1.4, 4.2, 2.6, mMag, 0, -1.8, 0, 0.22));
-      mag.add(B(1.4, 3.6, 2.4, mMag, 0, -5.4, -0.9, 0.42));
+      // 冲压钢机匣 + 拱形加强筋防尘盖
+      g.add(B(1.96, 2.55, 12.6, mBody, 0, 2.35, -3.8));
+      g.add(B(1.88, 0.55, 10.6, mBody, 0, 3.65, -2.5));
+      g.add(Cyl(0.86, 10.4, mBody, 0, 3.72, -2.4, 12));
+      for (let i = 0; i < 3; i++) g.add(B(1.78, 0.22, 0.32, mTrim, 0, 4.46, -0.4 - i * 2.2));
+      // 保险快慢机片 + 右侧银色拉机柄球头
+      g.add(B(0.18, 0.72, 4.4, mTrim, 1.06, 2.65, -2.8, 0.06));
+      g.add(B(0.95, 0.34, 0.65, chrome(), 1.25, 3.35, -4.6));
+      g.add(Cyl(0.28, 0.55, chrome(), 1.72, 3.35, -4.6, 10));
+      // 标尺缺口照门座
+      g.add(B(1.36, 1.15, 2.8, mTrim, 0, 3.95, -9.2));
+      g.add(B(0.92, 0.38, 2.1, chrome(), 0, 4.58, -9.1));
+      // 上下实木护木 + 散热导气管槽 + 金属护箍
+      g.add(B(2.26, 1.95, 7.2, mWood, 0, 1.92, -13.8));
+      g.add(B(1.92, 0.55, 6.8, mWood, 0, 1.15, -13.8));
+      g.add(B(1.56, 1.05, 6.4, mWood, 0, 3.38, -13.7));
+      g.add(B(2.38, 2.15, 0.58, mTrim, 0, 2.0, -10.3));
+      g.add(B(2.30, 1.95, 0.62, mTrim, 0, 2.0, -17.3));
+      // 枪管 + 导气管 + 通条 + 护翼准星座 + 斜切制退器
+      g.add(Cyl(0.42, 13.5, mTrim, 0, 2.55, -22.2));
+      g.add(Cyl(0.32, 8.6, mTrim, 0, 3.52, -18.8));
+      g.add(B(0.95, 1.35, 1.25, mTrim, 0, 3.05, -20.5)); // 导气箍
+      g.add(Cyl(0.14, 10.5, mTrim, 0, 1.92, -22.2, 8)); // 枪管下通条
+      g.add(B(0.55, 1.8, 0.9, mTrim, 0, 3.65, -27.2));
+      g.add(B(0.95, 0.72, 0.75, mTrim, 0, 4.35, -27.2)); // 准星护翼
+      g.add(B(0.22, 0.55, 0.25, sightDot(), 0, 4.32, -27.0));
+      g.add(Cyl(0.54, 2.5, mTrim, 0, 2.55, -29.2));
+      // 扳机护圈 + 弧形扳机 + 弹匣卡榫 + 倾斜防滑握把
+      g.add(B(0.55, 0.22, 2.9, mTrim, 0, 0.15, -1.6));
+      g.add(B(0.52, 0.95, 0.26, mTrim, 0, 0.65, -0.3, -0.25));
+      g.add(B(0.24, 0.95, 0.22, chrome(), 0, 0.75, -1.1, 0.32));
+      g.add(B(0.46, 1.15, 0.34, mTrim, 0, 0.65, -3.5));
+      g.add(B(1.42, 3.45, 2.05, mAcc, 0, -0.55, 0.75, -0.32));
+      g.add(B(1.52, 0.45, 2.2, mTrim, 0, -2.1, 1.35, -0.32));
+      // 经典下斜实木枪托 + 冲压钢托底板
+      g.add(B(1.62, 2.55, 8.8, mWood, 0, 1.72, 6.9, 0.14));
+      g.add(B(1.70, 3.55, 2.5, mAcc, 0, 0.95, 11.2, 0.14));
+      g.add(B(1.76, 3.95, 0.48, mTrim, 0, 0.85, 12.6, 0.14));
+      // 经典香蕉弯弹匣 + 加强筋 + 底板
+      mag.add(B(1.38, 4.1, 2.55, mMag, 0, -1.75, 0.05, 0.22));
+      mag.add(B(1.34, 3.55, 2.38, mMag, 0, -5.2, -0.82, 0.42));
+      mag.add(B(1.50, 0.45, 2.65, mTrim, 0, -6.85, -1.48, 0.42));
+      mag.add(B(1.46, 3.4, 0.34, mTrim, 0, -3.4, -1.35, 0.32));
       mag.position.set(0, 1.2, -6.5);
       muzzle.set(0, 2.6, -30.5); leftHand.set(0, 1.2, -14);
       break;
@@ -377,15 +415,26 @@ export function buildGun(model, finish = 'vanilla') {
       const mAcc = sk ? sk.accent : polymer();
       const mMag = sk ? sk.accent : black();
       const mTrim = sk ? sk.trim : steel();
-      g.add(B(2.0, 2.8, 14, mBody, 0, 2.4, -4));
-      g.add(B(2.2, 2.4, 8, mGuard, 0, 2.0, -14.5));
-      g.add(Cyl(0.42, 12, mTrim, 0, 2.6, -22));
-      g.add(B(0.5, 2.2, 0.5, mTrim, 0, 4.2, -25));
-      g.add(Cyl(0.6, 2.6, mTrim, 0, 2.6, -28.5));
-      g.add(B(1.5, 3.4, 2.0, mAcc, 0, -0.4, 0.6, -0.3));
-      g.add(B(0.6, 1.0, 11, mTrim, 0, 2.4, 7.5));
-      g.add(B(0.6, 3.8, 1.2, mAcc, 0, 1.2, 12.8));
-      mag.add(B(1.4, 5.2, 2.6, mMag, 0, -2.2, 0, 0.3));
+      g.add(B(1.98, 2.75, 13.6, mBody, 0, 2.35, -3.9));
+      g.add(B(1.12, 0.42, 11.5, mTrim, 0, 3.85, -3.6));
+      for (let i = 0; i < 6; i++) g.add(B(1.22, 0.22, 0.42, mTrim, 0, 4.12, 0.8 - i * 1.6));
+      g.add(B(0.85, 0.35, 0.6, chrome(), 1.18, 3.05, -2.5)); // 拉机柄
+      g.add(B(1.05, 0.95, 0.9, mTrim, 0, 4.35, 1.2)); // 后照门
+      g.add(B(2.18, 2.25, 8.2, mGuard, 0, 1.98, -14.5));
+      for (let i = 0; i < 4; i++) g.add(B(2.38, 0.42, 0.48, mTrim, 0, 2.15, -11.4 - i * 1.8));
+      g.add(Cyl(0.42, 12.2, mTrim, 0, 2.58, -22.2));
+      g.add(B(0.55, 2.25, 0.65, mTrim, 0, 4.1, -24.8));
+      g.add(B(0.22, 0.5, 0.22, sightDot(), 0, 4.65, -24.8));
+      g.add(Cyl(0.58, 2.6, mTrim, 0, 2.58, -28.6));
+      g.add(B(0.52, 0.22, 2.8, mTrim, 0, 0.15, -1.6));
+      g.add(B(0.22, 0.85, 0.22, chrome(), 0, 0.72, -1.0, 0.28));
+      g.add(B(1.45, 3.45, 2.02, mAcc, 0, -0.5, 0.65, -0.3));
+      // 骨架折叠枪托
+      g.add(B(0.58, 0.68, 10.6, mTrim, 0, 2.82, 7.2));
+      g.add(B(0.52, 0.58, 10.2, mTrim, 0, 1.45, 7.0, 0.08));
+      g.add(B(0.85, 3.85, 1.28, mAcc, 0, 1.2, 12.8));
+      mag.add(B(1.38, 5.1, 2.55, mMag, 0, -2.15, 0, 0.28));
+      mag.add(B(1.48, 0.45, 2.68, mTrim, 0, -4.65, -0.68, 0.28));
       mag.position.set(0, 1.2, -6.5);
       muzzle.set(0, 2.6, -30); leftHand.set(0, 1.2, -14.5);
       break;
@@ -397,21 +446,54 @@ export function buildGun(model, finish = 'vanilla') {
       const mMag = sk ? sk.accent : black();
       const mTrim = sk ? sk.trim : black();
       const mBrl = sk ? sk.trim : steel();
-      g.add(B(2.0, 2.4, 9, mBody, 0, 2.4, -3));
-      g.add(B(1.9, 1.6, 10, mBody, 0, 4.2, -3.5));
-      g.add(B(1.0, 0.6, 22, mTrim, 0, 5.3, -9));
-      for (let i = 0; i < 9; i++) g.add(B(1.2, 0.3, 0.5, mTrim, 0, 5.6, -1 - i * 2.2));
-      g.add(B(2.6, 2.8, 10, mGuard, 0, 3.2, -13.5));
-      g.add(Cyl(0.4, 10, mBrl, 0, 3.2, -22));
-      g.add(B(0.5, 2.6, 0.6, mTrim, 0, 5.6, -17.5));
-      g.add(B(0.9, 1.6, 1.4, mTrim, 0, 6.2, 0.5));
-      g.add(B(1.4, 3.4, 2.0, mAcc, 0, -0.4, 1.4, -0.35));
-      g.add(B(1.2, 1.2, 8, mTrim, 0, 3.4, 6));
-      g.add(B(1.8, 3.2, 4.5, mGuard, 0, 2.4, 9.5));
-      g.add(B(1.2, 0.8, 3, mTrim, 1.1, 3.6, -2));
-      if (model === 'm4s') { g.add(Cyl(0.85, 10, mMag, 0, 3.2, -31, 14)); muzzle.set(0, 3.2, -36.5); }
-      else { g.add(Cyl(0.55, 2.6, mBrl, 0, 3.2, -28)); muzzle.set(0, 3.2, -29.5); }
-      mag.add(B(1.3, 5.0, 2.3, mMag, 0, -2.0, 0, 0.12));
+      // AR-15 上下机匣 + 喇叭状弹匣井 + 抛壳窗盖 + 辅助推机柄 + T 型拉机柄
+      g.add(B(1.98, 2.32, 9.2, mBody, 0, 2.4, -3.0));
+      g.add(B(2.14, 1.35, 3.1, mBody, 0, 1.45, -5.5));
+      g.add(B(1.88, 1.55, 10.2, mBody, 0, 4.12, -3.4));
+      g.add(B(0.28, 0.92, 3.2, mTrim, 1.06, 3.72, -2.3)); // 抛壳窗防尘盖
+      g.add(Cyl(0.32, 1.5, mBrl, 1.12, 3.95, 0.85, 8)); // Forward assist
+      g.add(B(1.65, 0.36, 0.72, mBrl, 0, 4.88, 1.65)); // T 型拉机柄
+      // 顶部皮卡汀尼全长导轨齿 + 后折叠机械照门
+      g.add(B(1.06, 0.45, 22.0, mTrim, 0, 5.2, -8.8));
+      for (let i = 0; i < 11; i++) g.add(B(1.24, 0.28, 0.44, mTrim, 0, 5.52, 0.4 - i * 1.9));
+      g.add(B(1.05, 1.45, 1.35, mTrim, 0, 6.08, 0.5));
+      g.add(B(0.22, 0.32, 0.22, sightDot(), 0, 6.32, 0.95));
+      // 四面导轨 RIS 护木（m4）/ 经典圆筒散热护木（m4s）
+      if (model === 'm4s') {
+        g.add(Cyl(1.18, 10.6, mGuard, 0, 3.2, -13.6, 14));
+        for (let i = 0; i < 5; i++) g.add(Cyl(1.25, 0.35, mTrim, 0, 3.2, -9.4 - i * 2.1, 14));
+      } else {
+        g.add(B(2.48, 2.65, 10.2, mGuard, 0, 3.18, -13.5));
+        for (let i = 0; i < 5; i++) {
+          g.add(B(2.74, 0.48, 0.45, mTrim, 0, 3.18, -9.6 - i * 1.95));
+          g.add(B(0.95, 0.32, 0.45, mTrim, 0, 1.72, -9.6 - i * 1.95));
+        }
+      }
+      // 自由浮动枪管 + 经典 A 型三角准星座 FSP
+      g.add(Cyl(0.40, 10.8, mBrl, 0, 3.2, -22.2));
+      g.add(B(0.55, 2.55, 1.05, mBrl, 0, 4.95, -18.8));
+      g.add(B(0.48, 2.35, 0.58, mBrl, 0, 4.92, -17.9, 0.35)); // A 字斜撑
+      g.add(B(0.20, 0.48, 0.20, sightDot(), 0, 6.28, -18.6));
+      // 扳机护圈 + 扳机 + 战术握把 + 缓冲管 + Crane 伸缩托
+      g.add(B(0.52, 0.22, 2.6, mTrim, 0, 0.42, -1.6));
+      g.add(B(0.24, 0.88, 0.22, chrome(), 0, 0.96, -1.0, 0.28));
+      g.add(B(1.38, 3.38, 2.0, mAcc, 0, -0.45, 1.45, -0.35));
+      g.add(Cyl(0.68, 8.8, mBrl, 0, 3.45, 5.8, 12));
+      g.add(B(1.82, 3.15, 4.8, mGuard, 0, 2.55, 9.6));
+      g.add(B(2.05, 1.05, 4.4, mAcc, 0, 3.45, 9.5)); // 贴腮坡脊
+      g.add(B(1.86, 3.85, 0.65, gripDark(), 0, 2.35, 12.1)); // 橡胶托底垫
+      if (model === 'm4s') {
+        g.add(Cyl(0.84, 10.6, mMag, 0, 3.2, -31.2, 16));
+        for (let i = 0; i < 3; i++) g.add(Cyl(0.89, 0.32, mTrim, 0, 3.2, -27.2 - i * 3.8, 16));
+        muzzle.set(0, 3.2, -36.5);
+      } else {
+        g.add(Cyl(0.56, 2.8, mBrl, 0, 3.2, -28.0, 12));
+        for (let i = 0; i < 2; i++) g.add(B(0.75, 0.22, 1.6, mTrim, 0, 3.2, -28.4, 0, 0, i * Math.PI / 2));
+        muzzle.set(0, 3.2, -29.5);
+      }
+      mag.add(B(1.28, 4.95, 2.28, mMag, 0, -2.0, 0, 0.12));
+      mag.add(B(1.38, 0.36, 2.42, mTrim, 0, -4.45, -0.32, 0.12));
+      mag.add(B(1.35, 0.24, 2.32, mTrim, 0, -1.65, 0.05, 0.12));
       mag.position.set(0, 1.4, -5.5);
       leftHand.set(0, 2.0, -14);
       break;
@@ -421,36 +503,68 @@ export function buildGun(model, finish = 'vanilla') {
       const mAcc = sk ? sk.accent : polymer();
       const mMag = sk ? sk.accent : black();
       const mTrim = sk ? sk.trim : steel();
-      g.add(B(2.4, 3.4, 22, mBody, 0, 2.6, -3));
-      g.add(B(1.0, 3.2, 16, mBody, 0, 5.6, -6));
-      g.add(Cyl(0.42, 8, mTrim, 0, 2.6, -18));
-      g.add(Cyl(0.6, 2, mTrim, 0, 2.6, -22.5));
-      g.add(B(1.5, 3.4, 2.0, mAcc, 0, -0.4, -2, -0.3));
-      mag.add(B(1.4, 4.0, 2.4, mMag, 0, -2, 0, 0.1));
+      g.add(B(2.38, 3.25, 22.0, mBody, 0, 2.55, -3.0));
+      g.add(B(0.95, 2.95, 16.0, mBody, 0, 5.45, -6.0));
+      g.add(B(1.08, 0.42, 14.2, mTrim, 0, 6.95, -5.8));
+      for (let i = 0; i < 6; i++) g.add(B(1.18, 0.22, 0.42, mTrim, 0, 7.22, -0.4 - i * 2.1));
+      g.add(B(0.95, 0.85, 0.8, mTrim, 0, 7.55, 0.5));
+      g.add(B(0.22, 0.42, 0.22, sightDot(), 0, 7.58, -12.6));
+      g.add(Cyl(0.42, 8.2, mTrim, 0, 2.6, -18.0));
+      g.add(Cyl(0.60, 2.2, mTrim, 0, 2.6, -22.5));
+      g.add(B(0.55, 0.24, 3.1, mTrim, 0, 0.15, -3.0));
+      g.add(B(1.48, 3.4, 2.0, mAcc, 0, -0.45, -2.0, -0.3));
+      g.add(B(2.42, 4.15, 0.72, gripDark(), 0, 2.4, 8.2));
+      mag.add(B(1.38, 4.1, 2.38, mMag, 0, -2.0, 0, 0.1));
+      mag.add(B(1.48, 0.4, 2.5, mTrim, 0, -4.05, -0.2, 0.1));
       mag.position.set(0, 1.4, 4);
       muzzle.set(0, 2.6, -23.5); leftHand.set(0, 1.0, -10);
       break;
     }
     case 'awp': case 'scout': {
       const big = model === 'awp';
-      const baseBody = big ? olive() : m('scoutbody', 0x3a4a52, 0.6, 0.2);
+      const baseBody = big ? olive() : m('scoutbody', 0x3b4d56, 0.54, 0.22);
       const mBody = sk ? sk.body : baseBody;
       const mAcc = sk ? sk.accent : black();
       const mTrim = sk ? sk.trim : steel();
-      g.add(B(2.6, 3.4, big ? 24 : 20, mBody, 0, 2.0, -4));
-      g.add(B(2.0, 2.0, 10, mTrim, 0, 3.6, -2));
-      g.add(Cyl(big ? 0.6 : 0.45, big ? 24 : 20, mTrim, 0, 3.4, big ? -28 : -24));
-      if (big) g.add(Cyl(0.9, 4, mTrim, 0, 3.4, -41));
-      g.add(Cyl(big ? 1.25 : 1.0, 12, mAcc, 0, 7.0, -2, 14));
-      g.add(Cyl(big ? 1.6 : 1.3, 3, mAcc, 0, 7.0, -8.5, 14));
-      g.add(Cyl(big ? 1.5 : 1.2, 2.5, mAcc, 0, 7.0, 4.2, 14));
-      g.add(Cyl(big ? 1.25 : 0.98, 0.25, m('opticLens', 0x0d151d, 0.12, 0.9), 0, 7.0, 5.42, 14));
-      g.add(Cyl(big ? 1.35 : 1.08, 0.25, m('opticLens', 0x0d151d, 0.12, 0.9), 0, 7.0, -9.98, 14));
-      g.add(B(1.0, 2.2, 1.2, mTrim, 0, 5.0, -4)); g.add(B(1.0, 2.2, 1.2, mTrim, 0, 5.0, 1));
-      g.add(B(1.6, 3.4, 2.2, sk ? sk.accent : baseBody, 0, -0.6, 1.5, -0.3));
-      g.add(B(2.4, 4.2, 9, mBody, 0, 1.6, 11));
-      g.add(B(0.6, 0.6, 2.4, chrome(), 1.6, 3.8, 3.5));
-      mag.add(B(1.6, 2.6, 3.4, mAcc, 0, -1.2, 0));
+      // Accuracy International 拇指孔战术底盘 + 前托折叠双脚架
+      g.add(B(2.55, 3.25, big ? 23.5 : 19.5, mBody, 0, 2.0, -4.2));
+      g.add(B(2.05, 1.95, 10.6, mTrim, 0, 3.7, -2.0));
+      g.add(Cyl(big ? 0.58 : 0.44, big ? 24.5 : 20.5, mTrim, 0, 3.45, big ? -28 : -24, 14));
+      if (big) {
+        // 经典 AWP 矩形三腔重型制退器
+        g.add(B(1.42, 1.48, 4.2, mTrim, 0, 3.45, -40.8));
+        g.add(B(1.52, 0.42, 0.55, mBody, 0, 3.45, -39.4));
+        g.add(B(1.52, 0.42, 0.55, mBody, 0, 3.45, -41.6));
+      } else {
+        g.add(Cyl(0.56, 2.2, mTrim, 0, 3.45, -33.6, 12));
+      }
+      // 折叠战术双脚架腿
+      for (const sx of [-0.75, 0.75]) g.add(Cyl(0.24, 9.2, mTrim, sx, 0.45, big ? -18.5 : -15.5, 8));
+      g.add(B(1.85, 0.85, 1.6, mTrim, 0, 0.65, big ? -14.2 : -11.4));
+      // 高精度战术狙击镜：镜筒 + 物镜/目镜扩口 + 高低/风偏调节鼓 + 双镜环 + 蓝膜镜片
+      const scLens = m('opticLens', 0x0f1d2e, 0.10, 0.92);
+      g.add(Cyl(big ? 1.18 : 0.96, 12.4, mAcc, 0, 7.05, -2.0, 16));
+      g.add(Cyl(big ? 1.64 : 1.32, 3.4, mAcc, 0, 7.05, -8.8, 16));
+      g.add(Cyl(big ? 1.48 : 1.20, 2.6, mAcc, 0, 7.05, 4.3, 16));
+      g.add(Cyl(big ? 1.28 : 0.98, 0.28, scLens, 0, 7.05, 5.56, 16));
+      g.add(Cyl(big ? 1.42 : 1.12, 0.28, scLens, 0, 7.05, -10.42, 16));
+      g.add(Cyl(0.52, 0.95, mTrim, 0, 8.35, -2.1, 10)); // 高低调节鼓
+      const windT = new THREE.Mesh(CylGeo(0.48, 0.48, 1.1, 10), mTrim);
+      windT.rotation.z = Math.PI / 2; windT.position.set(big ? 1.35 : 1.1, 7.05, -2.1); g.add(windT); // 风偏调节鼓
+      g.add(B(1.15, 2.25, 1.25, mTrim, 0, 5.1, -4.4)); g.add(B(1.15, 2.25, 1.25, mTrim, 0, 5.1, 1.1));
+      // 扳机护圈 + 握把 + 抬高可调贴腮托 + 橡胶厚垫
+      g.add(B(0.58, 0.24, 2.8, mTrim, 0, -0.05, -0.8));
+      g.add(B(1.58, 3.4, 2.2, sk ? sk.accent : baseBody, 0, -0.6, 1.5, -0.3));
+      g.add(B(2.35, 3.9, 8.8, mBody, 0, 1.6, 10.6));
+      g.add(B(2.05, 1.15, 5.2, gripDark(), 0, 3.95, 9.8)); // 可调贴腮块
+      g.add(B(2.42, 4.45, 0.95, gripDark(), 0, 1.6, 15.2)); // 橡胶减震托底
+      // 镀铬拉栓 + 加大战术球头拉机柄
+      g.add(Cyl(0.38, 4.6, chrome(), 0.72, 3.85, 2.2, 10));
+      g.add(B(1.25, 0.42, 0.65, chrome(), 1.55, 3.85, 3.3, 0, 0, -0.32));
+      const bKnob = new THREE.Mesh(SphGeo(0.48, 10, 8), chrome());
+      bKnob.position.set(2.15, 3.48, 3.45); g.add(bKnob);
+      mag.add(B(1.58, 2.55, 3.4, mAcc, 0, -1.2, 0));
+      mag.add(B(1.68, 0.35, 3.6, mTrim, 0, -2.55, 0));
       mag.position.set(0, 0.6, -3);
       muzzle.set(0, 3.4, big ? -43 : -34.5); leftHand.set(0, 0.6, -14);
       break;
@@ -460,14 +574,21 @@ export function buildGun(model, finish = 'vanilla') {
       const mAcc = sk ? sk.accent : polymer();
       const mMag = sk ? sk.accent : black();
       const mTrim = sk ? sk.trim : black();
-      g.add(B(2.0, 3.0, 11, mBody, 0, 2.4, -4));
-      g.add(B(1.0, 0.6, 9, mTrim, 0, 4.2, -4));
-      g.add(Cyl(0.38, 5, sk ? sk.trim : steel(), 0, 2.6, -12));
-      g.add(B(1.6, 2.0, 1.6, mAcc, 0, 0.2, -8, 0.2));
-      g.add(B(1.4, 3.6, 2.0, mAcc, 0, -0.6, 0.6, -0.15));
-      g.add(B(0.5, 0.5, 9, mTrim, 0.8, 2.4, 6)); g.add(B(0.5, 0.5, 9, mTrim, -0.8, 2.4, 6));
-      g.add(B(2.0, 2.4, 0.6, mMag, 0, 2.0, 10.5));
-      mag.add(B(1.2, 5, 1.8, mMag, 0, -2.6, 0));
+      g.add(B(1.98, 2.95, 11.2, mBody, 0, 2.38, -4.0));
+      g.add(B(1.05, 0.55, 9.4, mTrim, 0, 4.05, -3.8));
+      for (let i = 0; i < 5; i++) g.add(B(1.18, 0.22, 0.4, mTrim, 0, 4.35, -0.2 - i * 1.6));
+      g.add(B(0.85, 0.35, 0.5, chrome(), 1.12, 3.1, -6.2));
+      g.add(B(0.88, 0.82, 0.82, mTrim, 0, 4.42, 0.6));
+      g.add(B(0.22, 0.42, 0.22, sightDot(), 0, 4.45, -8.8));
+      g.add(Cyl(0.38, 5.2, sk ? sk.trim : steel(), 0, 2.6, -12.2, 12));
+      g.add(Cyl(0.50, 1.4, mTrim, 0, 2.6, -14.2, 12));
+      g.add(B(0.48, 0.22, 2.5, mTrim, 0, 0.12, -1.6));
+      g.add(B(1.58, 2.05, 1.65, mAcc, 0, 0.2, -8.0, 0.2));
+      g.add(B(1.38, 3.6, 2.0, mAcc, 0, -0.6, 0.6, -0.15));
+      g.add(B(0.48, 0.5, 9.2, mTrim, 0.82, 2.4, 6.0)); g.add(B(0.48, 0.5, 9.2, mTrim, -0.82, 2.4, 6.0));
+      g.add(B(2.05, 2.6, 0.72, gripDark(), 0, 2.0, 10.6));
+      mag.add(B(1.18, 4.95, 1.78, mMag, 0, -2.55, 0));
+      mag.add(B(1.28, 0.35, 1.9, mTrim, 0, -5.0, 0));
       mag.position.set(0, -0.6, 0.6);
       muzzle.set(0, 2.6, -14.8); leftHand.set(0, 0.0, -8);
       break;
@@ -477,11 +598,17 @@ export function buildGun(model, finish = 'vanilla') {
       const mAcc = sk ? sk.accent : steel();
       const mMag = sk ? sk.accent : black();
       const mTrim = sk ? sk.trim : steel();
-      g.add(B(2.0, 3.0, 9, mBody, 0, 2.4, -3));
-      g.add(Cyl(0.4, 4, mTrim, 0, 2.8, -9.5));
-      g.add(B(1.4, 3.8, 2.0, mAcc, 0, -0.8, -0.4, -0.05));
-      g.add(B(0.4, 0.4, 3, mTrim, 0, 4.2, -1));
-      mag.add(B(1.2, 5, 1.8, mMag, 0, -2.6, 0));
+      g.add(B(1.98, 2.95, 9.2, mBody, 0, 2.38, -3.0));
+      g.add(B(0.95, 0.38, 7.2, mTrim, 0, 3.96, -2.8));
+      g.add(B(0.24, 0.55, 0.45, mTrim, 0, 4.35, 0.4));
+      g.add(B(0.22, 0.42, 0.22, sightDot(), 0, 4.35, -6.8));
+      g.add(Cyl(0.32, 0.65, chrome(), 0, 4.2, -3.8, 8));
+      g.add(Cyl(0.40, 4.2, mTrim, 0, 2.8, -9.6, 12));
+      g.add(B(0.48, 0.22, 2.4, mTrim, 0, 0.12, -2.0));
+      g.add(B(1.38, 3.8, 2.0, mAcc, 0, -0.8, -0.4, -0.05));
+      g.add(B(0.35, 0.35, 5.2, mTrim, 0, 3.0, 3.8));
+      mag.add(B(1.18, 5.05, 1.78, mMag, 0, -2.6, 0));
+      mag.add(B(1.28, 0.35, 1.9, mTrim, 0, -5.08, 0));
       mag.position.set(0, -1.2, -0.4);
       muzzle.set(0, 2.8, -11.8); leftHand.set(0, -2, -2);
       break;
@@ -490,18 +617,41 @@ export function buildGun(model, finish = 'vanilla') {
       const dg = model === 'deagle';
       const slide = sk ? sk.body : (dg ? chrome() : black());
       const frame = sk ? sk.body : polymer();
-      const grip = sk ? sk.accent : polymer();
+      const grip = sk ? sk.accent : (dg ? gripDark() : polymer());
       const mMag = sk ? sk.accent : black();
       const mTrim = sk ? sk.trim : (dg ? chrome() : black());
-      const len = dg ? 10 : 7.4;
-      g.add(B(dg ? 1.5 : 1.2, dg ? 1.8 : 1.4, len, slide, 0, 2.3, -len / 2 + 2));
-      g.add(B(1.1, 1.0, len - 1.5, frame, 0, 1.2, -len / 2 + 2.4));
-      g.add(B(dg ? 1.5 : 1.2, 3.6, 2.0, grip, 0, -0.5, 1.2, -0.22));
-      g.add(B(0.3, 1.2, 2.0, mTrim, 0, 0.4, -1.2));
-      g.add(B(0.3, 0.5, 0.4, mTrim, 0, 3.3, -len + 2.6));
-      if (model === 'pistolLong') { g.add(Cyl(0.6, 6, mMag, 0, 2.2, -len + 2 - 3, 12)); muzzle.set(0, 2.2, -len - 4.2); }
-      else muzzle.set(0, 2.2, -len + 1.6);
+      const len = dg ? 10.2 : 7.6;
+      // 雕塑套筒 + 后部防滑锯齿 + 抛壳口凹槽 + 外露击锤
+      g.add(B(dg ? 1.54 : 1.22, dg ? 1.72 : 1.38, len, slide, 0, 2.32, -len / 2 + 2));
+      if (dg) {
+        // 沙鹰标志性三角切面枪管与顶部全长导轨肋
+        g.add(B(1.12, 0.45, len - 0.6, slide, 0, 3.25, -len / 2 + 2.1));
+        g.add(B(1.62, 0.32, 2.2, mTrim, 0, 2.38, 0.2));
+      }
+      for (let i = 0; i < 4; i++) g.add(B(dg ? 1.62 : 1.28, dg ? 1.15 : 0.92, 0.22, mTrim, 0, 2.32, 1.3 - i * 0.48));
+      g.add(B(0.18, 0.72, 1.65, gripDark(), dg ? 0.74 : 0.58, 2.55, -1.0)); // 抛壳窗
+      if (dg || model === 'pistolLong') g.add(B(0.36, 0.78, 0.55, mTrim, 0, 2.65, 2.28, 0.45)); // 击锤
+      // 下机匣 + 战术前导轨 + 扳机护圈 + 弧形扳机 + 三点夜光准星照门
+      g.add(B(dg ? 1.26 : 1.12, 0.98, len - 1.3, frame, 0, 1.22, -len / 2 + 2.4));
+      g.add(B(dg ? 1.48 : 1.2, 3.62, 2.04, grip, 0, -0.52, 1.22, -0.22));
+      g.add(B(0.45, 0.22, 2.35, frame, 0, 0.08, -1.15));
+      g.add(B(0.44, 0.88, 0.24, frame, 0, 0.55, -2.25, -0.15));
+      g.add(B(0.20, 0.68, 0.20, chrome(), 0, 0.65, -0.65, 0.25));
+      // 后两点 & 前一点夜光瞄具
+      g.add(B(0.75, 0.42, 0.42, mTrim, 0, dg ? 3.55 : 3.16, 1.55));
+      g.add(B(0.18, 0.18, 0.16, sightDot(), -0.24, dg ? 3.58 : 3.18, 1.72));
+      g.add(B(0.18, 0.18, 0.16, sightDot(), 0.24, dg ? 3.58 : 3.18, 1.72));
+      g.add(B(0.26, 0.48, 0.42, mTrim, 0, dg ? 3.58 : 3.18, -len + 2.5));
+      g.add(B(0.16, 0.18, 0.16, sightDot(), 0, dg ? 3.62 : 3.22, -len + 2.66));
+      if (model === 'pistolLong') {
+        g.add(Cyl(0.58, 6.2, mMag, 0, 2.22, -len + 1.9 - 3.0, 14));
+        for (let i = 0; i < 3; i++) g.add(Cyl(0.62, 0.24, mTrim, 0, 2.22, -len - 0.1 - i * 2.0, 14));
+        muzzle.set(0, 2.2, -len - 4.2);
+      } else {
+        muzzle.set(0, 2.2, -len + 1.6);
+      }
       mag.add(B(1.0, 3.2, 1.6, mMag, 0, -1.4, 0));
+      mag.add(B(1.16, 0.34, 1.84, mTrim, 0, -3.0, 0));
       mag.position.set(0, -0.3, 1.2); mag.rotation.x = -0.22;
       leftHand.set(0, -0.8, 1.2);
       break;
@@ -1239,14 +1389,26 @@ function resolveWeaponHandPoses(w, gun) {
   };
 }
 
+const _worldGunQueue = [
+  () => { getArmMats('CT'); getArmMats('T'); },
+  ['glock', 'fade'], ['usp', 'killconfirmed'], ['deagle', 'printstream'],
+  ['ak47', 'bloodsport'], ['m4a4', 'howl'], ['m4a1s', 'printstream'], ['awp', 'wildfire'],
+  ['karambit', 'fade'], ['hegrenade', ''], ['smokegrenade', ''], ['flashbang', ''], ['molotov', ''], ['incgrenade', ''], ['c4', ''],
+];
+let _worldGunWarmIdx = 0;
 export function warmupWorldGuns() {
-  getArmMats('CT');
-  getArmMats('T');
-  for (const [id, sk] of [
-    ['glock', 'fade'], ['usp', 'killconfirmed'], ['deagle', 'printstream'],
-    ['ak47', 'bloodsport'], ['m4a4', 'howl'], ['m4a1s', 'printstream'], ['awp', 'wildfire'],
-    ['karambit', 'fade'], ['hegrenade', ''], ['smokegrenade', ''], ['flashbang', ''], ['molotov', ''], ['incgrenade', ''], ['c4', ''],
-  ]) buildWorldGun(id, sk);
+  for (const item of _worldGunQueue) {
+    if (typeof item === 'function') item();
+    else buildWorldGun(item[0], item[1]);
+  }
+  _worldGunWarmIdx = _worldGunQueue.length;
+}
+export function warmupWorldGunsStep() {
+  if (_worldGunWarmIdx >= _worldGunQueue.length) return true;
+  const item = _worldGunQueue[_worldGunWarmIdx++];
+  if (typeof item === 'function') item();
+  else buildWorldGun(item[0], item[1]);
+  return _worldGunWarmIdx >= _worldGunQueue.length;
 }
 
 // ---------------- 第一人称视图模型 ----------------
@@ -1277,7 +1439,12 @@ export class ViewModel {
 
   setTeam(team) { if (this.team !== team) { this.team = team; const id = this.id; this.id = null; if (id) this.setWeapon(id, false, this.finish); } }
 
-  initEnv(renderer, skyTex) {
+  initEnv(renderer, skyTex, sharedEnvTex = null) {
+    if (sharedEnvTex) {
+      this.scene.environment = sharedEnvTex;
+      this.scene.environmentIntensity = 0.92;
+      return;
+    }
     const env = new THREE.Scene();
     env.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide })));
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshBasicMaterial({ color: 0x9a8058 }));
@@ -1286,7 +1453,7 @@ export class ViewModel {
     sunM.position.set(-40, 70, 30); env.add(sunM);
     const pm = new THREE.PMREMGenerator(renderer);
     this.scene.environment = pm.fromScene(env, 0.02).texture;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = 0.92;
     pm.dispose();
   }
 
