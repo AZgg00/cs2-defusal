@@ -239,8 +239,8 @@ export class GameMap {
     this.sites = {};
     this.siteAreas = { A: [], B: [] };
     this.buyZones = {
-      CT: { x0: 6 * C, z0: 4 * C, x1: 34 * C, z1: 11 * C },
-      T: { x0: 6 * C, z0: 28 * C, x1: 34 * C, z1: 36 * C },
+      CT: { x0: 6 * C, z0: 4 * C, x1: 34 * C, z1: 12 * C },
+      T: { x0: 6 * C, z0: 27 * C, x1: 34 * C, z1: 36 * C },
     };
     this.spawns = {
       CT: [[10, 6], [15, 6], [20, 6], [25, 6], [29, 6]].map(([x, z]) => this.cellCenter(x, z)),

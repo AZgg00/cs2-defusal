@@ -33,6 +33,8 @@ export class Game {
     this.friendlyFire = false;
     this.winRounds = ROUND.winRounds;
     this.halfRounds = ROUND.halfRounds;
+    this.roundTime = this.map?.mode === 'aim' ? ROUND.aimRoundTime : ROUND.roundTime;
+    this.buyTime = this.map?.mode === 'aim' ? ROUND.aimBuyTime : ROUND.buyTime;
     this.startMoney = ECON.start;
     this.net = null;
     this.netRole = 'offline'; // 'offline' | 'host' | 'client'
@@ -138,10 +140,13 @@ export class Game {
     this.teamAI.T.resetMatch?.();
     this.teamAI.CT.resetMatch?.();
     if (this.netRole === 'client') {
+      const isAim = this.map?.mode === 'aim';
       this.round = 1;
       this.freeze = true;
-      this.phaseT = ROUND.freeze;
-      this.roundClock = ROUND.roundTime;
+      this.phaseT = isAim ? ROUND.aimFreeze : ROUND.freeze;
+      this.roundTime = isAim ? ROUND.aimRoundTime : ROUND.roundTime;
+      this.roundClock = this.roundTime;
+      this.buyTime = isAim ? ROUND.aimBuyTime : ROUND.buyTime;
     } else {
       this.startRound();
     }
@@ -231,11 +236,12 @@ export class Game {
     }
     this.phase = 'freeze';
     this.freeze = true;
-    this.phaseT = isAim ? 5 : ROUND.freeze;
-    this.roundTime = isAim ? 60 : ROUND.roundTime;
+    this.phaseT = isAim ? ROUND.aimFreeze : ROUND.freeze;
+    this.roundTime = isAim ? ROUND.aimRoundTime : ROUND.roundTime;
     this.roundClock = this.roundTime;
+    this.buyTime = isAim ? ROUND.aimBuyTime : ROUND.buyTime;
     this.teamAI.T.newRound(); this.teamAI.CT.newRound();
-    this.buyUntil = this.time + this.phaseT + ROUND.buyTime;
+    this.buyUntil = this.time + this.phaseT + this.buyTime;
     this.roundStartTime = this.time;
     this.mvp = null;
     // 机器人购买（稍作延迟更自然）
@@ -485,9 +491,12 @@ export class Game {
       if (Math.abs(tDiff) > 0.25) this.time = net._estServerTime;
       else this.time += Math.max(-dt * 0.2, Math.min(dt * 0.2, tDiff * 0.15));
       const jitEst = Math.max(net._snapJitter || 0, (net._snapJitterPeak || 0) * 0.75);
-      const minInterp = jitEst > 0.014 ? 0.028 : 0.016;
-      const targetInterp = Math.max(minInterp, Math.min(0.085, net._snapInterval * 1.25 + jitEst * 1.35));
-      const maxStep = (targetInterp > net.interpDelay ? 0.10 : 0.045) * dt;
+      const isRelay = /中转/.test(net.routeLabel || '');
+      const baseMul = (isRelay || (net.pingMs || 0) >= 50 || jitEst > 0.008) ? 1.80 : 1.55;
+      const minInterp = isRelay ? 0.030 : (jitEst > 0.012 ? 0.028 : 0.018);
+      const boost = net._extrapBoost || 0;
+      const targetInterp = Math.max(minInterp, Math.min(0.095, net._snapInterval * baseMul + jitEst * 1.95 + boost));
+      const maxStep = (targetInterp > net.interpDelay ? 0.14 : 0.035) * dt;
       net.interpDelay += Math.max(-maxStep, Math.min(maxStep, targetInterp - net.interpDelay));
     } else {
       this.time += dt;
@@ -502,11 +511,13 @@ export class Game {
     // 远端玩家与人机采用时间轴环形快照插值（抗网络抖动/丢包零卡顿，短时丢包阻尼外推）
     const kExtrap = Math.min(1, 1 - Math.exp(-dt * 20));
     const kAng = Math.min(1, 1 - Math.exp(-dt * 28));
+    let tickRemote = 0, tickExtrap = 0;
     for (const p of this.players) {
       if (p === me || !p.alive) continue;
       p._prevX = p.pos.x; p._prevY = p.pos.y; p._prevZ = p.pos.z; p._prevH = p.height;
       const buf = p._snapBuf, cnt = p._snapCount || 0;
       if (buf && cnt >= 2) {
+        tickRemote++;
         const cap = buf.length;
         const head = p._snapHead || 0;
         const oldest = buf[(head - cnt + cap) % cap];
@@ -517,6 +528,7 @@ export class Game {
           p.yaw = oldest.yaw; p.pitch = oldest.pitch;
           p.duck = oldest.duck; p.onGround = oldest.gnd;
         } else if (renderT >= newest.t) {
+          tickExtrap++;
           p._wasExtrap = true;
           if (p._visErr) { p._visErr.x = p._visErr.y = p._visErr.z = 0; }
           const extra = Math.min(0.075, renderT - newest.t);
@@ -604,6 +616,13 @@ export class Game {
         if (Math.abs(p.aimPunch.r) < 0.01) p.aimPunch.r = 0;
       }
       this.footsteps(p, dt);
+    }
+    if (net && tickRemote > 0) {
+      const frac = tickExtrap / tickRemote;
+      net._extrapRate = (net._extrapRate || 0) * 0.94 + frac * 0.06;
+      net.extrapPct = Math.round(net._extrapRate * 100);
+      if (frac > 0) net._extrapBoost = Math.min(0.032, (net._extrapBoost || 0) + dt * 0.06);
+      else net._extrapBoost = Math.max(0, (net._extrapBoost || 0) - dt * 0.004);
     }
 
     if (net?.flyMeshes?.size) {

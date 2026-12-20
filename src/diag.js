@@ -1,0 +1,106 @@
+// ======================================================================
+//  零 DOM 诊断模块：Windows GPU 分级 + 卡顿瓶颈客观判定（渲染/设备 vs 网络）
+// ======================================================================
+
+export function classifyWinGpuRenderer(rendererStr = '') {
+  const s = String(rendererStr || '').trim();
+  if (/SwiftShader|Microsoft Basic Render|llvmpipe|Software Adapter|WARP|^none$/i.test(s)) return 'software';
+  if (!s || /^ANGLE\s*\(Direct3D11\)$/i.test(s)) return 'igpu';
+  if (/Intel|UHD|Iris|HD Graphics|Radeon\(TM\) Graphics|Radeon Graphics|Radeon.*Vega|610M|660M|680M|740M|760M|780M|880M|890M|Adreno|GeForce MX\d|GT \d{3,4}/i.test(s)) return 'igpu';
+  return 'dgpu';
+}
+
+export function diagnoseLag(sample = {}) {
+  const isWindows = !!sample.isWindows;
+  const winGpuTier = sample.winGpuTier || 'dgpu';
+  const gpuRenderer = String(sample.gpuRenderer || '').trim();
+  const fps = Number(sample.fps) || 0;
+  const avgFrameMs = Number(sample.avgFrameMs) || 0;
+  const p95FrameMs = Number(sample.p95FrameMs) || 0;
+  const avgWorkMs = Number(sample.avgWorkMs) || 0;
+  const hitchRatePct = Number(sample.hitchRatePct) || 0;
+  const drsScale = Number.isFinite(+sample.drsScale) ? +sample.drsScale : 1;
+  const resText = String(sample.resText || '');
+  const quality = String(sample.quality || '');
+  const connected = !!sample.connected;
+  const netRole = String(sample.netRole || 'offline');
+  const routeLabel = String(sample.routeLabel || '');
+  const pingMs = Number(sample.pingMs) || 0;
+  const jitterMs = Number(sample.jitterMs) || 0;
+  const snapHz = Number(sample.snapHz) || 0;
+  const interpMs = Number(sample.interpMs) || 0;
+  const extrapPct = Number(sample.extrapPct) || 0;
+  const version = String(sample.version || 'dev');
+
+  const isRelay = /中转/.test(routeLabel);
+  const roleLabel = netRole === 'client' ? '客机' : netRole === 'host' ? '房主' : '单机';
+  const gpuLabel = isWindows
+    ? ({ software: '软件渲染', igpu: '核显/集显', dgpu: '独显' }[winGpuTier] || winGpuTier)
+    : '非Windows';
+
+  const renderSummary = `帧率 ${fps || '-'} FPS · 均帧 ${avgFrameMs.toFixed(1)}ms · P95 ${p95FrameMs.toFixed(1)}ms · 卡帧率 ${hitchRatePct.toFixed(1)}% · GPU ${gpuLabel}${resText ? ` · ${resText}` : ''}`;
+  const netSummary = connected
+    ? `路线 ${routeLabel || '未知'} · Ping ${pingMs}ms · 抖动 ±${jitterMs}ms · 快照 ${snapHz || '-'}Hz · 插值 ${interpMs}ms · 外推 ${extrapPct}%`
+    : '当前为单机离线模式';
+
+  const reportLines = [
+    `[DEFUSAL 卡顿诊断报告] 版本=${version} 身份=${roleLabel}`,
+    `平台=${isWindows ? 'Windows' : 'Other'} GPU档位=${winGpuTier} 显卡=${gpuRenderer || '未知'} 画质=${quality || '-'} DRS=${Math.round(drsScale * 100)}%`,
+    `渲染: ${renderSummary} · CPU耗时=${avgWorkMs.toFixed(2)}ms`,
+    `网络: ${netSummary}`,
+  ];
+
+  let code = 'ok';
+  let severity = 'ok';
+  let title = '渲染与网络均流畅';
+  let detail = `${renderSummary}\n${netSummary}`;
+  let advice = '当前帧率、帧间隔与网络状态都处于流畅区间。';
+
+  if (isWindows && winGpuTier === 'software') {
+    code = 'software_render';
+    severity = 'bad';
+    title = '渲染瓶颈：浏览器软件渲染（未开硬件加速）';
+    advice = '请在 Chrome/Edge 打开「设置 → 系统」，开启“使用图形加速（硬件加速）”并彻底重启浏览器。';
+  } else {
+    const renderBad = (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;
+    const netBad = connected && netRole === 'client' && (
+      pingMs >= 75 ||
+      jitterMs >= 14 ||
+      (snapHz > 0 && snapHz < 42) ||
+      extrapPct >= 15 ||
+      (isRelay && (pingMs >= 65 || jitterMs >= 10))
+    );
+    const renderWarn = (fps > 0 && fps < 58) || p95FrameMs >= 22;
+    const netWarn = connected && (pingMs >= 55 || jitterMs >= 9 || isRelay);
+
+    if (renderBad && netBad) {
+      code = 'both_bad';
+      severity = 'bad';
+      title = '双重瓶颈：显卡帧率偏低 + 网络延迟/抖动高';
+      advice = '先将画质切到「竞技」/ 75% 分辨率并确认浏览器已开启硬件加速；同时检查是否开着代理导致走了中转。';
+    } else if (renderBad) {
+      code = 'render_bad';
+      severity = 'bad';
+      title = '渲染/设备瓶颈：掉帧或帧时间尖峰明显';
+      advice = '问题不在网络：请确认 Chrome/Edge 开启了硬件加速、笔记本插电且未省电，并将画质调低或渲染分辨率降到 75%。';
+    } else if (netBad) {
+      code = 'net_bad';
+      severity = 'bad';
+      title = '网络瓶颈：高延迟/抖动/外推偏高导致瞬移卡顿';
+      advice = '本地渲染本身是流畅的，卡顿来自网络：尽量双方关闭代理走直连，或改用同一 Wi-Fi / 5G 热点联机。';
+    } else if (renderWarn) {
+      code = 'render_warn';
+      severity = 'warn';
+      title = '渲染轻度波动：帧率略低或偶发小卡帧';
+      advice = '可尝试将渲染分辨率调至 85%/75% 或画质切至「竞技」，并关闭浏览器多余后台标签页。';
+    } else if (netWarn) {
+      code = 'net_warn';
+      severity = 'warn';
+      title = '网络轻度波动：延迟偏高或当前为中转路线';
+      advice = '画面本身正常，偶发拉回或手感偏软来自中转/抖动；关闭代理直连可显著改善。';
+    }
+  }
+
+  reportLines.push(`结论=${code} (${title})`);
+  return { code, severity, title, detail, advice, reportText: reportLines.join('\n') };
+}

@@ -21,6 +21,7 @@ import { CharacterModel, rayPlayer } from './characters.js';
 import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout, detectTouchTablet } from './touch.js';
 import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
 import { PrivateAssist } from './assist.js';
+import { classifyWinGpuRenderer, diagnoseLag } from './diag.js';
 
 const DEG = Math.PI / 180;
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -32,13 +33,6 @@ const isIOSAltBrowser = /CriOS|FxiOS|EdgiOS|OPiOS/i.test(uaStr);
 const isStandalonePWA = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true);
 const isSafariWebKit = /AppleWebKit/i.test(uaStr) && !/Chrome|CriOS|Firefox|FxiOS|Edg|EdgiOS|OPR|OPiOS/i.test(uaStr);
 const allowSoftwarePacer = false;
-
-function classifyWinGpuRenderer(r = '') {
-  const s = String(r || '');
-  if (/SwiftShader|Microsoft Basic Render|llvmpipe|Software Adapter|WARP/i.test(s)) return 'software';
-  if (/Intel|UHD Graphics|Iris|HD Graphics|Radeon\(TM\) Graphics|Radeon Graphics|Vega \d+|610M|660M|680M|760M|780M|890M|Adreno/i.test(s)) return 'igpu';
-  return 'dgpu';
-}
 
 function detectWinGpuProfile() {
   if (!isWindows) return { tier: 'dgpu', renderer: '' };
@@ -972,7 +966,11 @@ function mainMenu() {
         <button class="btn" id="b-keys">操作说明</button>${nativeBtns}
       </div>
     </div>
-    <div class="foot">120Hz 高刷 · 好友跨网联机 · 陀螺仪瞄准 · 经典地图「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)${isNativeApp() && window.__nativeHost.appVersion ? ` · 版本 ${escHtml(String(window.__nativeHost.appVersion).slice(0, 7))}` : ''}</div>`, 'main');
+    <div class="foot">120Hz 高刷 · 好友跨网联机 · 陀螺仪瞄准 · 经典地图「沙城」(A门 / 大坑 / A坡 / A小+警家桥下)${(() => {
+      const v = isNativeApp() && window.__nativeHost.appVersion ? String(window.__nativeHost.appVersion).slice(0, 7)
+        : (typeof window !== 'undefined' && window.__BUILD_VERSION__) ? String(window.__BUILD_VERSION__).slice(0, 7) : '';
+      return v ? ` · 版本 ${escHtml(v)}` : '';
+    })()}</div>`, 'main');
   const rjGo = m.querySelector('#b-rejoin-last');
   if (rjGo && savedSess) rjGo.onclick = () => {
     netMgr.adoptSavedSessionIdentity(savedSess);
@@ -1895,8 +1893,9 @@ function openPause(force = false) {
   const mpLobbyBtn = netMgr.connected ? `<button class="btn" id="p-lobby">🌐 返回联机大厅</button>` : '';
   const isOnlinePause = game.netRole === 'host' || game.netRole === 'client';
   const pauseTitle = isOnlinePause ? '设置（联机进行中）' : (touchCtl.active ? '设置' : '已暂停');
+  const diagBoxHtml = renderDiagCardHtml();
   const m = showMenu(`
-    <div class="panel" style="width:360px">
+    <div class="panel" style="width:390px">
       <h2>${pauseTitle} ${netMgr.connected ? `<small style="font-size:13px;color:#8ee07a">(${netMgr.pingMs}ms)</small>` : ''}</h2>
       <div class="btns" style="width:100%">
         <button class="btn primary" id="p-resume">继续游戏</button>
@@ -1912,7 +1911,9 @@ function openPause(force = false) {
         ${fsBtn}
         <button class="btn" id="p-quit">退出到主菜单</button>
       </div>
+      ${diagBoxHtml}
     </div>`, 'pause');
+  bindDiagCard(m);
   m.querySelector('#p-resume').onclick = resume;
   m.querySelectorAll('[data-sw]').forEach(b => b.onclick = () => {
     const t = b.dataset.sw;
@@ -1993,6 +1994,7 @@ function settingsMenu(back) {
     <div class="row"><label>目标帧率</label><div class="seg" id="s-fpscap">${[[120, '120 FPS（高刷推荐）'], [144, '144 FPS'], [240, '240 FPS'], [60, '60 FPS'], [0, '浏览器默认']].map(([v, lbl]) => `<button data-fps="${v}" class="${(s.targetFps ?? 120) === v ? 'on' : ''}">${lbl}</button>`).join('')}</div></div>
     <div class="row"><label>画质</label><div class="seg" id="s-q">${['high', 'medium', 'low'].map(q => `<button data-q="${q}" class="${s.quality === q ? 'on' : ''}">${{ high: '高（软阴影 + 环境反射）', medium: '均衡（推荐高帧）', low: '竞技（极速）' }[q]}</button>`).join('')}</div></div>
     ${isWindows && winGpu.tier === 'software' ? `<div class="sub" style="margin:-2px 0 8px;padding:8px 10px;border-left:3px solid #f0b84a;background:rgba(240,184,74,0.1);border-radius:4px;color:#ffe09a">⚠️ 检测到当前 Windows 浏览器处于<b>软件渲染模式</b>（未启用独立/核显 GPU，会非常卡顿）。请在 Chrome / Edge「设置 → 系统」开启<b>“使用图形加速（硬件加速）”</b>并重启浏览器。</div>` : ''}
+    ${renderDiagCardHtml()}
     <div class="row"><label>人物建模</label><div class="seg" id="s-char">${['realistic', 'classic'].map(c => `<button data-cs="${c}" class="${(s.characterStyle || 'realistic') === c ? 'on' : ''}">${{ realistic: '写实人体（新）', classic: '经典原版（保留）' }[c]}</button>`).join('')}</div></div>
     <div class="row"><label>阴影</label><input type="checkbox" id="s-shadow" ${s.shadows ? 'checked' : ''}><label style="width:auto;margin-left:30px">雷达旋转</label><input type="checkbox" id="s-rrot" ${s.radarRotate ? 'checked' : ''}><label style="width:auto;margin-left:30px">显示 FPS</label><input type="checkbox" id="s-fps" ${s.showFps ? 'checked' : ''}></div>
     <div class="row"><label>左上角雷达倍率</label>
@@ -2272,6 +2274,7 @@ function settingsMenu(back) {
     }
   };
   prev();
+  bindDiagCard(m);
   const doBack = () => {
     try { upd(); saveSettings(); } catch (err) { console.warn('[DEFUSAL] settings back error:', err); }
     finally { back(); }
@@ -2728,16 +2731,96 @@ function updateSpotting(dt) {
 let last = performance.now(), fpsAcc = 0, fpsN = 0, lastRoundSeen = -1, frameCount = 0;
 let avgWorkMs = 1.5, avgFrameMs = 8.33, lastShadowAt = 0, rafPeakHz = 0;
 let lastRenderStepAt = performance.now(), lastSimStepAt = performance.now();
+const FRAME_RING_CAP = 90;
+const frameMsRing = new Float32Array(FRAME_RING_CAP);
+let frameMsHead = 0, frameMsCount = 0, lastCurFps = 0, lastP95FrameMs = 8.3, lastHitchRatePct = 0;
+let drsLastChangeAt = 0, drsBadStreak = 0, drsGoodStreak = 0, drsUpCount = 0, drsBouncedUntil = 0, drsLastUpAt = 0;
+
+function computeFrameStats() {
+  if (frameMsCount < 5) return { p95FrameMs: avgFrameMs, hitchRatePct: 0 };
+  const arr = [];
+  for (let i = 0; i < frameMsCount; i++) arr.push(frameMsRing[i]);
+  arr.sort((a, b) => a - b);
+  const p95 = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.95))];
+  const refHz = isWindows ? Math.max(60, rafPeakHz || rafNativeHz || 60) : Math.max(60, rafNativeHz || 60);
+  const hitchTh = Math.max(28, (1000 / Math.min(120, refHz)) * 1.75);
+  let hitches = 0;
+  for (let i = 0; i < arr.length; i++) if (arr[i] >= hitchTh) hitches++;
+  return { p95FrameMs: +p95.toFixed(1), hitchRatePct: +((hitches / arr.length) * 100).toFixed(1) };
+}
+
+function getLagDiagnosis() {
+  const fs = computeFrameStats();
+  lastP95FrameMs = fs.p95FrameMs;
+  lastHitchRatePct = fs.hitchRatePct;
+  const ver = isNativeApp() && window.__nativeHost.appVersion
+    ? String(window.__nativeHost.appVersion).slice(0, 12)
+    : (typeof window !== 'undefined' && window.__BUILD_VERSION__) ? String(window.__BUILD_VERSION__) : 'dev';
+  return diagnoseLag({
+    isWindows,
+    winGpuTier: winGpu.tier,
+    gpuRenderer: winGpu.renderer,
+    fps: lastCurFps || (avgFrameMs > 0 ? Math.round(1000 / avgFrameMs) : 0),
+    avgFrameMs,
+    p95FrameMs: fs.p95FrameMs,
+    avgWorkMs,
+    hitchRatePct: fs.hitchRatePct,
+    drsScale,
+    resText: renderedResolutionText(),
+    quality: settings.quality,
+    connected: !!netMgr.connected,
+    netRole: game.netRole,
+    routeLabel: netMgr.routeLabel || '',
+    pingMs: netMgr.pingMs || 0,
+    jitterMs: netMgr.jitterMs || 0,
+    snapHz: netMgr.snapHz || 0,
+    interpMs: Math.round((netMgr.interpDelay || 0) * 1000),
+    extrapPct: netMgr.extrapPct || 0,
+    version: ver,
+  });
+}
+
+function renderDiagCardHtml() {
+  const d = getLagDiagnosis();
+  const color = d.severity === 'bad' ? '#ff7b7b' : d.severity === 'warn' ? '#ffd24a' : '#8ee07a';
+  const bg = d.severity === 'bad' ? 'rgba(220,55,45,0.14)' : d.severity === 'warn' ? 'rgba(240,184,74,0.11)' : 'rgba(142,224,122,0.10)';
+  const safeDetail = escHtml(d.detail).replace(/\n/g, '<br>');
+  return `<div class="diag-card" style="margin:10px 0 8px;padding:9px 11px;border-left:3px solid ${color};background:${bg};border-radius:5px;font-size:12px;line-height:1.45;text-align:left">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <b style="color:${color}">🔍 卡顿自检：${escHtml(d.title)}</b>
+      <button type="button" class="kb-btn" data-diag-copy="1" style="padding:4px 9px;font-size:11px">📋 复制诊断报告</button>
+    </div>
+    <div style="color:#d6dce6;margin-top:4px;font-variant-numeric:tabular-nums">${safeDetail}</div>
+    <div style="color:#b8c2d0;margin-top:3px">${escHtml(d.advice)}</div>
+  </div>`;
+}
+
+function bindDiagCard(root) {
+  const btn = root?.querySelector('[data-diag-copy]');
+  if (!btn) return;
+  btn.onclick = async () => {
+    const d = getLagDiagnosis();
+    const ok = await copyText(d.reportText);
+    btn.textContent = ok ? '✅ 已复制报告！' : '⚠ 复制失败';
+    setTimeout(() => { if (btn.isConnected) btn.textContent = '📋 复制诊断报告'; }, 2000);
+  };
+}
 
 function renderStep(now) {
   const tWork0 = performance.now();
   lastRenderStepAt = now;
-  let dt = Math.min(0.05, Math.max(0.0005, (now - last) / 1000)); last = now;
+  const rawDtMs = now - last;
+  let dt = Math.min(0.05, Math.max(0.0005, rawDtMs / 1000)); last = now;
   frameCount++;
+  const clampedMs = Math.min(120, Math.max(0.5, rawDtMs));
+  frameMsRing[frameMsHead] = clampedMs;
+  frameMsHead = (frameMsHead + 1) % FRAME_RING_CAP;
+  if (frameMsCount < FRAME_RING_CAP) frameMsCount++;
   avgFrameMs = avgFrameMs * 0.92 + (dt * 1000) * 0.08;
   fpsAcc += dt; fpsN++;
   if (fpsAcc > 0.45) {
     const curFps = Math.round(fpsN / fpsAcc);
+    lastCurFps = curFps;
     const ms = (fpsAcc * 1000 / Math.max(1, fpsN)).toFixed(1);
     const isLowCap = !isNativeApp() && !allowSoftwarePacer && (settings.targetFps ?? 120) >= 90 && rafNativeHz < 72 && curFps <= 64;
     const capTag = (isWindows && winGpu.tier === 'software')
@@ -2855,22 +2938,37 @@ function renderStep(now) {
   updateAllyMarkers(dt);
   updateClickHint();
 
-  // 开启「低帧自动降分辨率」时，按当前实际 VSync 刷新率预算动态微调渲染分辨率保流畅
+  // 开启「低帧自动降分辨率」时，采用滞回与冷却机制防 SwapChain 反复重建抖动
   const workMs = performance.now() - tWork0;
   avgWorkMs = avgWorkMs * 0.92 + workMs * 0.08;
-  const drsInterval = isWindows ? 30 : 60;
-  if (settings.autoDrs && state === 'playing' && (frameCount % drsInterval === 0)) {
+  if (settings.autoDrs && state === 'playing' && (frameCount % 60 === 0)) {
+    const fs = computeFrameStats();
+    lastP95FrameMs = fs.p95FrameMs;
+    lastHitchRatePct = fs.hitchRatePct;
     const refHz = isWindows ? Math.max(60, rafPeakHz || rafNativeHz || 60) : rafNativeHz;
     const activeHz = refHz >= 88 ? Math.min(120, Math.max(90, refHz)) : 60;
     const budgetMs = 1000 / activeHz;
     const minDrs = isWindows
       ? (nativeDeviceDpr() <= 1.05 ? Math.max(0.60, +(0.85 / Math.max(0.5, baseDpr)).toFixed(2)) : 0.60)
       : 0.72;
-    if ((avgFrameMs > budgetMs * 1.18 || avgWorkMs > budgetMs * 0.82) && drsScale > minDrs) {
+    const wantDown = avgFrameMs > budgetMs * 1.22 || fs.p95FrameMs > budgetMs * 1.65;
+    const wantUp = avgFrameMs < budgetMs * 1.03 && fs.p95FrameMs < budgetMs * 1.25 && drsScale < 1.0;
+    if (wantDown) { drsBadStreak++; drsGoodStreak = 0; }
+    else if (wantUp) { drsGoodStreak++; drsBadStreak = 0; }
+    else { drsBadStreak = 0; drsGoodStreak = 0; }
+
+    if (drsBadStreak >= 2 && drsScale > minDrs && (now - drsLastChangeAt) >= 3000) {
+      drsBadStreak = 0;
+      if (drsLastUpAt > 0 && (now - drsLastUpAt) < 20000) drsBouncedUntil = now + 60000;
       drsScale = Math.max(minDrs, +(drsScale - 0.08).toFixed(2));
+      drsLastChangeAt = now;
       applyDpr();
-    } else if (avgFrameMs < budgetMs * 1.04 && avgWorkMs < budgetMs * 0.52 && drsScale < 1.0) {
+    } else if (drsGoodStreak >= 8 && now >= drsBouncedUntil && drsUpCount < 2 && drsScale < 1.0 && (now - drsLastChangeAt) >= 10000) {
+      drsGoodStreak = 0;
+      drsUpCount++;
+      drsLastUpAt = now;
       drsScale = Math.min(1.0, +(drsScale + 0.05).toFixed(2));
+      drsLastChangeAt = now;
       applyDpr();
     }
   }
@@ -3136,12 +3234,19 @@ window.__game = game;
 window.__net = netMgr;
 window.__view = view;
 window.__touch = touchCtl;
-window.__perf = () => ({
-  avgWorkMs: +avgWorkMs.toFixed(2), avgFrameMs: +avgFrameMs.toFixed(1), drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
-  resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,
-  pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
-  isTablet: isTabletDevice, isWindows, winGpuTier: winGpu.tier, gpuRenderer: winGpu.renderer, isSafariWebKit, isIOSChrome, isIOSAltBrowser, isStandalonePWA, allowSoftwarePacer,
-  shadowType: renderer.shadowMap.type, shadowSize: sun.shadow.mapSize.x, shadowInterval,
-  drawCalls: _lastDrawCalls, triangles: _lastTris,
-  geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
-});
+window.__perf = () => {
+  const fs = computeFrameStats();
+  const diag = getLagDiagnosis();
+  return {
+    avgWorkMs: +avgWorkMs.toFixed(2), avgFrameMs: +avgFrameMs.toFixed(1), p95FrameMs: fs.p95FrameMs, hitchRatePct: fs.hitchRatePct,
+    drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
+    resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,
+    pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
+    isTablet: isTabletDevice, isWindows, winGpuTier: winGpu.tier, gpuRenderer: winGpu.renderer, isSafariWebKit, isIOSChrome, isIOSAltBrowser, isStandalonePWA, allowSoftwarePacer,
+    shadowType: renderer.shadowMap.type, shadowSize: sun.shadow.mapSize.x, shadowInterval,
+    drawCalls: _lastDrawCalls, triangles: _lastTris,
+    geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
+    snapHz: netMgr.snapHz || 0, interpMs: Math.round((netMgr.interpDelay || 0) * 1000), extrapPct: netMgr.extrapPct || 0,
+    diagCode: diag.code, diagTitle: diag.title,
+  };
+};

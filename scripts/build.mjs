@@ -91,6 +91,19 @@ self.addEventListener('fetch', e => {
     return;
   }
   const baseUrl = url.origin + url.pathname;
+  const isNav = e.request.mode === 'navigate' || url.pathname.endsWith('/') || url.pathname.endsWith('/index.html');
+  if (isNav) {
+    e.respondWith(
+      fetch(baseUrl, { cache: 'no-store' }).then(res => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then(c => c.put(baseUrl, copy)).catch(() => {});
+        }
+        return res;
+      }).catch(() => caches.match(baseUrl, { ignoreSearch: true }))
+    );
+    return;
+  }
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then(cached => {
       const bgFetch = fetch(baseUrl, { cache: 'no-store' }).then(res => {

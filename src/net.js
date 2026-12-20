@@ -10,7 +10,7 @@
 // ======================================================================
 import * as THREE from 'three';
 import { Player } from './entities.js';
-import { WEAPONS, DEFAULT_WEAPON_SKINS, MOVE } from './config.js';
+import { WEAPONS, DEFAULT_WEAPON_SKINS, MOVE, ROUND } from './config.js';
 import { switchSlot, switchGrenade } from './weapons.js';
 import { buildWorldGun } from './viewmodel.js';
 import { rescuePlayerFromSolid } from './physics.js';
@@ -233,6 +233,16 @@ export class AutoUpdater {
     }
   }
 
+  _hardReload() {
+    try {
+      if (typeof caches !== 'undefined' && caches.keys) {
+        caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).finally(() => location.reload());
+        return;
+      }
+    } catch { }
+    location.reload();
+  }
+
   observeVersion(v) {
     if (!v) return;
     if (!this.initialVersion) { this.initialVersion = v; return; }
@@ -241,7 +251,7 @@ export class AutoUpdater {
 
     if (this.getState?.() === 'menu' && !window.__nativeHost?.isNative) {
       this.showToast('🔄 检测到新版本，正在自动更新…', true);
-      setTimeout(() => location.reload(), 650);
+      setTimeout(() => this._hardReload(), 650);
     } else {
       this.showToast('🔄 游戏已发布更新内容', false);
     }
@@ -258,7 +268,7 @@ export class AutoUpdater {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = btnLabel;
-      btn.onclick = onClick || (() => location.reload());
+      btn.onclick = onClick || (() => this._hardReload());
       el.appendChild(btn);
     }
     document.body.appendChild(el);
@@ -1162,6 +1172,10 @@ export class MultiplayerManager {
     this._snapInterval = 1 / 60;
     this._snapJitter = 0.005;
     this._snapJitterPeak = 0.008;
+    this._extrapBoost = 0;
+    this._extrapRate = 0;
+    this.extrapPct = 0;
+    this.snapHz = 0;
     this.interpDelay = 0.032;
     this._playerById = new Map();
 
@@ -3068,6 +3082,10 @@ export class MultiplayerManager {
     this._snapInterval = 1 / 60;
     this._snapJitter = 0.005;
     this._snapJitterPeak = 0.008;
+    this._extrapBoost = 0;
+    this._extrapRate = 0;
+    this.extrapPct = 0;
+    this.snapHz = 0;
     this.interpDelay = 0.032;
     this._playerById.clear();
   }
@@ -3748,6 +3766,7 @@ export class MultiplayerManager {
       const srvGap = srvT - this._lastSnapSrvT;
       if (srvGap > 0.002 && srvGap < 0.12) {
         this._snapInterval = this._snapInterval * 0.85 + srvGap * 0.15;
+        this.snapHz = this._snapInterval > 0.002 ? Math.round(1 / this._snapInterval) : 0;
         const jit = Math.abs(realGap - srvGap);
         this._snapJitter = this._snapJitter * 0.86 + jit * 0.14;
         if (jit > this._snapJitterPeak) this._snapJitterPeak = this._snapJitterPeak * 0.5 + jit * 0.5;
@@ -3776,7 +3795,16 @@ export class MultiplayerManager {
     g.freeze = !!s.frz;
     g.phaseT = s.pt;
     g.roundClock = s.rc;
-    g.buyUntil = g.phase === 'freeze' ? g.time + g.phaseT + 20 : g.time + Math.max(0, 20 - (115 - g.roundClock));
+    {
+      const isAim = g.map?.mode === 'aim';
+      const buyWin = isAim ? ROUND.aimBuyTime : ROUND.buyTime;
+      const fullRound = isAim ? ROUND.aimRoundTime : ROUND.roundTime;
+      g.roundTime = fullRound;
+      g.buyTime = buyWin;
+      g.buyUntil = g.phase === 'freeze'
+        ? g.time + g.phaseT + buyWin
+        : g.time + Math.max(0, buyWin - Math.max(0, fullRound - g.roundClock));
+    }
 
     const isV2 = s.v === 2;
     const pById = this._playerById;
@@ -4081,7 +4109,16 @@ export class MultiplayerManager {
     g.time = s.tm; g.round = s.rnd; g.phase = s.ph; g.freeze = !!s.frz; g.phaseT = s.pt; g.roundClock = s.rc;
     g.scores.CT = s.sc[0]; g.scores.T = s.sc[1];
     g.lossStreak.CT = s.ls[0]; g.lossStreak.T = s.ls[1];
-    g.buyUntil = g.phase === 'freeze' ? g.time + g.phaseT + 20 : g.time + Math.max(0, 20 - (115 - g.roundClock));
+    {
+      const isAim = g.map?.mode === 'aim';
+      const buyWin = isAim ? ROUND.aimBuyTime : ROUND.buyTime;
+      const fullRound = isAim ? ROUND.aimRoundTime : ROUND.roundTime;
+      g.roundTime = fullRound;
+      g.buyTime = buyWin;
+      g.buyUntil = g.phase === 'freeze'
+        ? g.time + g.phaseT + buyWin
+        : g.time + Math.max(0, buyWin - Math.max(0, fullRound - g.roundClock));
+    }
     const seenIds = new Set();
     for (const d of s.pls) {
       const [id, peerId, name, team, isBot, alive, hp, ar, helm, kit, money, k, deaths, a, mvp, score, ping,

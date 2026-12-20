@@ -329,7 +329,7 @@ export class HUD {
       if (me.slot === 'c4' && g.phase === 'live') hint = g.map.inSite(me.pos) ? (isTouch ? '按住右侧 <b>安放C4</b> 或 <b>开火</b> 下包' : '按住 <b>E</b> 或 <b>左键</b> 安放炸弹') : '前往 <b>A</b> 或 <b>B</b> 包点安放炸弹';
       else if (me.team === 'CT' && planted && me.pos.distanceTo(g.bomb.pos) < 72 && me.defuseT === 0) hint = isTouch ? '按住右侧 <b>拆包</b> 按钮拆除炸弹' : '按住 <b>E</b> 拆除炸弹';
       else if (me.inv.c4 && g.phase === 'live' && g.map.inSite(me.pos)) hint = isTouch ? '按住 <b>安放C4</b> 下包' : '按住 <b>E</b> 安放炸弹 · 或按 <b>5</b> 切换 C4';
-      else if (g.phase === 'freeze' && g.round <= 1 && g.phaseT > ROUND.freeze - 6) hint = isTouch ? '点击左下 <b>🛒 商店</b> 买枪与换红皮/刀' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
+      else if (g.phase === 'freeze' && g.round <= 1 && g.phaseT > (g.map?.mode === 'aim' ? ROUND.aimFreeze : ROUND.freeze) - 6) hint = isTouch ? '点击左下 <b>🛒 商店</b> 买枪与换红皮/刀' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
       if (!hint) {
         this._lookT = (this._lookT || 0) - dt;
         if (this._lookT <= 0) { this._lookT = 0.08; this._lookIdx = g.lookDropped ? g.lookDropped(me) : -1; }
@@ -914,7 +914,8 @@ export class HUD {
   }
   renderBuyMoney() {
     const g = this.game;
-    const left = g.phase === 'freeze' ? g.phaseT + ROUND.buyTime : g.buyUntil - g.time;
+    const buyWin = g.buyTime || (g.map?.mode === 'aim' ? ROUND.aimBuyTime : ROUND.buyTime);
+    const left = g.phase === 'freeze' ? g.phaseT + buyWin : g.buyUntil - g.time;
     const e = $('.btime', this.buyEl); if (e) e.textContent = `剩余购买时间 ${Math.max(0, Math.ceil(left))} 秒`;
     const m = $('.bmoney', this.buyEl); if (m && m.textContent !== '$' + g.local.money) this.renderBuy();
     if (!g.canBuy(g.local)) this.toggleBuy(false);

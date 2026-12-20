@@ -34,6 +34,9 @@ export const ROUND = {
   defuseTime: 10,
   defuseKitTime: 5,
   buyTime: 20,
+  aimFreeze: 10,
+  aimRoundTime: 60,
+  aimBuyTime: 30,
   endDelay: 6,
   halfRounds: 12,      // MR12
   winRounds: 13,
@@ -243,7 +246,7 @@ export const WEAPONS = {
   mp9: {
     id: 'mp9', name: 'MP9', slot: 'primary', team: 'CT', price: 1250, reward: 600,
     dmg: 26, pen: 0.60, rangeMod: 0.87, rate: 0.07, mag: 30, reserve: 120, reload: 2.1, speed: 240, auto: true,
-    wallPen: 1.0, spread: { base: 0.0080, crouch: 0.0060, move: 0.028, jump: 0.22, fire: 0.0058, recover: 0.30 },
+    wallPen: 1.0, spread: { base: 0.0072, crouch: 0.0054, move: 0.015, jump: 0.095, fire: 0.0046, recover: 0.26 },
     recoil: CS2_PATTERNS.mp9,
     model: 'smg', sound: 'mp9', tracer: 3,
   },
