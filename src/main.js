@@ -248,6 +248,7 @@ function resize() {
   if (ar === '4:3') w = h * (4/3);
   else if (ar === '16:9') w = h * (16/9);
   else if (ar === '16:10') w = h * (16/10);
+  w = Math.round(w); h = Math.round(h);
 
   renderer.setSize(w, h, false);
   camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -289,6 +290,7 @@ function renderedResolutionText() {
   if (ar === '4:3') w = h * (4/3);
   else if (ar === '16:9') w = h * (16/9);
   else if (ar === '16:10') w = h * (16/10);
+  w = Math.round(w); h = Math.round(h);
   return `${Math.round(w * pr)} × ${Math.round(h * pr)} (${pct}%)`;
 }
 function applyDpr() {
@@ -2815,7 +2817,7 @@ let lastPlayAvgFrameMs = 0, lastPlayWorkMs = 0, lastPlayPresentHz = 0;
 let drsLastChangeAt = 0, drsBadStreak = 0, drsGoodStreak = 0, drsUpCount = 0, drsBouncedUntil = 0, drsLastUpAt = 0;
 
 function computeFrameStats() {
-  const nativeMaxHz = isNativeApp() ? Math.max(60, Number(window.__nativeHost?.maxHz) || 120) : 60;
+  const nativeMaxHz = isNativeApp() ? Math.max(60, Number(window.__nativeHost?.displayMaxHz) || Number(window.__nativeHost?.maxHz) || 120) : 60;
   const refHz = isWindows
     ? Math.max(60, rafPeakHz || rafNativeHz || 60)
     : Math.max(60, isNativeApp() ? nativeMaxHz : (rafNativeHz || 60));
@@ -2864,6 +2866,7 @@ function getLagDiagnosis() {
     extrapPct: netMgr.extrapPct || 0,
     version: ver,
     isNativeApp: isNativeApp(),
+    nativeBuild: isNativeApp() ? (Number(window.__nativeHost?.nativeBuild) || 1) : 0,
     hasNativeBridge: Boolean(window.__nativeHost?.netBridge?.directTurnPort),
     physIf: window.__nativeHost?.netBridge?.physIf || '',
   });
@@ -3043,8 +3046,7 @@ function renderStep(now) {
   }
   _lastDrawCalls = dc;
   _lastTris = tri;
-  // 主动 flush WebGL 命令队列仅用于原生 macOS Metal 桌面端，避免 Safari/iPad ANGLE 额外同步切片开销
-  if (isNativeApp()) glCtx?.flush?.();
+  // WebKit 原生 rAF 在 prepareForDisplay 阶段统一提交一次 Metal 命令缓冲，避免主动 flush() 触发 ANGLE-Metal 双重提交开销
   privAssist.renderESP(game, camera, world, dt, state);
   updateAllyMarkers(dt);
   updateClickHint();

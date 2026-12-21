@@ -1072,6 +1072,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var updateTestDownloadedVersion: String?
     private var cachedBridgeLocalIpsJS = "[]"
     private var cachedBridgeMaxHz = 120
+    private var requestedTargetFps: Int = 120
 
     private let botBrainQueue = DispatchQueue(label: "com.defusal.botbrain", qos: .utility)
     private lazy var botBrainURL: URL = {
@@ -1163,6 +1164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.05, alpha: 1.0)
+        window.isOpaque = !isSelfTest
         window.collectionBehavior = headlessTest ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle] : [.fullScreenPrimary, .managed]
         window.minSize = NSSize(width: 960, height: 600)
         window.acceptsMouseMovedEvents = true
@@ -1179,7 +1181,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
         webView.allowsLinkPreview = false
-        webView.setValue(false, forKey: "drawsBackground")
+        webView.wantsLayer = true
+        if !isSelfTest {
+            webView.layer?.isOpaque = true
+        }
 
         window.contentView?.addSubview(webView)
         setupMouseDisplayLink()
@@ -1495,6 +1500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           platform: 'macos-arm64',
           highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
           displayMaxHz: \(cachedBridgeMaxHz),
+          nativeBuild: 2,
           presentHz: \(String(format: "%.1f", livePresentHz)),
           localIps: \(cachedBridgeLocalIpsJS),
           netBridge: \(netBridgeLit),
@@ -1684,37 +1690,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         } catch { }
     }
 
-    // 使用与屏幕硬件 ProMotion VSync 同步的 CADisplayLink 批量投递 1000Hz HID 鼠标增量，
-    // 将跨进程 IPC 调用从 1000 次/秒降至 120 次/秒并消除帧间相位抖动
+    // 使用与屏幕硬件 ProMotion VSync 同步的 CADisplayLink 锁定 120Hz 刷新率档位（防止低电量电池模式下被系统降频至 80/96Hz），
+    // 并同步批量投递 1000Hz HID 鼠标增量（将跨进程 IPC 调用从 1000 次/秒降至 120 次/秒并消除帧间相位抖动）
     private func setupMouseDisplayLink() {
         if #available(macOS 14.0, *) {
             let dl = window.displayLink(target: self, selector: #selector(onMouseDisplayLink(_:)))
-            let maxHz = Float(max(120, window.screen?.maximumFramesPerSecond ?? 120))
-            dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: maxHz, preferred: maxHz)
             dl.isPaused = true
             dl.add(to: .main, forMode: .common)
             displayLinkObj = dl
         }
+        updateDisplayLinkRate()
     }
 
-    private func setMouseSyncActive(_ active: Bool) {
-        if #available(macOS 14.0, *) {
-            if let dl = displayLinkObj as? CADisplayLink {
-                let maxHz = Float(max(120, window?.screen?.maximumFramesPerSecond ?? 120))
-                dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: maxHz, preferred: maxHz)
-                dl.isPaused = !active
-                return
-            }
+    private func updateDisplayLinkRate() {
+        let wantHigh = (requestedTargetFps == 0 || requestedTargetFps >= 90)
+        let active = !isSelfTest && !isUpdateSelfTest && !isNetSelfTest
+            && !windowPausedForPresent
+            && !(window?.isMiniaturized ?? false)
+            && !NSApp.isHidden
+            && (mouseCaptured || (NSApp.isActive && wantHigh))
+        if #available(macOS 14.0, *), let dl = displayLinkObj as? CADisplayLink {
+            let screenMax = Float(max(120, window?.screen?.maximumFramesPerSecond ?? 120))
+            let pref = wantHigh ? screenMax : min(screenMax, Float(max(60, requestedTargetFps)))
+            let minHz: Float = wantHigh ? screenMax : 60
+            dl.preferredFrameRateRange = CAFrameRateRange(minimum: minHz, maximum: screenMax, preferred: pref)
+            dl.isPaused = !active
+            return
         }
         fallbackMouseTimer?.cancel()
         fallbackMouseTimer = nil
-        if active {
+        if mouseCaptured && active {
             let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
             t.schedule(deadline: .now(), repeating: .microseconds(8333), leeway: .nanoseconds(0))
             t.setEventHandler { [weak self] in self?.flushPendingMouseDelta() }
             t.resume()
             fallbackMouseTimer = t
         }
+    }
+
+    private func setMouseSyncActive(_ active: Bool) {
+        updateDisplayLinkRate()
     }
 
     @objc private func onMouseDisplayLink(_ sender: AnyObject) {
@@ -1824,12 +1839,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "fullscreen":
             window?.toggleFullScreen(nil)
         case "fps":
-            if #available(macOS 14.0, *), let dl = displayLinkObj as? CADisplayLink {
-                let req = (dict["value"] as? NSNumber)?.intValue ?? 120
-                let screenMax = Float(max(120, window?.screen?.maximumFramesPerSecond ?? 120))
-                let pref = req > 0 ? min(screenMax, Float(max(60, req))) : screenMax
-                dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: screenMax, preferred: pref)
-            }
+            let req = (dict["value"] as? NSNumber)?.intValue ?? 120
+            requestedTargetFps = req
+            updateDisplayLinkRate()
         case "applyUpdate":
             applyPendingUpdate()
         case "checkUpdate":
@@ -2225,7 +2237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: - Window & App Lifecycle Safety（切后台/失焦/退出必释放鼠标锁定；联机房主自动切入原生后台时钟）
     func windowDidChangeScreen(_ notification: Notification) {
-        if mouseCaptured { setMouseSyncActive(true) }
+        updateDisplayLinkRate()
     }
     func windowDidChangeOcclusionState(_ notification: Notification) {
         if isSelfTest { return }
@@ -2233,42 +2245,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let paused = isOccluded || (window?.isMiniaturized ?? false) || NSApp.isHidden
         windowPausedForPresent = paused
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(\(paused ? "true" : "false"));", completionHandler: nil)
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func windowDidBecomeKey(_ notification: Notification) {
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func windowDidResignKey(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func windowWillMiniaturize(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
         windowPausedForPresent = true
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(true);", completionHandler: nil)
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func windowDidDeminiaturize(_ notification: Notification) {
         windowPausedForPresent = false
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(false);", completionHandler: nil)
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func applicationDidHide(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
         windowPausedForPresent = true
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(true);", completionHandler: nil)
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func applicationDidUnhide(_ notification: Notification) {
         windowPausedForPresent = false
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(false);", completionHandler: nil)
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func applicationDidResignActive(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
+        updateDisplayLinkRate()
         syncNativeBgHostTimer()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

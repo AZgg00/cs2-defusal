@@ -37,6 +37,8 @@ export function diagnoseLag(sample = {}) {
   const interpMs = Number(sample.interpMs) || 0;
   const extrapPct = Number(sample.extrapPct) || 0;
   const version = String(sample.version || 'dev');
+  const isNativeApp = !!sample.isNativeApp;
+  const nativeBuild = Number(sample.nativeBuild) || 0;
   const hasNativeBridge = !!sample.hasNativeBridge;
   const physIf = String(sample.physIf || '');
 
@@ -56,9 +58,10 @@ export function diagnoseLag(sample = {}) {
     ? `路线 ${routeLabel || '未知'} · Ping ${pingMs}ms · 抖动 ±${jitterMs}ms · 快照 ${snapHz || '-'}Hz · 插值 ${interpMs}ms · 外推 ${extrapPct}%`
     : '当前为单机离线模式';
 
+  const nativeTag = (isNativeApp && nativeBuild > 0) ? ` 原生壳=v${nativeBuild}` : '';
   const reportLines = [
     `[DEFUSAL 卡顿诊断报告] 版本=${version} 身份=${roleLabel}`,
-    `平台=${isWindows ? 'Windows' : 'Other'} GPU档位=${winGpuTier} 显卡=${gpuRenderer || '未知'} 画质=${quality || '-'} DRS=${Math.round(drsScale * 100)}% 免代理桥=${bridgeLabel}`,
+    `平台=${isWindows ? 'Windows' : 'Other'} GPU档位=${winGpuTier} 显卡=${gpuRenderer || '未知'} 画质=${quality || '-'} DRS=${Math.round(drsScale * 100)}% 免代理桥=${bridgeLabel}${nativeTag}`,
     `渲染: ${renderSummary} · CPU耗时=${avgWorkMs.toFixed(2)}ms`,
     `网络: ${netSummary}`,
   ];
@@ -99,13 +102,16 @@ export function diagnoseLag(sample = {}) {
     const renderWarn = compositorDropWarn || highHzWarn || (fps > 0 && fps < 58) || p95FrameMs >= 22;
     const netWarn = connected && (pingMs >= 55 || jitterMs >= 9 || isRelay);
 
-    const renderAdvice = gpuSupersample
+    let renderAdvice = gpuSupersample
       ? `CPU 仅耗时 ${avgWorkMs.toFixed(2)}ms，掉帧来自 ${Math.round(resScale * 100)}% 超采样像素填充过重；切回「100% 原生满清」即可保持 Retina 物理清晰度并稳定 120 FPS。`
       : (compositorDropBad || compositorDropWarn)
         ? 'JS 主循环虽在 120Hz，但全屏高分 Retina 像素填充过重导致 GPU 实际呈帧偏低：可将渲染分辨率降至 85% 或画质切到「均衡/竞技」即可满帧。'
         : (highHzBad || highHzWarn)
           ? '本地 120Hz 未能稳满帧：建议插电避免电池降频，并将画质切到「均衡」或将渲染分辨率降至 85%~100%。'
           : '问题不在网络：请确认 Chrome/Edge 开启了硬件加速、笔记本插电且未省电，并将画质调低或渲染分辨率降到 75%。';
+    if (!gpuSupersample && isNativeApp && nativeBuild > 0 && nativeBuild < 2 && (highHzBad || highHzWarn || compositorDropBad || compositorDropWarn)) {
+      renderAdvice += ' 检测到当前运行的是旧版原生壳（热更仅更新网页内核），请改用最新构建的 dist/爆破行动.app 或重新安装最新 DMG 以启用 ProMotion 120Hz 锁定与不透明硬件直出优化。';
+    }
 
     let netAdvice = '尽量双方关闭代理走直连，或改用同一 Wi-Fi / 5G 热点联机。';
     if (isTcpRelay) {

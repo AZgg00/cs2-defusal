@@ -47,11 +47,13 @@ export class Effects {
       this.freeTracers.push(m);
     }
 
-    // 固定 2 盏动态点光源常驻场景（1 盏瞬时火光 + 1 盏燃烧区域光），防止 NUM_POINT_LIGHTS 变化触发全场景着色器重编译卡顿
-    const flashL = new THREE.PointLight(0xffb060, 0, 320, 2); flashL.userData.t = 0; scene.add(flashL);
-    const fireL = new THREE.PointLight(0xff7a30, 0, 480, 2); fireL.userData.t = 0; scene.add(fireL);
-    this.lights.push(flashL);
-    this.fireLight = fireL;
+    // 固定 1 盏共享动态点光源常驻场景（火光优先、空闲供燃烧区域复用），NUM_POINT_LIGHTS 减半且零着色器重编译
+    const dynL = new THREE.PointLight(0xffb060, 0, 480, 2);
+    dynL.userData.t = 0;
+    dynL.userData.frameActive = false;
+    scene.add(dynL);
+    this.lights.push(dynL);
+    this.fireLight = dynL;
   }
 
   warmupForCompile() {
@@ -116,6 +118,7 @@ export class Effects {
 
   flashLight(pos, intensity = 30000, dur = 0.05) {
     const l = this.lights[0];
+    l.color.setHex(0xffb060);
     l.position.copy(pos); l.intensity = intensity; l.userData.t = dur; l.userData.i = intensity; l.userData.d = dur;
   }
 
@@ -298,10 +301,18 @@ export class Effects {
       t.m.scale.z = Math.max(1, h - tail);
     }
     for (const l of this.lights) {
-      if (l.userData.t > 0) { l.userData.t -= dt; l.intensity = l.userData.i * Math.max(0, l.userData.t / l.userData.d); if (l.userData.t <= 0) l.intensity = 0; }
+      if (l.userData.t > 0) {
+        l.userData.t -= dt;
+        l.intensity = l.userData.i * Math.max(0, l.userData.t / l.userData.d);
+        if (l.userData.t <= 0) {
+          l.userData.t = 0;
+          if (!l.userData.frameActive) l.intensity = 0;
+        }
+      } else if (!l.userData.frameActive && l.intensity > 0) {
+        l.intensity = 0;
+      }
+      l.userData.frameActive = false;
     }
-    if (this.fireLight.userData.frameActive) this.fireLight.userData.frameActive = false;
-    else if (this.fireLight.intensity > 0) this.fireLight.intensity = 0;
   }
 
   clearRound() {
@@ -309,6 +320,8 @@ export class Effects {
     this.bloods.count = 0; this.bloodIdx = 0; this.bloods.instanceMatrix.needsUpdate = true;
     if (this.pendingBlood) this.pendingBlood.length = 0;
     if (this.pendingPools) this.pendingPools.length = 0;
+    this.fireLight.userData.t = 0;
+    this.fireLight.userData.frameActive = false;
     this.fireLight.intensity = 0;
   }
 }
@@ -426,9 +439,12 @@ export class FireArea {
     }
     if (this.effects?.fireLight) {
       const fl = this.effects.fireLight;
-      fl.position.set(this.pos.x, this.pos.y + 40, this.pos.z);
-      fl.intensity = 1.8e5 * fade * (0.85 + Math.random() * 0.3);
-      fl.userData.frameActive = true;
+      if (!(fl.userData.t > 0)) {
+        fl.color?.setHex?.(0xff7a30);
+        fl.position.set(this.pos.x, this.pos.y + 40, this.pos.z);
+        fl.intensity = 1.8e5 * fade * (0.85 + Math.random() * 0.3);
+        fl.userData.frameActive = true;
+      }
     }
     return this.t < this.life;
   }
