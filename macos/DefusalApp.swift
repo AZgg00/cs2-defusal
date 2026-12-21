@@ -1027,6 +1027,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var bgHostTimer: DispatchSourceTimer?
     private var bgTickInFlight = false
     private var bgTickSentAt: TimeInterval = 0
+    private var presentHzTimer: DispatchSourceTimer?
+    private var lastPresentCount: Int = -1
+    private var lastPresentAt: TimeInterval = 0
+    private var livePresentHz: Double = 0
+    private var windowPausedForPresent = false
     private let isSelfTest = CommandLine.arguments.contains("--self-test")
     private let isNetSelfTest = CommandLine.arguments.contains("--self-test-net")
     private let updateTestDir = AppDelegate.argValue("--self-test-update-dir")
@@ -1470,6 +1475,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           platform: 'macos-arm64',
           highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
           displayMaxHz: \(cachedBridgeMaxHz),
+          presentHz: \(String(format: "%.1f", livePresentHz)),
           localIps: \(cachedBridgeLocalIpsJS),
           netBridge: \(netBridgeLit),
           appVersion: '\(safeVer)',
@@ -1894,6 +1900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        startPresentHzMonitor()
         if isNetSelfTest {
             runNetSelfTestJS()
             return
@@ -2142,6 +2149,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    private func startPresentHzMonitor() {
+        presentHzTimer?.cancel()
+        presentHzTimer = nil
+        lastPresentCount = -1
+        lastPresentAt = 0
+        guard let wv = webView else { return }
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        t.setEventHandler { [weak self, weak wv] in
+            guard let self = self, let wv = wv else { return }
+            if self.windowPausedForPresent || (self.window?.isMiniaturized ?? false) || NSApp.isHidden {
+                self.lastPresentCount = -1
+                self.lastPresentAt = 0
+                return
+            }
+            guard let cur = wv.value(forKey: "_countOfUpdatesWithLayerChanges") as? Int else { return }
+            let now = CACurrentMediaTime()
+            if self.lastPresentCount >= 0 && self.lastPresentAt > 0 && cur >= self.lastPresentCount {
+                let dt = now - self.lastPresentAt
+                if dt >= 0.4 {
+                    let hz = Double(cur - self.lastPresentCount) / dt
+                    if hz >= 0 && hz <= 500 {
+                        self.livePresentHz = hz
+                        let jsVal = String(format: "%.1f", hz)
+                        wv.evaluateJavaScript("if(window.__nativeHost){window.__nativeHost.presentHz=\(jsVal);}", completionHandler: nil)
+                    }
+                }
+            }
+            self.lastPresentCount = cur
+            self.lastPresentAt = now
+        }
+        t.resume()
+        presentHzTimer = t
+    }
+
     // MARK: - Window & App Lifecycle Safety（切后台/失焦/退出必释放鼠标锁定；联机房主自动切入原生后台时钟）
     func windowDidChangeScreen(_ notification: Notification) {
         if mouseCaptured { setMouseSyncActive(true) }
@@ -2150,6 +2192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if isSelfTest { return }
         let isOccluded = !(window?.occlusionState.contains(.visible) ?? true)
         let paused = isOccluded || (window?.isMiniaturized ?? false) || NSApp.isHidden
+        windowPausedForPresent = paused
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(\(paused ? "true" : "false"));", completionHandler: nil)
         syncNativeBgHostTimer()
     }
@@ -2162,19 +2205,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
     func windowWillMiniaturize(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
+        windowPausedForPresent = true
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(true);", completionHandler: nil)
         syncNativeBgHostTimer()
     }
     func windowDidDeminiaturize(_ notification: Notification) {
+        windowPausedForPresent = false
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(false);", completionHandler: nil)
         syncNativeBgHostTimer()
     }
     func applicationDidHide(_ notification: Notification) {
         if mouseCaptured { setMouseCaptured(false) }
+        windowPausedForPresent = true
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(true);", completionHandler: nil)
         syncNativeBgHostTimer()
     }
     func applicationDidUnhide(_ notification: Notification) {
+        windowPausedForPresent = false
         webView?.evaluateJavaScript("window.__onNativePauseRender&&window.__onNativePauseRender(false);", completionHandler: nil)
         syncNativeBgHostTimer()
     }
@@ -2189,6 +2236,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return true
     }
     func applicationWillTerminate(_ notification: Notification) {
+        presentHzTimer?.cancel()
+        presentHzTimer = nil
         bgHostTimer?.cancel()
         bgHostTimer = nil
         fallbackMouseTimer?.cancel()

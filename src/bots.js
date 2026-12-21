@@ -109,11 +109,11 @@ const REDLINE_SPOTS = {
 };
 
 export const SKILL = {
-  easy:   { reaction: [0.62, 1.02], smooth: 5.5, maxTurn: 240, err: 7.2,  errFloor: 2.6,  errDecay: 1.4, head: 0.08, spray: 0.22, fov: 64, strafe: 0.10, burstPause: [0.44, 0.30], semiGap: 0.34, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.18, preAimCut: 1.00, tacticalPivot: 0 },
-  normal: { reaction: [0.36, 0.58], smooth: 9.0, maxTurn: 420, err: 3.8,  errFloor: 1.15, errDecay: 2.3, head: 0.28, spray: 0.52, fov: 78, strafe: 0.38, burstPause: [0.34, 0.22], semiGap: 0.24, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.40, preAimCut: 0.85, tacticalPivot: 0.45 },
-  hard:   { reaction: [0.20, 0.34], smooth: 14,  maxTurn: 680, err: 1.9,  errFloor: 0.42, errDecay: 3.4, head: 0.50, spray: 0.78, fov: 88, strafe: 0.72, burstPause: [0.26, 0.16], semiGap: 0.17, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.65, preAimCut: 0.72, tacticalPivot: 0.75 },
-  master: { reaction: [0.13, 0.22], smooth: 18,  maxTurn: 880, err: 1.05, errFloor: 0.16, errDecay: 4.4, head: 0.66, spray: 0.90, fov: 93, strafe: 0.88, burstPause: [0.22, 0.13], semiGap: 0.14, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.85, preAimCut: 0.66, tacticalPivot: 0.90 },
-  expert: { reaction: [0.10, 0.17], smooth: 21,  maxTurn: 1020,err: 0.75, errFloor: 0.08, errDecay: 5.0, head: 0.74, spray: 0.94, fov: 96, strafe: 0.95, burstPause: [0.19, 0.11], semiGap: 0.12, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.95, preAimCut: 0.62, tacticalPivot: 0.95 },
+  easy:   { reaction: [0.62, 1.02], smooth: 5.5, maxTurn: 240, err: 7.2,  errFloor: 2.6,  errDecay: 1.4, head: 0.08, spray: 0.22, fov: 64, strafe: 0.10, burstPause: [0.44, 0.30], semiGap: 0.34, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.18, preAimCut: 1.00, tacticalPivot: 0,    peekTech: 0 },
+  normal: { reaction: [0.36, 0.58], smooth: 9.0, maxTurn: 420, err: 3.8,  errFloor: 1.15, errDecay: 2.3, head: 0.28, spray: 0.52, fov: 78, strafe: 0.38, burstPause: [0.34, 0.22], semiGap: 0.24, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.40, preAimCut: 0.85, tacticalPivot: 0.45, peekTech: 0.45 },
+  hard:   { reaction: [0.20, 0.34], smooth: 14,  maxTurn: 680, err: 1.9,  errFloor: 0.42, errDecay: 3.4, head: 0.50, spray: 0.78, fov: 88, strafe: 0.72, burstPause: [0.26, 0.16], semiGap: 0.17, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.65, preAimCut: 0.72, tacticalPivot: 0.75, peekTech: 0.85 },
+  master: { reaction: [0.13, 0.22], smooth: 18,  maxTurn: 880, err: 1.05, errFloor: 0.16, errDecay: 4.4, head: 0.66, spray: 0.90, fov: 93, strafe: 0.88, burstPause: [0.22, 0.13], semiGap: 0.14, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.85, preAimCut: 0.66, tacticalPivot: 0.90, peekTech: 0.95 },
+  expert: { reaction: [0.10, 0.17], smooth: 21,  maxTurn: 1020,err: 0.75, errFloor: 0.08, errDecay: 5.0, head: 0.74, spray: 0.94, fov: 96, strafe: 0.95, burstPause: [0.19, 0.11], semiGap: 0.12, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.95, preAimCut: 0.62, tacticalPivot: 0.95, peekTech: 1.00 },
 };
 
 // 6 套均衡 CS2 团队战术：前 2 个槽位严格对称覆盖 A_long / A_short / B_rush / Mid_to_B（2v2 也全路线多样化）
@@ -413,6 +413,13 @@ export class BotBrain {
     this.unstick = 0; this._failCount = 0; this._hopUntil = 0;
     this._boostUntil = 0; this._boostCooldown = 0;
     this.jiggle = 0; this.jiggleT = 0;
+    this.combatStyle = 'adadPeek';
+    this.combatStyleUntil = 0;
+    this.peekPhase = 'strafe';
+    this.peekPhaseT = 0;
+    this.peekDir = ((this.p?.id || 0) & 1) ? 1 : -1;
+    this.crouchFight = false;
+    this.crouchUntil = 0;
     this.burst = 0; this.pauseUntil = 0;
     this.thinkT = ((this.p?.id || 0) * 0.017) % 0.09;
     this.hold = this.hold || null; this.route = this.route || null; this.spotKey = this.spotKey || ''; this.stage = 0;
@@ -470,7 +477,7 @@ export class BotBrain {
     const t = this.target;
     if (t && t.alive && !blind) {
       const eye = p.eyePos(_a);
-      const hScale = (!t.isBot && this._aimHeightScale) ? this._aimHeightScale : 1.0;
+      const hScale = this._aimHeightScale || 1.0;
       const aimP = this.aimHead ? headPos(t, _b) : _b.set(t.pos.x, t.pos.y + t.height * 0.68 * hScale, t.pos.z);
       const dx = aimP.x - eye.x, dy = aimP.y - eye.y, dz = aimP.z - eye.z;
       const dist = Math.hypot(dx, dy, dz);
@@ -512,29 +519,96 @@ export class BotBrain {
         if (dist < 68) { if (dist < 48) cmd.attack2 = true; else cmd.attack = true; }
       } else {
         wantStop = true;
-        // 急停反跑 (Counter-Strafe)：仅困难及以上难度触发
         const spd = p.speed2D();
-        if (this.skill.counterStrafe && spd > (w?.speed || 220) * 0.38 && dist > 260) {
-          moveDir = (this._brk || (this._brk = new THREE.Vector3())).set(-p.vel.x / spd, 0, -p.vel.z / spd);
-          wantStop = false;
-        } else if (this.skill.strafe > 0.35 && dist > 220) {
-          // 左右横移急停对枪 + 蹲射控枪
-          this.jiggleT -= dt;
-          if (this.jiggleT <= 0) {
-            this.jiggle = Math.random() < 0.42 ? 0 : (Math.random() < 0.5 ? -1 : 1);
-            this.jiggleT = 0.22 + Math.random() * 0.34;
+        const peekTech = this.skill.peekTech || 0;
+        const isSmgOrPistol = !!(w && (w.slot === 'secondary' || w.id === 'mp9' || w.id === 'mac10'));
+        if (peekTech > 0 && g.time >= this.combatStyleUntil) {
+          this.combatStyle = g.botLearner ? g.botLearner.pickCombatStyle(g.map?.id, w, dist, this.diff) : 'adadPeek';
+          this.combatStyleUntil = g.time + 1.4 + Math.random() * 1.1;
+          this.peekPhase = 'strafe';
+          this.peekPhaseT = this.combatStyle === 'jigglePeek' ? (0.13 + Math.random() * 0.07)
+            : this.combatStyle === 'wideSwing' ? (0.32 + Math.random() * 0.20)
+            : (0.16 + Math.random() * 0.12);
+        }
+        const style = peekTech > 0 ? (this.combatStyle || 'adadPeek') : 'basic';
+        let allowRunGun = false;
+
+        if (style === 'basic') {
+          if (this.skill.strafe > 0.35 && dist > 220) {
+            this.jiggleT -= dt;
+            if (this.jiggleT <= 0) {
+              this.jiggle = Math.random() < 0.42 ? 0 : (Math.random() < 0.5 ? -1 : 1);
+              this.jiggleT = 0.22 + Math.random() * 0.34;
+            }
+            if (this.jiggle && (!cmd.attack || isSmgOrPistol || dist < 420)) {
+              moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * this.jiggle, 0, -Math.sin(p.yaw) * this.jiggle);
+            }
           }
-          if (this.jiggle && (!cmd.attack || (w && w.slot === 'secondary') || dist < 420)) {
-            moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * this.jiggle, 0, -Math.sin(p.yaw) * this.jiggle);
+        } else if (style === 'crouchCommit') {
+          const canCrouch = this.skill.crouchSpray || (peekTech >= 0.4 && Math.random() < peekTech);
+          if (this.crouchFight && g.time >= this.crouchUntil) {
+            this.crouchFight = false;
+            this.peekPhase = 'strafe';
+            this.peekPhaseT = 0.18 + Math.random() * 0.10;
+            this.peekDir = this._safeStrafeDir(-this.peekDir);
+          } else if (!this.crouchFight && canCrouch && dist > 220 && dist < 1250 && w && (w.auto || this.burst >= 1)) {
+            if (this.burst >= 1 || g.time >= this.reactAt) {
+              this.crouchFight = true;
+              this.crouchUntil = g.time + 0.9 + Math.random() * 0.6;
+            }
+          }
+          if (this.crouchFight) {
+            cmd.duck = true;
+            const dSign = this._safeStrafeDir(this.peekDir);
+            moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * dSign, 0, -Math.sin(p.yaw) * dSign);
+            wantStop = false;
+          } else if (dist > 200) {
+            const dSign = this._safeStrafeDir(this.peekDir);
+            moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * dSign, 0, -Math.sin(p.yaw) * dSign);
+            wantStop = false;
+          }
+        } else {
+          // adadPeek / jigglePeek / wideSwing — 真实 CS2 左右晃身 + 急停反拉 + 墙体避障防蹭墙
+          this.peekPhaseT -= dt;
+          if (this.peekPhaseT <= 0) {
+            if (this.peekPhase === 'strafe') {
+              this.peekPhase = 'brake';
+              this.peekPhaseT = style === 'jigglePeek' ? (0.12 + Math.random() * 0.08)
+                : style === 'wideSwing' ? (0.18 + Math.random() * 0.12)
+                : (0.16 + Math.random() * 0.12);
+            } else {
+              this.peekPhase = 'strafe';
+              this.peekDir = this._safeStrafeDir(-this.peekDir);
+              this.peekPhaseT = style === 'jigglePeek' ? (0.13 + Math.random() * 0.07)
+                : style === 'wideSwing' ? (0.32 + Math.random() * 0.20)
+                : (0.16 + Math.random() * 0.12);
+            }
+          }
+          if (style === 'wideSwing' && isSmgOrPistol && dist < 550) {
+            allowRunGun = true;
+            const dSign = this._safeStrafeDir(this.peekDir);
+            moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * dSign, 0, -Math.sin(p.yaw) * dSign);
+            wantStop = false;
+          } else if (this.peekPhase === 'strafe' && dist > 180) {
+            const dSign = this._safeStrafeDir(this.peekDir);
+            moveDir = (this._jig || (this._jig = new THREE.Vector3())).set(Math.cos(p.yaw) * dSign, 0, -Math.sin(p.yaw) * dSign);
+            wantStop = false;
+          } else if (spd > (w?.speed || 220) * 0.35 && dist > 220 && (this.skill.counterStrafe || peekTech >= 0.45)) {
+            moveDir = (this._brk || (this._brk = new THREE.Vector3())).set(-p.vel.x / spd, 0, -p.vel.z / spd);
+            wantStop = false;
+          }
+          if (this.skill.crouchSpray && ((dist > 820 && w && w.auto && this.burst >= 2 && Math.random() < 0.035) || (p.health < 40 && dist > 450))) {
+            this.crouchFight = true;
+            this.crouchUntil = g.time + 0.9;
+          }
+          if (this.crouchFight) {
+            if (g.time < this.crouchUntil) cmd.duck = true;
+            else this.crouchFight = false;
           }
         }
-        if (this.skill.crouchSpray && ((dist > 820 && w && w.auto && this.burst >= 2 && Math.random() < 0.035) || (p.health < 40 && dist > 450))) {
-          this.crouchFight = true;
-        }
-        if (this.crouchFight) cmd.duck = true;
 
         if (ready && w && Math.sqrt(aimErr) < tol + (w.auto && this.burst > 0 ? 0.065 : 0)) {
-          const steady = spd < w.speed * 0.4 || dist < 380 || (!w.auto && w.slot === 'secondary' && spd < 165);
+          const steady = allowRunGun || spd < w.speed * 0.4 || dist < 380 || (!w.auto && w.slot === 'secondary' && spd < 165);
           if (steady || dist < 520) {
             if (w.auto) {
               const maxBurst = dist > 1650 ? 2 + (Math.random() * 2 | 0) : dist > 920 ? 4 + (Math.random() * 4 | 0) : (this.diff === 'easy' ? 4 + (Math.random() * 3 | 0) : 30);
@@ -752,6 +826,13 @@ export class BotBrain {
     return cmd;
   }
 
+  _safeStrafeDir(dirSign = 1) {
+    const g = this.game, p = this.p;
+    const rx = Math.cos(p.yaw) * dirSign, rz = -Math.sin(p.yaw) * dirSign;
+    if (g.world?.raycast(p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 42)) return -dirSign;
+    return dirSign;
+  }
+
   _pickOpenSide(dir) {
     const g = this.game, p = this.p;
     const rx = -dir.z, rz = dir.x;
@@ -908,12 +989,24 @@ export class BotBrain {
         const r = sk.reaction[0] + Math.random() * (sk.reaction[1] - sk.reaction[0]);
         const dir = _pDir.subVectors(best.pos, p.pos).normalize();
         const off = 1 - Math.max(0, dir.dot(fwd));
-        const bonus = (!best.isBot && g.botLearner)
+        const bonus = g.botLearner
           ? g.botLearner.getCombatBonus(g.map?.id, p.pos, best, off < 0.18, this.diff)
           : { reactionMul: 1, errMul: 1, errFloorMul: 1, headBonus: 0, sprayBonus: 0, aimHeightScale: 1 };
         this._aimHeightScale = bonus.aimHeightScale || 1;
         this._errFloorMul = bonus.errFloorMul ?? 1;
         this._sprayBonus = bonus.sprayBonus || 0;
+        if (g.botLearner) {
+          this.combatStyle = g.botLearner.pickCombatStyle(g.map?.id, p.activeWeapon(), p.pos.distanceTo(best.pos), this.diff);
+        } else {
+          this.combatStyle = 'adadPeek';
+        }
+        this.combatStyleUntil = g.time + 1.4 + Math.random() * 1.1;
+        this.peekPhase = 'strafe';
+        this.peekPhaseT = this.combatStyle === 'jigglePeek' ? (0.13 + Math.random() * 0.07)
+          : this.combatStyle === 'wideSwing' ? (0.32 + Math.random() * 0.20)
+          : (0.16 + Math.random() * 0.12);
+        this.crouchFight = false;
+        this.crouchUntil = 0;
         // 预瞄缩短反应比例按难度分级（简单不享预瞄加速，困难以上明显更快）
         const preCut = this.skill.preAimCut ?? 0.85;
         this.reactAt = g.time + r * (preCut + off * (1.5 - preCut)) * bonus.reactionMul;

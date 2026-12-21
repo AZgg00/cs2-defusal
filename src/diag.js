@@ -15,6 +15,7 @@ export function diagnoseLag(sample = {}) {
   const winGpuTier = sample.winGpuTier || 'dgpu';
   const gpuRenderer = String(sample.gpuRenderer || '').trim();
   const fps = Number(sample.fps) || 0;
+  const presentHz = Number(sample.presentHz) || 0;
   const avgFrameMs = Number(sample.avgFrameMs) || 0;
   const p95FrameMs = Number(sample.p95FrameMs) || 0;
   const avgWorkMs = Number(sample.avgWorkMs) || 0;
@@ -44,7 +45,8 @@ export function diagnoseLag(sample = {}) {
     ? `已启用(${physIf || 'en0'})`
     : (isWindows ? '无需(Windows直连)' : '未启用(网页版或旧App)');
 
-  const renderSummary = `帧率 ${fps || '-'} FPS · 均帧 ${avgFrameMs.toFixed(1)}ms · P95 ${p95FrameMs.toFixed(1)}ms · 卡帧率 ${hitchRatePct.toFixed(1)}% · GPU ${gpuLabel}${resText ? ` · ${resText}` : ''}`;
+  const presentTxt = presentHz > 0 ? ` · 屏幕实呈 ${presentHz.toFixed(0)}Hz` : '';
+  const renderSummary = `帧率 ${fps || '-'} FPS${presentTxt} · 均帧 ${avgFrameMs.toFixed(1)}ms · P95 ${p95FrameMs.toFixed(1)}ms · 卡帧率 ${hitchRatePct.toFixed(1)}% · GPU ${gpuLabel}${resText ? ` · ${resText}` : ''}`;
   const netSummary = connected
     ? `路线 ${routeLabel || '未知'} · Ping ${pingMs}ms · 抖动 ±${jitterMs}ms · 快照 ${snapHz || '-'}Hz · 插值 ${interpMs}ms · 外推 ${extrapPct}%`
     : '当前为单机离线模式';
@@ -68,7 +70,9 @@ export function diagnoseLag(sample = {}) {
     title = '渲染瓶颈：浏览器软件渲染（未开硬件加速）';
     advice = '请在 Chrome/Edge 打开「设置 → 系统」，开启“使用图形加速（硬件加速）”并彻底重启浏览器。';
   } else {
-    const renderBad = (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;
+    const compositorDropBad = presentHz > 0 && fps >= 90 && presentHz < fps * 0.80;
+    const compositorDropWarn = presentHz > 0 && fps >= 90 && presentHz < fps * 0.90;
+    const renderBad = compositorDropBad || (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;
     const netBad = connected && (
       pingMs >= 85 ||
       jitterMs >= 25 ||
@@ -81,8 +85,12 @@ export function diagnoseLag(sample = {}) {
         (isRelay && (pingMs >= 65 || jitterMs >= 10))
       ))
     );
-    const renderWarn = (fps > 0 && fps < 58) || p95FrameMs >= 22;
+    const renderWarn = compositorDropWarn || (fps > 0 && fps < 58) || p95FrameMs >= 22;
     const netWarn = connected && (pingMs >= 55 || jitterMs >= 9 || isRelay);
+
+    const renderAdvice = (compositorDropBad || compositorDropWarn)
+      ? 'JS 主循环虽在 120Hz，但全屏高分 Retina 像素填充过重导致 GPU 实际呈帧偏低：可将渲染分辨率降至 85% 或画质切到「均衡/竞技」即可满帧。'
+      : '问题不在网络：请确认 Chrome/Edge 开启了硬件加速、笔记本插电且未省电，并将画质调低或渲染分辨率降到 75%。';
 
     let netAdvice = '尽量双方关闭代理走直连，或改用同一 Wi-Fi / 5G 热点联机。';
     if (isTcpRelay) {
@@ -95,12 +103,12 @@ export function diagnoseLag(sample = {}) {
       code = 'both_bad';
       severity = 'bad';
       title = '双重瓶颈：显卡帧率偏低 + 网络延迟/抖动高';
-      advice = `先将画质切到「竞技」/ 75% 分辨率并确认浏览器已开启硬件加速；网络方面：${netAdvice}`;
+      advice = `先将画质切到「竞技」/ 75%~85% 分辨率减轻 GPU 填充；网络方面：${netAdvice}`;
     } else if (renderBad) {
       code = 'render_bad';
       severity = 'bad';
-      title = '渲染/设备瓶颈：掉帧或帧时间尖峰明显';
-      advice = '问题不在网络：请确认 Chrome/Edge 开启了硬件加速、笔记本插电且未省电，并将画质调低或渲染分辨率降到 75%。';
+      title = compositorDropBad ? '渲染瓶颈：全屏 GPU 实际呈帧低于 120Hz' : '渲染/设备瓶颈：掉帧或帧时间尖峰明显';
+      advice = renderAdvice;
     } else if (netBad) {
       code = 'net_bad';
       severity = 'bad';
@@ -109,8 +117,8 @@ export function diagnoseLag(sample = {}) {
     } else if (renderWarn) {
       code = 'render_warn';
       severity = 'warn';
-      title = '渲染轻度波动：帧率略低或偶发小卡帧';
-      advice = '可尝试将渲染分辨率调至 85%/75% 或画质切至「竞技」，并关闭浏览器多余后台标签页。';
+      title = compositorDropWarn ? '渲染轻度波动：GPU 实际呈帧略低于目标' : '渲染轻度波动：帧率略低或偶发小卡帧';
+      advice = renderAdvice;
     } else if (netWarn) {
       code = 'net_warn';
       severity = 'warn';

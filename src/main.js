@@ -243,6 +243,7 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h; camera.updateProjectionMatrix();
   vm.camera.aspect = camera.aspect; vm.camera.updateProjectionMatrix();
+  if (typeof syncAdaptiveQualityForPixels === 'function') syncAdaptiveQualityForPixels();
   if (composer) {
     const pr = renderer.getPixelRatio();
     composer.setSize(w, h);
@@ -287,23 +288,35 @@ function applyDpr() {
   renderer.setPixelRatio(Math.max(0.5, +(baseDpr * drsScale).toFixed(3)));
   resize();
 }
-function setupQuality() {
+let _lastHighPixelMed = null;
+function currentRenderedPixels() {
+  const pr = renderer.getPixelRatio();
+  const ar = settings.aspectRatio || 'native';
+  let w = innerWidth, h = innerHeight;
+  if (ar === '4:3') w = h * (4 / 3);
+  else if (ar === '16:9') w = h * (16 / 9);
+  else if (ar === '16:10') w = h * (16 / 10);
+  return Math.round(w * pr) * Math.round(h * pr);
+}
+function applyAdaptiveSurfaceQuality() {
   const q = settings.quality;
-  drsScale = 1;
-  baseDpr = computeTargetDpr();
-  renderer.setPixelRatio(baseDpr);
+  const pxCount = currentRenderedPixels();
+  const highPixelMed = !isWindows && !isTabletDevice && q === 'medium' && pxCount > 2_500_000;
+  _lastHighPixelMed = highPixelMed;
+  // 大屏 Retina 全屏（>250万像素）的均衡档关闭全场景 PMREM 立方体采样并切 4-tap PCFShadowMap，
+  // 武器/刀具 vm.scene 仍保留 100% IBL 金属高光反射；高画质与常规窗口尺寸保持完全不变
   const wantEnv = isWindows
     ? ((q === 'high' && winGpu.tier !== 'software') ? sceneEnvTex : null)
-    : (q === 'low' ? null : sceneEnvTex);
+    : (q === 'low' || highPixelMed ? null : sceneEnvTex);
   if (scene.environment !== wantEnv) {
     scene.environment = wantEnv;
-    hemiLight.intensity = wantEnv ? 0.78 : (isWindows ? 1.04 : 1.05);
+    hemiLight.intensity = wantEnv ? 0.78 : (isWindows || highPixelMed ? 1.04 : 1.05);
   }
   const wantShadowType = isWindows
     ? ((q === 'high' && winGpu.tier === 'dgpu') ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
     : isTabletDevice
       ? (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
-      : (q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
+      : (q === 'low' || highPixelMed ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
   if (renderer.shadowMap.type !== wantShadowType) {
     renderer.shadowMap.type = wantShadowType;
     scene.traverse(o => {
@@ -312,6 +325,19 @@ function setupQuality() {
       else o.material.needsUpdate = true;
     });
   }
+}
+function syncAdaptiveQualityForPixels() {
+  if (isWindows || isTabletDevice || settings.quality !== 'medium') return;
+  const highPixelMed = currentRenderedPixels() > 2_500_000;
+  if (_lastHighPixelMed !== null && highPixelMed === _lastHighPixelMed) return;
+  applyAdaptiveSurfaceQuality();
+}
+function setupQuality() {
+  const q = settings.quality;
+  drsScale = 1;
+  baseDpr = computeTargetDpr();
+  renderer.setPixelRatio(baseDpr);
+  applyAdaptiveSurfaceQuality();
   // iPad 移动端阴影降频+降滤波采样；Windows Chrome 按 GPU 档位控频；Mac 桌面版保持逐帧软阴影
   shadowInterval = isTabletDevice ? (q === 'low' ? 3 : 2) : (q === 'low' ? 2 : 1);
   const smSize = isWindows
@@ -1838,6 +1864,7 @@ function enterPlayingUI() {
   hud.toggleBoard(false);
   state = 'playing';
   menuCamera = false;
+  frameMsHead = 0; frameMsCount = 0;
   syncTouchUI();
   renderer.shadowMap.needsUpdate = true;
   syncBgHostTicker();
@@ -2014,7 +2041,7 @@ function settingsMenu(back) {
         <div class="seg" id="s-botadapt">${[[true, '开启（按难度封顶）'], [false, '关闭']].map(([k, l]) => `<button type="button" data-ba="${k}" class="${(s.botAdaptive !== false) === k ? 'on' : ''}">${l}</button>`).join('')}</div>
         <button type="button" class="bknife-btn" id="s-bot-reset" style="margin-left:10px">重置训练记忆</button>
       </div>
-      <div class="sub" id="s-bot-stats" style="margin:-2px 0 8px">当前「${bst.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${bst.totalRounds}</b> 回合（本图 ${bst.mapRounds} 回合）· 近期人机胜率 <b>${bst.recentWinRate}%</b> · 记忆高危点位 <b>${bst.hotspotCount}</b> 处 · 防退化回滚 <b>${bst.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。</div>`;
+      <div class="sub" id="s-bot-stats" style="margin:-2px 0 8px">当前「${bst.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${bst.totalRounds}</b> 回合（本图 ${bst.mapRounds} 回合）· 互练对枪 <b>${bst.selfPlayDuels || 0}</b> 次 · 近期人机胜率 <b>${bst.recentWinRate}%</b> · 偏好对枪技巧「<b>${bst.topCombatStyleLabel || '左右急停 Peek'}</b>」 · 高危点位 <b>${bst.hotspotCount}</b> 处 · 防退化回滚 <b>${bst.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。</div>`;
     })()}
     <h2 style="font-size:18px;margin-top:16px">📱 iPad 触屏与陀螺仪</h2>
     <div class="row"><label>下蹲按键模式</label><div class="seg" id="s-crouch">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-cm="${k}" class="${(s.crouchMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
@@ -2145,7 +2172,7 @@ function settingsMenu(back) {
     const stEl = $('#s-bot-stats');
     if (st && stEl) {
       const lvlTxt = st.uncapped ? `Lv.${st.level} / ∞ 无上限` : `Lv.${st.level} / ${st.maxLevel}`;
-      stEl.innerHTML = `已重置全部学习记忆！当前「${st.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${st.totalRounds}</b> 回合（本图 ${st.mapRounds} 回合）· 近期人机胜率 <b>${st.recentWinRate}%</b> · 记忆高危点位 <b>${st.hotspotCount}</b> 处 · 防退化回滚 <b>${st.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。`;
+      stEl.innerHTML = `已重置全部学习记忆！当前「${st.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${st.totalRounds}</b> 回合（本图 ${st.mapRounds} 回合）· 互练对枪 <b>${st.selfPlayDuels || 0}</b> 次 · 近期人机胜率 <b>${st.recentWinRate}%</b> · 偏好对枪技巧「<b>${st.topCombatStyleLabel || '左右急停 Peek'}</b>」 · 高危点位 <b>${st.hotspotCount}</b> 处 · 防退化回滚 <b>${st.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。`;
     }
   };
   m.querySelectorAll('#s-aimassist button').forEach(b => b.onclick = () => {
@@ -2731,7 +2758,7 @@ function updateSpotting(dt) {
 let last = performance.now(), fpsAcc = 0, fpsN = 0, lastRoundSeen = -1, frameCount = 0;
 let avgWorkMs = 1.5, avgFrameMs = 8.33, lastShadowAt = 0, rafPeakHz = 0;
 let lastRenderStepAt = performance.now(), lastSimStepAt = performance.now();
-const FRAME_RING_CAP = 90;
+const FRAME_RING_CAP = 180;
 const frameMsRing = new Float32Array(FRAME_RING_CAP);
 let frameMsHead = 0, frameMsCount = 0, lastCurFps = 0, lastP95FrameMs = 8.3, lastHitchRatePct = 0;
 let drsLastChangeAt = 0, drsBadStreak = 0, drsGoodStreak = 0, drsUpCount = 0, drsBouncedUntil = 0, drsLastUpAt = 0;
@@ -2761,6 +2788,7 @@ function getLagDiagnosis() {
     winGpuTier: winGpu.tier,
     gpuRenderer: winGpu.renderer,
     fps: lastCurFps || (avgFrameMs > 0 ? Math.round(1000 / avgFrameMs) : 0),
+    presentHz: isNativeApp() ? (Number(window.__nativeHost?.presentHz) || 0) : 0,
     avgFrameMs,
     p95FrameMs: fs.p95FrameMs,
     avgWorkMs,
@@ -2816,14 +2844,17 @@ function renderStep(now) {
   let dt = Math.min(0.05, Math.max(0.0005, rawDtMs / 1000)); last = now;
   frameCount++;
   const clampedMs = Math.min(120, Math.max(0.5, rawDtMs));
-  frameMsRing[frameMsHead] = clampedMs;
-  frameMsHead = (frameMsHead + 1) % FRAME_RING_CAP;
-  if (frameMsCount < FRAME_RING_CAP) frameMsCount++;
+  // 仅在对局游玩中采样帧间隔，防止按 Esc 暂停查看诊断报告时被静态暂停帧覆盖真实掉帧数据
+  if (state === 'playing') {
+    frameMsRing[frameMsHead] = clampedMs;
+    frameMsHead = (frameMsHead + 1) % FRAME_RING_CAP;
+    if (frameMsCount < FRAME_RING_CAP) frameMsCount++;
+  }
   avgFrameMs = avgFrameMs * 0.92 + (dt * 1000) * 0.08;
   fpsAcc += dt; fpsN++;
   if (fpsAcc > 0.45) {
     const curFps = Math.round(fpsN / fpsAcc);
-    lastCurFps = curFps;
+    if (state === 'playing' || !lastCurFps) lastCurFps = curFps;
     const ms = (fpsAcc * 1000 / Math.max(1, fpsN)).toFixed(1);
     const isLowCap = !isNativeApp() && !allowSoftwarePacer && (settings.targetFps ?? 120) >= 90 && rafNativeHz < 72 && curFps <= 64;
     const capTag = (isWindows && winGpu.tier === 'software')
@@ -2914,12 +2945,11 @@ function renderStep(now) {
           : 33;
         if (now - lastShadowAt >= winShadowMs) { renderer.shadowMap.needsUpdate = true; lastShadowAt = now; }
       } else {
+        // 120Hz 高刷（含 Mac 原生 ProMotion）使用 60Hz 动态阴影更新，GPU 阴影渲染开销减半且肉眼无损
         let effShadowInt = shadowInterval;
-        if (!isNativeApp()) {
-          if (game.phase === 'freeze' && frameCount > 4) effShadowInt = 8;
-          else if (rafNativeHz >= 85) effShadowInt = Math.max(2, shadowInterval);
-          else effShadowInt = (avgFrameMs > 17.8 || avgWorkMs > 8.5) ? Math.max(2, shadowInterval) : shadowInterval;
-        }
+        if (game.phase === 'freeze' && frameCount > 4) effShadowInt = isNativeApp() ? 6 : 8;
+        else if (rafNativeHz >= 85) effShadowInt = Math.max(2, shadowInterval);
+        else if (!isNativeApp()) effShadowInt = (avgFrameMs > 17.8 || avgWorkMs > 8.5) ? Math.max(2, shadowInterval) : shadowInterval;
         if (frameCount % effShadowInt === 0) renderer.shadowMap.needsUpdate = true;
       }
     }
@@ -3244,6 +3274,7 @@ window.__perf = () => {
     avgWorkMs: +avgWorkMs.toFixed(2), avgFrameMs: +avgFrameMs.toFixed(1), p95FrameMs: fs.p95FrameMs, hitchRatePct: fs.hitchRatePct,
     drsScale, resScale: settings.resScale, pixelRatio: renderer.getPixelRatio(),
     resText: renderedResolutionText(), fps: fpsEl.textContent, targetFps: settings.targetFps,
+    presentHz: isNativeApp() ? (Number(window.__nativeHost?.presentHz) || 0) : 0,
     pacerMode, rafNativeHz: +rafNativeHz.toFixed(1),
     isTablet: isTabletDevice, isWindows, winGpuTier: winGpu.tier, gpuRenderer: winGpu.renderer, isSafariWebKit, isIOSChrome, isIOSAltBrowser, isStandalonePWA, allowSoftwarePacer,
     shadowType: renderer.shadowMap.type, shadowSize: sun.shadow.mapSize.x, shadowInterval,

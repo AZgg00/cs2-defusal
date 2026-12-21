@@ -12,6 +12,13 @@
 const STORAGE_KEY = 'defusal-bot-brain-v1';
 
 export const DIFFICULTY_ORDER = Object.freeze(['easy', 'normal', 'hard', 'master', 'expert']);
+export const COMBAT_STYLES = Object.freeze(['adadPeek', 'crouchCommit', 'jigglePeek', 'wideSwing']);
+export const COMBAT_STYLE_LABELS = Object.freeze({
+  adadPeek: '左右急停 Peek',
+  crouchCommit: '蹲射压枪',
+  jigglePeek: '晃身小身位点射',
+  wideSwing: '大拉横移扫射',
+});
 
 export const DIFF_CAPS = Object.freeze({
   easy: {
@@ -25,38 +32,38 @@ export const DIFF_CAPS = Object.freeze({
   },
   normal: {
     label: '普通', maxLevel: 4, capRounds: 24, uncapped: false,
-    weightMin: 0.80, weightMax: 1.30,
-    reactionMulMin: 0.96, errMulMin: 0.95, errFloorMulMin: 0.92,
-    headBonusMax: 0.03, sprayBonusMax: 0.03,
-    allowDangerLook: false, maxHotspots: 0,
-    baseEpsilon: 0.30, laneScale: 0.22,
+    weightMin: 0.80, weightMax: 1.35,
+    reactionMulMin: 0.90, errMulMin: 0.88, errFloorMulMin: 0.85,
+    headBonusMax: 0.06, sprayBonusMax: 0.05,
+    allowDangerLook: true, maxHotspots: 6,
+    baseEpsilon: 0.28, laneScale: 0.24,
     nextDiff: 'hard',
   },
   hard: {
     label: '困难', maxLevel: 6, capRounds: 40, uncapped: false,
     weightMin: 0.70, weightMax: 1.55,
-    reactionMulMin: 0.91, errMulMin: 0.90, errFloorMulMin: 0.82,
-    headBonusMax: 0.06, sprayBonusMax: 0.05,
-    allowDangerLook: true, maxHotspots: 12,
-    baseEpsilon: 0.24, laneScale: 0.28,
+    reactionMulMin: 0.84, errMulMin: 0.82, errFloorMulMin: 0.72,
+    headBonusMax: 0.09, sprayBonusMax: 0.06,
+    allowDangerLook: true, maxHotspots: 14,
+    baseEpsilon: 0.23, laneScale: 0.28,
     nextDiff: 'master',
   },
   master: {
     label: '大师', maxLevel: 9, capRounds: 64, uncapped: false,
     weightMin: 0.62, weightMax: 1.85,
-    reactionMulMin: 0.84, errMulMin: 0.82, errFloorMulMin: 0.65,
-    headBonusMax: 0.10, sprayBonusMax: 0.06,
-    allowDangerLook: true, maxHotspots: 20,
-    baseEpsilon: 0.22, laneScale: 0.32,
+    reactionMulMin: 0.76, errMulMin: 0.74, errFloorMulMin: 0.55,
+    headBonusMax: 0.13, sprayBonusMax: 0.07,
+    allowDangerLook: true, maxHotspots: 24,
+    baseEpsilon: 0.20, laneScale: 0.33,
     nextDiff: 'expert',
   },
   expert: {
     label: '专家', maxLevel: Infinity, capRounds: Infinity, uncapped: true,
     weightMin: 0.55, weightMax: 2.50,
-    reactionMulMin: 0.62, errMulMin: 0.38, errFloorMulMin: 0.15,
-    headBonusMax: 0.18, sprayBonusMax: 0.05,
+    reactionMulMin: 0.58, errMulMin: 0.35, errFloorMulMin: 0.14,
+    headBonusMax: 0.18, sprayBonusMax: 0.07,
     allowDangerLook: true, maxHotspots: 40,
-    baseEpsilon: 0.18, laneScale: 0.38,
+    baseEpsilon: 0.16, laneScale: 0.38,
     nextDiff: null,
   },
 });
@@ -113,6 +120,8 @@ function createEmptyMapMem() {
     exploreBoostRounds: 0,
     tTactics: { '0': 1, '1': 1, '2': 1, '3': 1, '4': 1, '5': 1 },
     ctFormations: { c212: 1, c3a: 1, c3b: 1, cmid: 1 },
+    combatStyles: { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 },
+    selfPlayDuels: 0,
     spots: {},
     humanLanes: { A: 1, B: 1, mid: 1 },
     humanDefense: { A_long: 1, A_short: 1, B_rush: 1, Mid_to_B: 1 },
@@ -162,6 +171,8 @@ function sanitizeMapMem(raw) {
   base.exploreBoostRounds = Math.max(0, Math.floor(Number(raw.exploreBoostRounds) || 0));
   base.tTactics = sanitizeWeights(raw.tTactics, base.tTactics);
   base.ctFormations = sanitizeWeights(raw.ctFormations, base.ctFormations);
+  base.combatStyles = sanitizeWeights(raw.combatStyles, base.combatStyles);
+  base.selfPlayDuels = Math.max(0, Math.floor(Number(raw.selfPlayDuels) || 0));
   base.spots = sanitizeWeights(raw.spots);
   base.humanLanes = {
     A: Number.isFinite(+raw.humanLanes?.A) ? clamp(+raw.humanLanes.A, 0.5, 4.0) : 1,
@@ -200,6 +211,7 @@ function sanitizeMapMem(raw) {
     base.bestSnapshot = {
       tTactics: sanitizeWeights(raw.bestSnapshot.tTactics, createEmptyMapMem().tTactics),
       ctFormations: sanitizeWeights(raw.bestSnapshot.ctFormations, createEmptyMapMem().ctFormations),
+      combatStyles: sanitizeWeights(raw.bestSnapshot.combatStyles, createEmptyMapMem().combatStyles),
       spots: sanitizeWeights(raw.bestSnapshot.spots),
     };
   }
@@ -213,6 +225,7 @@ export class BotLearner {
     this.enabled = true;
     this.maps = {};
     this._roundSpotOutcomes = new Map();
+    this._roundStyleOutcomes = new Map();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
     this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
     this._load();
@@ -253,6 +266,7 @@ export class BotLearner {
     if (mapId) delete this.maps[mapId];
     else this.maps = {};
     this._roundSpotOutcomes.clear();
+    this._roundStyleOutcomes.clear();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
     this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
     this._save();
@@ -456,10 +470,44 @@ export class BotLearner {
     return out;
   }
 
-  // 严格按难度阈值封顶；专家模式无上限渐近进化
+  pickCombatStyle(mapId, weapon = null, dist = 600, difficulty = 'normal') {
+    const dk = this._diffKey(difficulty);
+    if (dk === 'easy') return 'adadPeek';
+    const isSniper = !!weapon?.scoped;
+    const isSmgOrPistol = !!weapon && (weapon.slot === 'secondary' || weapon.id === 'mp9' || weapon.id === 'mac10');
+    const priors = { adadPeek: 1.0, crouchCommit: 1.0, jigglePeek: 1.0, wideSwing: 1.0 };
+    if (isSniper || dist > 950) {
+      priors.jigglePeek = 1.45;
+      priors.adadPeek = 1.15;
+      priors.crouchCommit = isSniper ? 0.55 : 0.95;
+      priors.wideSwing = 0.45;
+    } else if (isSmgOrPistol && dist < 560) {
+      priors.wideSwing = 1.55;
+      priors.adadPeek = 1.25;
+      priors.crouchCommit = 0.65;
+      priors.jigglePeek = 0.70;
+    } else if (dist < 1100) {
+      priors.adadPeek = 1.30;
+      priors.crouchCommit = 1.20;
+      priors.jigglePeek = 0.95;
+      priors.wideSwing = 0.85;
+    }
+    if (!this.enabled) {
+      const idx = this._weightedIndex(COMBAT_STYLES.map(k => priors[k]), 0.15);
+      return COMBAT_STYLES[idx];
+    }
+    const cap = DIFF_CAPS[dk];
+    const m = this._mem(mapId);
+    const cs = m.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
+    const weights = COMBAT_STYLES.map(k => clamp(Number(cs[k]) || 1, cap.weightMin, cap.weightMax) * priors[k]);
+    const idx = this._weightedIndex(weights, this._epsilon(m, cap));
+    return COMBAT_STYLES[idx] || 'adadPeek';
+  }
+
+  // 严格按难度阈值封顶；专家模式无上限渐近进化（含人机互相对练收益）
   getCombatBonus(mapId, botPos, target, isPreAimed = false, difficulty = 'normal') {
     const neutral = { reactionMul: 1.0, errMul: 1.0, errFloorMul: 1.0, headBonus: 0, sprayBonus: 0, aimHeightScale: 1.0 };
-    if (!this.enabled || !target || target.isBot) return neutral;
+    if (!this.enabled || !target) return neutral;
     const dk = this._diffKey(difficulty);
     const cap = DIFF_CAPS[dk];
     // 简单难度：枪法/反应绝对不因学习而变强，保持真实新手体验
@@ -467,7 +515,8 @@ export class BotLearner {
 
     const m = this._mem(mapId);
     const ownRounds = m.diffRounds[dk] || 0;
-    const effRounds = cap.uncapped ? (ownRounds + m.rounds * 0.25) : Math.max(ownRounds, m.rounds * 0.35);
+    const rawEff = cap.uncapped ? (ownRounds + m.rounds * 0.25) : Math.max(ownRounds, m.rounds * 0.35);
+    const effRounds = target.isBot ? rawEff * 0.75 : rawEff;
     if (effRounds <= 0) return neutral;
 
     const exp = cap.uncapped
@@ -525,36 +574,45 @@ export class BotLearner {
     return dk === 'normal' ? Math.min(0.35, raw) : raw;
   }
 
-  // ---------------- 在线事件采集与防退化更新 ----------------
+  _recordHotspot(m, mapId, pos, team, heatAdd = 1.0) {
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+    const cx = Math.floor(pos.x / 64);
+    const cz = Math.floor(pos.z / 64);
+    const inSpawn = mapId !== 'redline' && (cz >= 54 || cz <= 5);
+    if (inSpawn) return;
+    const gx = cx >> 1, gz = cz >> 1;
+    let slot = m.hotspots.find(h => h.gx === gx && h.gz === gz && h.team === team);
+    if (slot) {
+      slot.heat = clamp(slot.heat + heatAdd, 0, 10);
+      slot.kills++;
+      slot.x = slot.x * 0.65 + pos.x * 0.35;
+      slot.y = slot.y * 0.65 + (pos.y || 0) * 0.35;
+      slot.z = slot.z * 0.65 + pos.z * 0.35;
+    } else {
+      m.hotspots.push({
+        gx, gz,
+        x: pos.x, y: pos.y || 0, z: pos.z,
+        team,
+        heat: clamp(heatAdd + 0.5, 0, 10),
+        kills: 1,
+      });
+    }
+    m.hotspots.sort((a, b) => b.heat - a.heat);
+    if (m.hotspots.length > DEFAULT_BOUNDS.maxHotspots) m.hotspots.length = DEFAULT_BOUNDS.maxHotspots;
+  }
+
+  _addStyleOutcome(styleKey, delta) {
+    if (!styleKey || !COMBAT_STYLES.includes(styleKey)) return;
+    this._roundStyleOutcomes.set(styleKey, (this._roundStyleOutcomes.get(styleKey) || 0) + delta);
+  }
+
+  // ---------------- 在线事件采集与防退化更新（含人机互相对练！） ----------------
   recordKill({ mapId = 'sandline', attacker, victim, roundElapsed = 30, map = null }) {
     if (!this.enabled || !attacker || !victim || attacker === victim || attacker.team === victim.team) return;
     const m = this._mem(mapId);
 
     if (!attacker.isBot && victim.isBot) {
-      const cx = Math.floor(attacker.pos.x / 64);
-      const cz = Math.floor(attacker.pos.z / 64);
-      const inSpawn = mapId !== 'redline' && (cz >= 54 || cz <= 5);
-      if (!inSpawn && Number.isFinite(attacker.pos.x) && Number.isFinite(attacker.pos.z)) {
-        const gx = cx >> 1, gz = cz >> 1;
-        let slot = m.hotspots.find(h => h.gx === gx && h.gz === gz && h.team === attacker.team);
-        if (slot) {
-          slot.heat = clamp(slot.heat + 1.0, 0, 10);
-          slot.kills++;
-          slot.x = slot.x * 0.65 + attacker.pos.x * 0.35;
-          slot.y = slot.y * 0.65 + attacker.pos.y * 0.35;
-          slot.z = slot.z * 0.65 + attacker.pos.z * 0.35;
-        } else {
-          m.hotspots.push({
-            gx, gz,
-            x: attacker.pos.x, y: attacker.pos.y || 0, z: attacker.pos.z,
-            team: attacker.team,
-            heat: 1.5,
-            kills: 1,
-          });
-        }
-        m.hotspots.sort((a, b) => b.heat - a.heat);
-        if (m.hotspots.length > DEFAULT_BOUNDS.maxHotspots) m.hotspots.length = DEFAULT_BOUNDS.maxHotspots;
-      }
+      this._recordHotspot(m, mapId, attacker.pos, attacker.team, 1.0);
 
       const lane = this._classifyLane(mapId, victim.pos?.x, victim.pos?.z, map)
         || this._classifyLane(mapId, attacker.pos.x, attacker.pos.z, map);
@@ -588,6 +646,7 @@ export class BotLearner {
         rec.losses++;
         this._roundSpotOutcomes.set(sk, rec);
       }
+      this._addStyleOutcome(victim.brain?.combatStyle, -0.06);
       return;
     }
 
@@ -598,6 +657,28 @@ export class BotLearner {
         rec.wins++;
         this._roundSpotOutcomes.set(sk, rec);
       }
+      this._addStyleOutcome(attacker.brain?.combatStyle, 0.10);
+      return;
+    }
+
+    // 人机 vs 人机 互相对练：持续探索与强化更高效的对枪技巧、点位与高危角
+    if (attacker.isBot && victim.isBot) {
+      m.selfPlayDuels = (m.selfPlayDuels || 0) + 1;
+      this._recordHotspot(m, mapId, attacker.pos, attacker.team, 0.55);
+      const aSk = attacker.brain?.spotKey;
+      if (aSk) {
+        const rec = this._roundSpotOutcomes.get(aSk) || { wins: 0, losses: 0 };
+        rec.wins += 0.5;
+        this._roundSpotOutcomes.set(aSk, rec);
+      }
+      const vSk = victim.brain?.spotKey;
+      if (vSk) {
+        const rec = this._roundSpotOutcomes.get(vSk) || { wins: 0, losses: 0 };
+        rec.losses += 0.5;
+        this._roundSpotOutcomes.set(vSk, rec);
+      }
+      this._addStyleOutcome(attacker.brain?.combatStyle, 0.07);
+      this._addStyleOutcome(victim.brain?.combatStyle, -0.04);
     }
   }
 
@@ -608,46 +689,94 @@ export class BotLearner {
     m.humanLanes[site] = clamp((m.humanLanes[site] || 1) + 0.24, 0.5, 4.0);
   }
 
+  _clearRoundScratch() {
+    this._roundSpotOutcomes.clear();
+    this._roundStyleOutcomes.clear();
+    this._roundHumanLaneHit = { A: false, B: false, mid: false };
+    this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
+  }
+
   recordRoundEnd({ mapId = 'sandline', winner, players = [], tTacticId = null, ctFormation = null, difficulty = 'normal' }) {
     if (!this.enabled || (winner !== 'CT' && winner !== 'T')) {
-      this._roundSpotOutcomes.clear();
-      this._roundHumanLaneHit = { A: false, B: false, mid: false };
-      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
+      this._clearRoundScratch();
       return;
     }
     const activeHumans = players.filter(p => !p.isBot && (p.team === 'CT' || p.team === 'T'));
     const activeBots = players.filter(p => p.isBot && (p.team === 'CT' || p.team === 'T'));
-    if (!activeHumans.length || !activeBots.length) {
-      this._roundSpotOutcomes.clear();
-      this._roundHumanLaneHit = { A: false, B: false, mid: false };
-      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
+    if (activeBots.length === 0) {
+      this._clearRoundScratch();
       return;
     }
 
     const humanTeams = new Set(activeHumans.map(p => p.team));
-    if (humanTeams.size !== 1) {
-      this._roundSpotOutcomes.clear();
-      this._roundHumanLaneHit = { A: false, B: false, mid: false };
-      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
+    const isSelfPlay = activeHumans.length === 0 || humanTeams.size === 2;
+    if (isSelfPlay) {
+      const hasTBot = activeBots.some(p => p.team === 'T');
+      const hasCTBot = activeBots.some(p => p.team === 'CT');
+      if (!hasTBot || !hasCTBot) {
+        this._clearRoundScratch();
+        return;
+      }
+      const dk = this._diffKey(difficulty);
+      const cap = DIFF_CAPS[dk];
+      const m = this._mem(mapId);
+      if (!m.combatStyles) m.combatStyles = { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
+      for (const k of Object.keys(m.tTactics)) m.tTactics[k] = anchor(m.tTactics[k]);
+      for (const k of Object.keys(m.ctFormations)) m.ctFormations[k] = anchor(m.ctFormations[k]);
+      for (const k of Object.keys(m.combatStyles)) m.combatStyles[k] = anchor(m.combatStyles[k]);
+      for (const k of Object.keys(m.spots)) m.spots[k] = anchor(m.spots[k]);
+      m.hotspots = m.hotspots
+        .map(h => ({ ...h, heat: h.heat * DEFAULT_BOUNDS.hotspotDecay }))
+        .filter(h => h.heat >= 0.4);
+      const atCap = !cap.uncapped && (m.diffRounds[dk] || 0) >= cap.capRounds;
+      const wMin = atCap ? cap.weightMin : DEFAULT_BOUNDS.weightMin;
+      const wMax = atCap ? cap.weightMax : DEFAULT_BOUNDS.weightMax;
+      if (tTacticId !== null && tTacticId !== undefined) {
+        const k = String(tTacticId);
+        const cur = m.tTactics[k] || 1;
+        const next = cur + (winner === 'T' ? 0.06 : -0.05);
+        m.tTactics[k] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
+      }
+      if (ctFormation && (ctFormation in m.ctFormations)) {
+        const cur = m.ctFormations[ctFormation] || 1;
+        const next = cur + (winner === 'CT' ? 0.06 : -0.05);
+        m.ctFormations[ctFormation] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
+      }
+      for (const [sk, rec] of this._roundSpotOutcomes) {
+        const cur = m.spots[sk] || 1;
+        const next = cur + clamp((rec.wins - rec.losses) * 0.06, -0.09, 0.09);
+        m.spots[sk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
+      }
+      for (const [stk, stDelta] of this._roundStyleOutcomes) {
+        const cur = m.combatStyles[stk] || 1;
+        const next = cur + clamp(stDelta, -0.10, 0.12);
+        m.combatStyles[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
+      }
+      this._clearRoundScratch();
+      m.rounds++;
+      m.diffRounds[dk] = (m.diffRounds[dk] || 0) + 1;
+      if (m.exploreBoostRounds > 0) m.exploreBoostRounds--;
+      this._save();
       return;
     }
+
     const humanTeam = activeHumans[0].team;
     const botTeam = humanTeam === 'CT' ? 'T' : 'CT';
     if (!activeBots.some(p => p.team === botTeam)) {
-      this._roundSpotOutcomes.clear();
-      this._roundHumanLaneHit = { A: false, B: false, mid: false };
-      this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
+      this._clearRoundScratch();
       return;
     }
 
     const dk = this._diffKey(difficulty);
     const cap = DIFF_CAPS[dk];
     const m = this._mem(mapId);
+    if (!m.combatStyles) m.combatStyles = { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
     const botWon = winner === botTeam;
 
     // 1. 先验正则化与热点衰减
     for (const k of Object.keys(m.tTactics)) m.tTactics[k] = anchor(m.tTactics[k]);
     for (const k of Object.keys(m.ctFormations)) m.ctFormations[k] = anchor(m.ctFormations[k]);
+    for (const k of Object.keys(m.combatStyles)) m.combatStyles[k] = anchor(m.combatStyles[k]);
     for (const k of Object.keys(m.spots)) m.spots[k] = anchor(m.spots[k]);
     m.humanLanes.A = clamp(1 + (m.humanLanes.A - 1) * 0.94, 0.5, 4.0);
     m.humanLanes.B = clamp(1 + (m.humanLanes.B - 1) * 0.94, 0.5, 4.0);
@@ -683,9 +812,12 @@ export class BotLearner {
       const next = cur + step;
       m.spots[sk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
     }
-    this._roundSpotOutcomes.clear();
-    this._roundHumanLaneHit = { A: false, B: false, mid: false };
-    this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
+    for (const [stk, stDelta] of this._roundStyleOutcomes) {
+      const cur = m.combatStyles[stk] || 1;
+      const next = cur + clamp(stDelta, -0.10, 0.12);
+      m.combatStyles[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
+    }
+    this._clearRoundScratch();
 
     // 3. 更新总回合 / 分难度回合 / 滚动胜率回归保护
     m.rounds++;
@@ -701,6 +833,7 @@ export class BotLearner {
       m.bestSnapshot = {
         tTactics: { ...m.tTactics },
         ctFormations: { ...m.ctFormations },
+        combatStyles: { ...m.combatStyles },
         spots: { ...m.spots },
       };
     } else if (m.recentResults.length >= DEFAULT_BOUNDS.guardMinSamples) {
@@ -714,6 +847,10 @@ export class BotLearner {
         for (const k of Object.keys(m.ctFormations)) {
           const ref = snap?.ctFormations?.[k] ?? 1;
           m.ctFormations[k] = clamp((m.ctFormations[k] + ref) * 0.5, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
+        }
+        for (const k of Object.keys(m.combatStyles)) {
+          const ref = snap?.combatStyles?.[k] ?? 1;
+          m.combatStyles[k] = clamp((m.combatStyles[k] + ref) * 0.5, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
         }
         for (const k of Object.keys(m.spots)) {
           const ref = snap?.spots?.[k] ?? 1;
@@ -753,6 +890,12 @@ export class BotLearner {
       progressPct = Math.min(100, Math.round((diffRounds / cap.capRounds) * 100));
     }
     const nextDiff = cap.nextDiff;
+    const cs = m.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
+    let topCombatStyle = 'adadPeek', bestW = -Infinity;
+    for (const k of COMBAT_STYLES) {
+      const v = Number(cs[k]) || 1;
+      if (v > bestW) { bestW = v; topCombatStyle = k; }
+    }
     return {
       enabled: this.enabled,
       difficulty: dk,
@@ -760,6 +903,10 @@ export class BotLearner {
       totalRounds,
       mapRounds: m.rounds,
       diffRounds,
+      selfPlayDuels: m.selfPlayDuels || 0,
+      topCombatStyle,
+      topCombatStyleLabel: COMBAT_STYLE_LABELS[topCombatStyle] || '左右急停 Peek',
+      combatStyles: { ...cs },
       capRounds: cap.capRounds,
       level,
       maxLevel,
