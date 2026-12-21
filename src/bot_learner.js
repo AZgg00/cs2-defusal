@@ -223,7 +223,9 @@ export class BotLearner {
     this.storage = storage !== null ? storage : (typeof localStorage !== 'undefined' ? localStorage : null);
     this.rng = rng;
     this.enabled = true;
+    this.updatedAt = 0;
     this.maps = {};
+    this.history = [];
     this._roundSpotOutcomes = new Map();
     this._roundStyleOutcomes = new Map();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
@@ -231,29 +233,108 @@ export class BotLearner {
     this._load();
   }
 
+  _sumRounds(mapsObj) {
+    if (!mapsObj || typeof mapsObj !== 'object') return 0;
+    return Object.values(mapsObj).reduce((s, m) => s + (Math.max(0, Number(m?.rounds) || 0)), 0);
+  }
+
+  importState(parsed) {
+    if (!parsed || typeof parsed !== 'object') return false;
+    this.maps = {};
+    const maps = parsed.maps || {};
+    for (const [mid, data] of Object.entries(maps)) {
+      if (mid === 'sandline' || mid === 'redline' || /^[a-z0-9_-]{1,24}$/i.test(mid)) {
+        this.maps[mid] = sanitizeMapMem(data);
+      }
+    }
+    this.history = Array.isArray(parsed.history)
+      ? parsed.history
+          .filter(h => h && typeof h === 'object')
+          .slice(-120)
+          .map(h => ({
+            ts: Number(h.ts) || Date.now(),
+            mapId: String(h.mapId || 'sandline').slice(0, 24),
+            difficulty: this._diffKey(h.difficulty),
+            winner: h.winner === 'CT' || h.winner === 'T' ? h.winner : 'CT',
+            botWon: !!h.botWon,
+            selfPlay: !!h.selfPlay,
+            reason: String(h.reason || '').slice(0, 16),
+            tTacticId: h.tTacticId !== null && h.tTacticId !== undefined ? String(h.tTacticId) : null,
+            ctFormation: h.ctFormation ? String(h.ctFormation).slice(0, 16) : null,
+            topStyle: COMBAT_STYLES.includes(h.topStyle) ? h.topStyle : 'adadPeek',
+            level: Number.isFinite(+h.level) ? Math.max(1, Math.floor(+h.level)) : 1,
+            winRate: Number.isFinite(+h.winRate) ? clamp(Math.round(+h.winRate), 0, 100) : 50,
+          }))
+      : [];
+    const ts = Number(parsed.updatedAt);
+    this.updatedAt = Number.isFinite(ts) && ts > 0 ? ts : 0;
+    return true;
+  }
+
+  exportState() {
+    return {
+      v: 2,
+      enabled: true,
+      updatedAt: this.updatedAt || Date.now(),
+      maps: this.maps,
+      history: this.history.slice(-120),
+    };
+  }
+
   _load() {
     try {
-      if (!this.storage) return;
-      const raw = this.storage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return;
-      if (typeof parsed.enabled === 'boolean') this.enabled = parsed.enabled;
-      const maps = parsed.maps || {};
-      for (const [mid, data] of Object.entries(maps)) {
-        this.maps[mid] = sanitizeMapMem(data);
+      let lsParsed = null;
+      if (this.storage) {
+        const raw = this.storage.getItem(STORAGE_KEY);
+        if (raw) lsParsed = JSON.parse(raw);
+      }
+      let diskParsed = null;
+      if (typeof window !== 'undefined' && window.__nativeHost?.savedBotBrain) {
+        const sb = window.__nativeHost.savedBotBrain;
+        diskParsed = typeof sb === 'string' ? JSON.parse(sb) : sb;
+      }
+      const lsOk = lsParsed && typeof lsParsed === 'object';
+      const diskOk = diskParsed && typeof diskParsed === 'object';
+      if (!lsOk && !diskOk) return;
+      let chosen = lsOk ? lsParsed : diskParsed;
+      let diskNewer = !lsOk && diskOk;
+      if (lsOk && diskOk) {
+        const lsTs = Number(lsParsed.updatedAt) || 0;
+        const dkTs = Number(diskParsed.updatedAt) || 0;
+        const lsRounds = this._sumRounds(lsParsed.maps);
+        const dkRounds = this._sumRounds(diskParsed.maps);
+        if (dkTs > lsTs || (dkTs === lsTs && dkRounds > lsRounds)) {
+          chosen = diskParsed;
+          diskNewer = true;
+        }
+      }
+      this.importState(chosen);
+      this.enabled = true;
+      const jsonStr = JSON.stringify(this.exportState());
+      if (diskNewer && this.storage) {
+        try { this.storage.setItem(STORAGE_KEY, jsonStr); } catch { }
+      } else if (!diskNewer && lsOk && typeof window !== 'undefined' && typeof window.__nativeHost?.syncBotBrain === 'function') {
+        try { window.__nativeHost.syncBotBrain(jsonStr); } catch { }
       }
     } catch { }
   }
 
   _save() {
     try {
-      if (!this.storage) return;
-      this.storage.setItem(STORAGE_KEY, JSON.stringify({
-        v: 1,
-        enabled: this.enabled,
-        maps: this.maps,
-      }));
+      this.updatedAt = Date.now();
+      const jsonStr = JSON.stringify(this.exportState());
+      if (this.storage) this.storage.setItem(STORAGE_KEY, jsonStr);
+      if (typeof window !== 'undefined') {
+        if (typeof window.__nativeHost?.syncBotBrain === 'function') {
+          window.__nativeHost.syncBotBrain(jsonStr);
+        } else if (typeof fetch === 'function' && (window.location?.hostname === '127.0.0.1' || window.location?.hostname === 'localhost')) {
+          fetch('http://127.0.0.1:5179/api/brain', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: jsonStr,
+          }).catch(() => { });
+        }
+      }
     } catch { }
   }
 
@@ -263,8 +344,13 @@ export class BotLearner {
   }
 
   reset(mapId = '') {
-    if (mapId) delete this.maps[mapId];
-    else this.maps = {};
+    if (mapId) {
+      delete this.maps[mapId];
+      this.history = this.history.filter(h => h.mapId !== mapId);
+    } else {
+      this.maps = {};
+      this.history = [];
+    }
     this._roundSpotOutcomes.clear();
     this._roundStyleOutcomes.clear();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
@@ -696,7 +782,7 @@ export class BotLearner {
     this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
   }
 
-  recordRoundEnd({ mapId = 'sandline', winner, players = [], tTacticId = null, ctFormation = null, difficulty = 'normal' }) {
+  recordRoundEnd({ mapId = 'sandline', winner, reason = '', players = [], tTacticId = null, ctFormation = null, difficulty = 'normal' }) {
     if (!this.enabled || (winner !== 'CT' && winner !== 'T')) {
       this._clearRoundScratch();
       return;
@@ -756,6 +842,14 @@ export class BotLearner {
       m.rounds++;
       m.diffRounds[dk] = (m.diffRounds[dk] || 0) + 1;
       if (m.exploreBoostRounds > 0) m.exploreBoostRounds--;
+      const spSt = this.getStats(mapId, dk);
+      this.history.push({
+        ts: Date.now(), mapId, difficulty: dk, winner, botWon: true, selfPlay: true, reason,
+        tTacticId: tTacticId !== null && tTacticId !== undefined ? String(tTacticId) : null,
+        ctFormation: ctFormation || null, topStyle: spSt.topCombatStyle,
+        level: spSt.level, winRate: spSt.recentWinRate,
+      });
+      if (this.history.length > 120) this.history.shift();
       this._save();
       return;
     }
@@ -862,6 +956,14 @@ export class BotLearner {
       }
     }
 
+    const stNow = this.getStats(mapId, dk);
+    this.history.push({
+      ts: Date.now(), mapId, difficulty: dk, winner, botWon, selfPlay: false, reason,
+      tTacticId: tTacticId !== null && tTacticId !== undefined ? String(tTacticId) : null,
+      ctFormation: ctFormation || null, topStyle: stNow.topCombatStyle,
+      level: stNow.level, winRate: stNow.recentWinRate,
+    });
+    if (this.history.length > 120) this.history.shift();
     this._save();
   }
 

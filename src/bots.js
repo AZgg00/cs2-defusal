@@ -1382,6 +1382,7 @@ function solveThrow(from, to) {
 
 // ---------------- 机器人经济购买策略 ----------------
 export function botBuy(game, p) {
+  if (game.map?.mode === 'aim') return;
   const T = p.team === 'T';
   const isAim = game.map?.mode === 'aim';
   const pistolRound = !isAim && (game.round === 1 || game.round === game.halfRounds + 1);

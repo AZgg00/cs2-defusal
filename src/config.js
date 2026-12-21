@@ -34,9 +34,9 @@ export const ROUND = {
   defuseTime: 10,
   defuseKitTime: 5,
   buyTime: 20,
-  aimFreeze: 10,
+  aimFreeze: 3,
   aimRoundTime: 60,
-  aimBuyTime: 30,
+  aimBuyTime: 0,
   endDelay: 6,
   halfRounds: 12,      // MR12
   winRounds: 13,
@@ -59,7 +59,23 @@ export const HITGROUP = { HEAD: 'head', CHEST: 'chest', STOMACH: 'stomach', ARM:
 export const HIT_MULT = { head: 4.0, chest: 1.0, stomach: 1.25, arm: 1.0, leg: 0.75 };
 
 export const TEAM_NAME = { CT: '反恐精英', T: '恐怖分子', SPEC: '观战席' };
+export const TEAM_NAME_AIM = { CT: '蓝方', T: '红方', SPEC: '观战席' };
 export const TEAM_COLOR = { CT: '#8fb5ec', T: '#e8c15a', SPEC: '#9b88ff' };
+
+export const AIM_CATEGORY_ORDER = ['pistol', 'rifle', 'sniper'];
+export const AIM_WEAPON_POOLS = {
+  pistol: { label: '手枪', weapons: ['usp', 'glock', 'p250', 'deagle', 'fiveseven', 'tec9'] },
+  rifle:  { label: '步枪', weapons: ['ak47', 'm4a4', 'm4a1s', 'galil', 'famas'] },
+  sniper: { label: '狙击', weapons: ['awp', 'ssg08'] },
+};
+export function normalizeAimWeapons(list) {
+  if (!Array.isArray(list)) return [...AIM_CATEGORY_ORDER];
+  const clean = [];
+  for (const k of AIM_CATEGORY_ORDER) {
+    if (list.includes(k)) clean.push(k);
+  }
+  return clean.length ? clean : ['rifle'];
+}
 
 // ----------------------------------------------------------------------
 //  CS2 官方实测确定性弹道图案（每发累计偏移 [pitch(上正), yaw(右正)]，单位：度）

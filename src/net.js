@@ -10,7 +10,7 @@
 // ======================================================================
 import * as THREE from 'three';
 import { Player } from './entities.js';
-import { WEAPONS, DEFAULT_WEAPON_SKINS, MOVE, ROUND } from './config.js';
+import { WEAPONS, DEFAULT_WEAPON_SKINS, MOVE, ROUND, normalizeAimWeapons } from './config.js';
 import { switchSlot, switchGrenade } from './weapons.js';
 import { buildWorldGun } from './viewmodel.js';
 import { rescuePlayerFromSolid } from './physics.js';
@@ -2060,6 +2060,7 @@ export class MultiplayerManager {
         startMoney: 800,
         winRounds: 13,
         mapId: 'sandline',
+        aimWeapons: normalizeAimWeapons(this.settings.aimWeapons),
       },
       peers: new Map([[this.myId, mePeer]]),
     };
@@ -2988,7 +2989,8 @@ export class MultiplayerManager {
       if (typeof patch.botsT === 'number') { c.botsT = Math.max(0, Math.min(6, patch.botsT | 0)); c.mode = 'custom'; c.autoFill5v5 = false; }
       if (patch.difficulty && ['easy', 'normal', 'hard', 'master', 'expert'].includes(patch.difficulty)) c.difficulty = patch.difficulty;
       if (typeof patch.startMoney === 'number') c.startMoney = patch.startMoney;
-      if (typeof patch.winRounds === 'number') c.winRounds = patch.winRounds;
+      if (typeof patch.winRounds === 'number') c.winRounds = Math.max(1, Math.min(50, Math.floor(patch.winRounds)));
+      if (Array.isArray(patch.aimWeapons)) c.aimWeapons = normalizeAimWeapons(patch.aimWeapons);
       if (patch.mapId === 'sandline' || patch.mapId === 'redline') c.mapId = patch.mapId;
       this._syncP2PHostRoom(true);
       return;
@@ -3035,6 +3037,27 @@ export class MultiplayerManager {
       this._syncP2PHostRoom(false);
     }
     const cfg = this.room.config;
+    const isAim = cfg.mapId === 'redline';
+    const aimWeapons = normalizeAimWeapons(cfg.aimWeapons);
+    let botsCT = cfg.botsCT;
+    let botsT = cfg.botsT;
+    if (isAim) {
+      const activePeers = this.room.peers.filter(p => p.team === 'CT' || p.team === 'T');
+      if (cfg.mode === '1v1' && activePeers.length === 2 && activePeers[0].team === activePeers[1].team) {
+        activePeers[1].team = activePeers[0].team === 'CT' ? 'T' : 'CT';
+      }
+      if (Math.random() < 0.5) {
+        for (const p of activePeers) p.team = p.team === 'CT' ? 'T' : 'CT';
+        const tmp = botsCT; botsCT = botsT; botsT = tmp;
+      }
+      if (this.transport === 'p2p' && this.hostRoom) {
+        for (const p of activePeers) {
+          const hp = this.hostRoom.peers.get(p.id);
+          if (hp) hp.team = p.team;
+        }
+        this._syncP2PHostRoom(false);
+      }
+    }
     const humans = this.room.peers.map(p => ({
       peerId: p.id,
       clientToken: p.clientToken || p.id,
@@ -3053,12 +3076,13 @@ export class MultiplayerManager {
     this.game.startCustomMatch({
       role: 'host',
       humans,
-      botsCT: cfg.botsCT,
-      botsT: cfg.botsT,
+      botsCT,
+      botsT,
       difficulty: cfg.difficulty || 'normal',
       startMoney: cfg.startMoney || 800,
-      winRounds: cfg.winRounds || 13,
+      winRounds: cfg.winRounds || (isAim ? 9 : 13),
       mapId: cfg.mapId || 'sandline',
+      aimWeapons,
       characterStyle: this.settings.characterStyle,
     });
     if (this.transport === 'p2p') {
@@ -3124,8 +3148,9 @@ export class MultiplayerManager {
       botsT: cfg.botsT,
       difficulty: cfg.difficulty || 'normal',
       startMoney: cfg.startMoney || 800,
-      winRounds: cfg.winRounds || 13,
+      winRounds: cfg.winRounds || (cfg.mapId === 'redline' ? 9 : 13),
       mapId: cfg.mapId || 'sandline',
+      aimWeapons: normalizeAimWeapons(cfg.aimWeapons),
       characterStyle: this.settings.characterStyle,
     });
     this._startHostStallWatchdog();
@@ -4312,6 +4337,8 @@ export class MultiplayerManager {
         break;
 
       case 'roundStart':
+        if (ev.aimWeapon) g.aimRoundWeapon = ev.aimWeapon;
+        if (ev.aimCat) g.aimRoundCat = ev.aimCat;
         g.effects.clearRound();
         g.grenades.clear();
         this._clearFlyMeshes();

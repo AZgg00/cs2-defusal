@@ -399,6 +399,7 @@ function getOrCreateRoom(code) {
         startMoney: 800,
         winRounds: 13,
         mapId: 'sandline',
+        aimWeapons: ['pistol', 'rifle', 'sniper'],
       },
     };
     rooms.set(key, rm);
@@ -594,7 +595,11 @@ function handleWsMessage(peer, msg) {
       if (typeof msg.botsT === 'number') { rm.config.botsT = Math.max(0, Math.min(6, msg.botsT | 0)); rm.config.mode = 'custom'; rm.config.autoFill5v5 = false; }
       if (msg.difficulty && ['easy', 'normal', 'hard', 'master', 'expert'].includes(msg.difficulty)) rm.config.difficulty = msg.difficulty;
       if (typeof msg.startMoney === 'number') rm.config.startMoney = msg.startMoney;
-      if (typeof msg.winRounds === 'number') rm.config.winRounds = msg.winRounds;
+      if (typeof msg.winRounds === 'number') rm.config.winRounds = Math.max(1, Math.min(50, Math.floor(msg.winRounds)));
+      if (Array.isArray(msg.aimWeapons)) {
+        const allowed = ['pistol', 'rifle', 'sniper'].filter(k => msg.aimWeapons.includes(k));
+        rm.config.aimWeapons = allowed.length ? allowed : ['rifle'];
+      }
       if (msg.mapId === 'sandline' || msg.mapId === 'redline') rm.config.mapId = msg.mapId;
       syncRoomState(rm);
       return;

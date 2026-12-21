@@ -16,7 +16,7 @@ import { HUD } from './hud.js';
 import { ViewModel, warmupWorldGunsStep } from './viewmodel.js';
 import { skyTexture, warmupSkinsStep } from './textures.js';
 import { switchSlot, switchGrenade, inaccuracy } from './weapons.js';
-import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
+import { WEAPONS, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel, normalizeAimWeapons } from './config.js';
 import { CharacterModel, rayPlayer } from './characters.js';
 import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout, detectTouchTablet } from './touch.js';
 import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
@@ -59,7 +59,8 @@ const winGpu = detectWinGpuProfile();
 const DEFAULTS = {
   sens: 1.25, volume: 0.6, voice: true, rawInput: true, wheelJump: false, difficulty: 'normal',
   radarZoom: 0.9, radarRotate: true, name: '你', shadows: true, showFps: true, quality: 'medium',
-  resScale: 1.0, autoDrs: false, relayFallback: true, botAdaptive: true,
+  resScale: 1.0, autoDrs: false, relayFallback: true,
+  aimWeapons: ['pistol', 'rifle', 'sniper'], aimWinRounds: 9,
   touchMode: 'auto', gyroMode: 'always', gyroSpace: 'player', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false, gyroCal: null,
   touchLayout: null, touchLayoutLibrary: [],
   targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
@@ -93,6 +94,8 @@ try {
     saved.winPerfV1 = true;
   }
   settings = { ...DEFAULTS, ...saved };
+  settings.aimWeapons = normalizeAimWeapons(saved.aimWeapons);
+  settings.aimWinRounds = Math.max(1, Math.min(30, Math.floor(Number(saved.aimWinRounds) || 9)));
   settings.weaponSkins = { ...DEFAULT_WEAPON_SKINS, ...(saved.weaponSkins || {}) };
   settings.crosshair = { ...DEFAULTS.crosshair, ...(saved.crosshair || {}) };
   settings.touchLayout = normalizeTouchLayout(saved.touchLayout);
@@ -193,7 +196,7 @@ const game = new Game({ scene, world, map, effects, audio, hud: null });
 const hud = new HUD(game, settings);
 hud.audio = audio;
 hud.onSaveSettings = saveSettings;
-game.botLearner?.setEnabled(settings.botAdaptive !== false);
+game.botLearner?.setEnabled(true);
 game.hud = hud;
 game.vm = vm;
 
@@ -243,7 +246,6 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h; camera.updateProjectionMatrix();
   vm.camera.aspect = camera.aspect; vm.camera.updateProjectionMatrix();
-  if (typeof syncAdaptiveQualityForPixels === 'function') syncAdaptiveQualityForPixels();
   if (composer) {
     const pr = renderer.getPixelRatio();
     composer.setSize(w, h);
@@ -288,35 +290,23 @@ function applyDpr() {
   renderer.setPixelRatio(Math.max(0.5, +(baseDpr * drsScale).toFixed(3)));
   resize();
 }
-let _lastHighPixelMed = null;
-function currentRenderedPixels() {
-  const pr = renderer.getPixelRatio();
-  const ar = settings.aspectRatio || 'native';
-  let w = innerWidth, h = innerHeight;
-  if (ar === '4:3') w = h * (4 / 3);
-  else if (ar === '16:9') w = h * (16 / 9);
-  else if (ar === '16:10') w = h * (16 / 10);
-  return Math.round(w * pr) * Math.round(h * pr);
-}
-function applyAdaptiveSurfaceQuality() {
+function setupQuality() {
   const q = settings.quality;
-  const pxCount = currentRenderedPixels();
-  const highPixelMed = !isWindows && !isTabletDevice && q === 'medium' && pxCount > 2_500_000;
-  _lastHighPixelMed = highPixelMed;
-  // 大屏 Retina 全屏（>250万像素）的均衡档关闭全场景 PMREM 立方体采样并切 4-tap PCFShadowMap，
-  // 武器/刀具 vm.scene 仍保留 100% IBL 金属高光反射；高画质与常规窗口尺寸保持完全不变
+  drsScale = 1;
+  baseDpr = computeTargetDpr();
+  renderer.setPixelRatio(baseDpr);
   const wantEnv = isWindows
     ? ((q === 'high' && winGpu.tier !== 'software') ? sceneEnvTex : null)
-    : (q === 'low' || highPixelMed ? null : sceneEnvTex);
+    : (q === 'low' ? null : sceneEnvTex);
   if (scene.environment !== wantEnv) {
     scene.environment = wantEnv;
-    hemiLight.intensity = wantEnv ? 0.78 : (isWindows || highPixelMed ? 1.04 : 1.05);
+    hemiLight.intensity = wantEnv ? 0.78 : (isWindows ? 1.04 : 1.05);
   }
   const wantShadowType = isWindows
     ? ((q === 'high' && winGpu.tier === 'dgpu') ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
     : isTabletDevice
       ? (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
-      : (q === 'low' || highPixelMed ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
+      : (q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
   if (renderer.shadowMap.type !== wantShadowType) {
     renderer.shadowMap.type = wantShadowType;
     scene.traverse(o => {
@@ -325,19 +315,6 @@ function applyAdaptiveSurfaceQuality() {
       else o.material.needsUpdate = true;
     });
   }
-}
-function syncAdaptiveQualityForPixels() {
-  if (isWindows || isTabletDevice || settings.quality !== 'medium') return;
-  const highPixelMed = currentRenderedPixels() > 2_500_000;
-  if (_lastHighPixelMed !== null && highPixelMed === _lastHighPixelMed) return;
-  applyAdaptiveSurfaceQuality();
-}
-function setupQuality() {
-  const q = settings.quality;
-  drsScale = 1;
-  baseDpr = computeTargetDpr();
-  renderer.setPixelRatio(baseDpr);
-  applyAdaptiveSurfaceQuality();
   // iPad 移动端阴影降频+降滤波采样；Windows Chrome 按 GPU 档位控频；Mac 桌面版保持逐帧软阴影
   shadowInterval = isTabletDevice ? (q === 'low' ? 3 : 2) : (q === 'low' ? 2 : 1);
   const smSize = isWindows
@@ -467,7 +444,10 @@ const touchCtl = new TouchGyroController({
         if (me?.alive) { if (game.requestUse) game.requestUse(me); else game.useKey(me); }
         break;
       case 'buy':
-        if (hud.buyOpen) hud.toggleBuy(false);
+        if (game.map?.mode === 'aim') {
+          if (hud.knifeOpen) hud.toggleKnives(false);
+          else hud.toggleKnives(true);
+        } else if (hud.buyOpen) hud.toggleBuy(false);
         else { hud.toggleKnives(false); hud.toggleBuy(true); }
         break;
       case 'armory':
@@ -1116,15 +1096,37 @@ function teamMenu() {
   let preset = mapId === 'redline' ? '1v1' : '5v5';
   let myBots = mapId === 'redline' ? 0 : 4;
   let enemyBots = mapId === 'redline' ? 1 : 5;
-  let startMoney = mapId === 'redline' ? 16000 : 800;
-  let winRounds = mapId === 'redline' ? 9 : 13;
+  let startMoney = 800;
+  let winRounds = mapId === 'redline' ? (settings.aimWinRounds || 9) : 13;
+  let aimWeapons = normalizeAimWeapons(settings.aimWeapons);
 
   const render = () => {
     const isAim = mapId === 'redline';
+    const aimPoolRow = `
+        <div class="row"><label>单挑武器 (多选)</label>
+          <div class="seg" id="saimwpns">${[['pistol', '🔫 手枪'], ['rifle', '⚡ 步枪'], ['sniper', '🎯 狙击']].map(([k, l]) => `<button type="button" data-aw="${k}" class="${aimWeapons.includes(k) ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <span class="sub" style="margin-left:10px">至少选 1 项 · 每回合随机对称发枪满甲</span>
+        </div>
+        <div class="row"><label>胜利局数</label>
+          <div class="seg" id="srounds">${[[5, '先赢5'], [9, '先赢9'], [13, '先赢13'], [16, '先赢16']].map(([v, l]) => `<button type="button" data-r="${v}" class="${winRounds === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <span style="display:inline-flex;align-items:center;gap:6px;margin-left:10px;font-size:12px;color:#cfd5df">自定义 <input type="number" id="srounds-num" min="1" max="30" value="${winRounds}" style="width:62px;padding:4px 6px"> 局</span>
+          <span class="sub" style="margin-left:10px">无经济系统 · 不换边</span>
+        </div>`;
+    const defusalEconRow = `
+        <div class="row"><label>起始金钱 / 赛制</label>
+          <div class="seg" id="smoney">${[[800, '$800 竞技'], [16000, '$16000 满钱练枪']].map(([v, l]) => `<button type="button" data-m="${v}" class="${startMoney === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <div class="seg" id="srounds" style="margin-left:10px">${[[6, '短局(先赢6)'], [9, '中局(先赢9)'], [13, '标准MR12(先赢13)']].map(([v, l]) => `<button type="button" data-r="${v}" class="${winRounds === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+        </div>`;
+    const entryCards = isAim
+      ? `<div class="team-card ct" data-t="RAND" style="flex:1.6"><h3>⚔️ 随机分边 · 立即开始 1v1</h3><p>自动随机分配红蓝出生边 · 不换边<br>无经济系统 · 每回合按已选武器池对称发枪</p></div>
+         <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观人机对枪演练<br>第一 / 第三人称与自由视角</p></div>`
+      : `<div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
+         <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
+         <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>`;
     const m = showMenu(`
       <div class="panel" style="width:min(820px,94vw)">
         <div class="panel-head"><h2>单机 / 自定义人机比赛</h2><button type="button" class="btn btn-back-top" id="b-back-top">← 返回</button></div>
-        <div class="sub">${isAim ? '地图：红线 (aim_redline) · 对称爆头掩体 / 红线中轴 / 双侧通道' : '地图：沙城（A门 · A大坑 · A包斜坡 · A小高架桥 + 警家在桥下）'} · 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
+        <div class="sub">${isAim ? '地图：红线 (aim_redline) · CS2 1v1 对称爆头掩体 / 无经济 / 不换边 / 随机分边' : '地图：沙城（A门 · A大坑 · A包斜坡 · A小高架桥 + 警家在桥下）'} · 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
         <div class="row" style="margin-top:12px"><label>选择地图</label><div class="seg" id="smap">
           <button type="button" data-map="sandline" class="${mapId === 'sandline' ? 'on' : ''}">🏜 沙城 (Dust2 爆破)</button>
           <button type="button" data-map="redline" class="${mapId === 'redline' ? 'on' : ''}">🔴 红线 (1v1 单挑)</button>
@@ -1149,20 +1151,14 @@ function teamMenu() {
         ${(() => {
           const bst = game.botLearner?.getStats(mapId, diff);
           if (!bst) return '';
-          if (!bst.enabled) return `<div class="sub" style="margin:-4px 0 6px;color:#8892a2">🤖 自适应训练已关闭（可在设置中开启）</div>`;
           if (bst.uncapped) return `<div class="sub" style="margin:-4px 0 6px;color:#ff9b70">🔥 专家模式：无上限进化中（当前 Lv.${bst.level} · 已练 ${bst.diffRounds} 回合 · 防退化保护运行中）</div>`;
           if (bst.capped) return `<div class="sub" style="margin:-4px 0 6px;color:#ffd24a;display:flex;align-items:center;gap:8px;flex-wrap:wrap">⚡ 「${bst.diffLabel}」已达学习上限 (Lv.${bst.level}/${bst.maxLevel}) · 不会继续变难，建议升级难度${bst.nextDiff ? `<button type="button" class="kb-btn" id="b-diff-up" data-up="${bst.nextDiff}" style="padding:3px 9px;color:#8ee07a;border-color:#8ee07a">升至「${bst.nextDiffLabel}」→</button>` : ''}</div>`;
-          return `<div class="sub" style="margin:-4px 0 6px;color:#8ee07a">🤖 「${bst.diffLabel}」自适应训练：Lv.${bst.level}/${bst.maxLevel}（已练 ${bst.diffRounds}/${bst.capRounds} 回合 · 达上限后封顶不超模）</div>`;
+          return `<div class="sub" style="margin:-4px 0 6px;color:#8ee07a">🤖 「${bst.diffLabel}」自适应进化：Lv.${bst.level}/${bst.maxLevel}（已练 ${bst.diffRounds}/${bst.capRounds} 回合）</div>`;
         })()}
-        <div class="row"><label>起始金钱 / 赛制</label>
-          <div class="seg" id="smoney">${[[800, '$800 竞技'], [16000, '$16000 满钱练枪']].map(([v, l]) => `<button data-m="${v}" class="${startMoney === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-          <div class="seg" id="srounds" style="margin-left:10px">${[[6, '短局(先赢6)'], [9, '中局(先赢9)'], [13, '标准MR12(先赢13)']].map(([v, l]) => `<button data-r="${v}" class="${winRounds === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-        </div>
+        ${isAim ? aimPoolRow : defusalEconRow}
         <div class="row"><label>玩家名称</label><input type="text" id="pname" value="${settings.name}" maxlength="12" style="width:180px"></div>
         <div class="teams" style="margin-top:16px">
-          <div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
-          <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
-          <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>
+          ${entryCards}
         </div>
         <div class="btns panel-foot" style="width:200px;margin-top:16px"><button type="button" class="btn" id="b-back">返回主菜单</button></div>
       </div>`);
@@ -1181,7 +1177,7 @@ function teamMenu() {
       if (next === mapId) return;
       mapId = next;
       loadMap(mapId);
-      if (mapId === 'redline') { preset = '1v1'; myBots = 0; enemyBots = 1; startMoney = 16000; winRounds = 9; }
+      if (mapId === 'redline') { preset = '1v1'; myBots = 0; enemyBots = 1; winRounds = settings.aimWinRounds || 9; aimWeapons = normalizeAimWeapons(settings.aimWeapons); }
       else { preset = '5v5'; myBots = 4; enemyBots = 5; startMoney = 800; winRounds = 13; }
       render();
     });
@@ -1193,14 +1189,46 @@ function teamMenu() {
     const diffUpBtn = m.querySelector('#b-diff-up');
     if (diffUpBtn) diffUpBtn.onclick = () => { syncName(); diff = diffUpBtn.dataset.up; render(); };
     m.querySelectorAll('#smoney button').forEach(b => b.onclick = () => { syncName(); startMoney = +b.dataset.m; render(); });
-    m.querySelectorAll('#srounds button').forEach(b => b.onclick = () => { syncName(); winRounds = +b.dataset.r; render(); });
+    m.querySelectorAll('#srounds button').forEach(b => b.onclick = () => {
+      syncName();
+      winRounds = +b.dataset.r;
+      if (isAim) { settings.aimWinRounds = winRounds; saveSettings(); }
+      render();
+    });
+    const rndNum = m.querySelector('#srounds-num');
+    if (rndNum) rndNum.onchange = () => {
+      syncName();
+      const v = Math.max(1, Math.min(30, Math.floor(Number(rndNum.value) || 9)));
+      winRounds = v;
+      settings.aimWinRounds = v;
+      saveSettings();
+      render();
+    };
+    m.querySelectorAll('#saimwpns button').forEach(b => b.onclick = () => {
+      syncName();
+      const k = b.dataset.aw;
+      if (aimWeapons.includes(k)) {
+        if (aimWeapons.length <= 1) return;
+        aimWeapons = aimWeapons.filter(x => x !== k);
+      } else {
+        aimWeapons = normalizeAimWeapons([...aimWeapons, k]);
+      }
+      settings.aimWeapons = aimWeapons;
+      saveSettings();
+      render();
+    });
     m.querySelectorAll('.team-card').forEach(c => c.onclick = () => {
       if (touchCtl.active && touchCtl.gyroNeedsPerm && !touchCtl.gyroGranted && window.isSecureContext && (settings.gyroMode || 'always') !== 'off') {
         touchCtl.requestGyroPermission();
       }
-      const team = c.dataset.t;
+      const rawTeam = c.dataset.t;
+      const team = rawTeam === 'RAND' ? (Math.random() < 0.5 ? 'CT' : 'T') : rawTeam;
       settings.difficulty = diff;
       settings.name = m.querySelector('#pname').value.trim() || '你';
+      if (isAim) {
+        settings.aimWeapons = normalizeAimWeapons(aimWeapons);
+        settings.aimWinRounds = Math.max(1, Math.min(30, Math.floor(Number(winRounds) || 9)));
+      }
       saveSettings();
       const customOpts = team === 'SPEC'
         ? {
@@ -1209,6 +1237,7 @@ function teamMenu() {
             startMoney,
             winRounds,
             mapId,
+            aimWeapons: isAim ? aimWeapons : undefined,
           }
         : {
             botsCT: team === 'CT' ? myBots : enemyBots,
@@ -1216,6 +1245,7 @@ function teamMenu() {
             startMoney,
             winRounds,
             mapId,
+            aimWeapons: isAim ? aimWeapons : undefined,
           };
       startGame(team, diff, customOpts);
     });
@@ -1610,7 +1640,9 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     //  阶段 2：已创建或成功加入房间 —— 房间战术编队大厅（随时可点「解散/换房号」退回阶段 1）
     // ==================================================================
     const isHost = netMgr.isHost();
-    const cfg = rm.config || { mode: 'custom', botsCT: 0, botsT: 0, difficulty: 'normal', startMoney: 800, winRounds: 13 };
+    const cfg = rm.config || { mode: 'custom', botsCT: 0, botsT: 0, difficulty: 'normal', startMoney: 800, winRounds: 13, aimWeapons: ['pistol', 'rifle', 'sniper'] };
+    const isAim = cfg.mapId === 'redline';
+    const aimWpns = normalizeAimWeapons(cfg.aimWeapons);
     const peers = rm.peers || [];
     const ctPeers = peers.filter(p => p.team === 'CT');
     const tPeers = peers.filter(p => p.team === 'T');
@@ -1628,6 +1660,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
 
     const renderTeamBox = (team, label, hList, botN) => {
       const total = hList.length + botN;
+      const sideShort = isAim ? (team === 'CT' ? '蓝方' : '红方') : team;
       const pRows = hList.map(p => `
         <div class="mp-pitem ${p.id === netMgr.myId ? 'me' : ''}">
           <span>${p.device === 'ipad' ? '📱' : '💻'} <b>${p.name}</b> ${p.isHost ? '<small style="color:#f0b84a">[房主]</small>' : ''}</span>
@@ -1640,11 +1673,11 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
         <div class="mp-tbox ${team.toLowerCase()}">
           <div class="mp-thead">
             <span>${label} (${total}人)</span>
-            <button type="button" class="mp-tjoin" data-jt="${team}">切换到 ${team}</button>
+            <button type="button" class="mp-tjoin" data-jt="${team}">切换到 ${sideShort}</button>
           </div>
           <div class="mp-plist">${pRows}${bRows}${!total ? '<div style="color:#666;font-size:12px;padding:12px 0;text-align:center">空缺席位</div>' : ''}</div>
           <div class="mp-bstep">
-            <span>${team} 人机数量</span>
+            <span>${sideShort} 人机数量</span>
             <div>
               <button type="button" data-bk="${bKey}" data-bd="-1" ${!isHost || botN <= 0 ? 'disabled' : ''}>−</button>
               <b>${botN}</b>
@@ -1684,9 +1717,10 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
               ].map(([k, t, d]) => `<button type="button" class="mp-mode ${cfg.mode === k ? 'on' : ''}" data-mm="${k}" ${isHost ? '' : 'disabled'}><b>${t}</b><small>${d}</small></button>`).join('')}
             </div>
 
+            ${isAim ? `<div style="font-size:11px;color:#ffd978;margin:4px 0 6px">⚔️ 单挑模式开局将随机分配红蓝出生边且不换边，无经济系统，每回合对称发枪满甲</div>` : ''}
             <div class="mp-teams">
-              ${renderTeamBox('CT', '反恐精英 CT', ctPeers, cfg.botsCT || 0)}
-              ${renderTeamBox('T', '恐怖分子 T', tPeers, cfg.botsT || 0)}
+              ${renderTeamBox('CT', isAim ? '蓝方 (A边)' : '反恐精英 CT', ctPeers, cfg.botsCT || 0)}
+              ${renderTeamBox('T', isAim ? '红方 (B边)' : '恐怖分子 T', tPeers, cfg.botsT || 0)}
             </div>
             <div class="mp-specbox">
               <span>👁 观战席 (${specPeers.length}人)：${specPeers.length ? specPeers.map(p => `<b${p.id === netMgr.myId ? ' style="color:#8ee07a"' : ''}>${escHtml(p.name)}</b>`).join(' · ') : '<small style="color:#777">暂无</small>'}</span>
@@ -1698,6 +1732,18 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
                 ${['easy', 'normal', 'hard', 'master', 'expert'].map(d => `<button type="button" data-d="${d}" class="${cfg.difficulty === d ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${{ easy: '简单', normal: '普通', hard: '困难', master: '大师', expert: '专家(无上限)' }[d]}</button>`).join('')}
               </div>
             </div>
+            ${isAim ? `
+            <div class="row"><label style="width:92px">武器多选</label>
+              <div class="seg" id="mp-aimwpns">
+                ${[['pistol', '🔫 手枪'], ['rifle', '⚡ 步枪'], ['sniper', '🎯 狙击']].map(([k, l]) => `<button type="button" data-aw="${k}" class="${aimWpns.includes(k) ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${l}</button>`).join('')}
+              </div>
+            </div>
+            <div class="row"><label style="width:92px">胜利局数</label>
+              <div class="seg" id="mp-rnd">
+                ${[[5, '5局'], [9, '9局'], [13, '13局'], [16, '16局']].map(([v, l]) => `<button type="button" data-r="${v}" class="${cfg.winRounds === v ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${l}</button>`).join('')}
+              </div>
+              <span style="display:inline-flex;align-items:center;gap:4px;margin-left:8px;font-size:12px;color:#cfd5df">自定 <input type="number" id="mp-rnd-num" min="1" max="30" value="${cfg.winRounds || 9}" ${isHost ? '' : 'disabled'} style="width:54px;padding:3px 5px"></span>
+            </div>` : `
             <div class="row"><label style="width:92px">金钱 / 赛制</label>
               <div class="seg" id="mp-money">
                 ${[[800, '$800'], [16000, '$16000满钱']].map(([v, l]) => `<button type="button" data-m="${v}" class="${cfg.startMoney === v ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${l}</button>`).join('')}
@@ -1705,7 +1751,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
               <div class="seg" id="mp-rnd" style="margin-left:6px">
                 ${[[6, '先赢6局'], [9, '先赢9局'], [13, 'MR12(13胜)']].map(([v, l]) => `<button type="button" data-r="${v}" class="${cfg.winRounds === v ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${l}</button>`).join('')}
               </div>
-            </div>
+            </div>`}
           </div>
 
           <!-- 右栏：邀请朋友跨网进房 -->
@@ -1788,7 +1834,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
 
     m.querySelectorAll('#mp-map button').forEach(b => b.onclick = () => {
       const next = b.dataset.map;
-      if (next === 'redline') netMgr.setConfig({ mapId: 'redline', mode: '1v1', startMoney: 16000, winRounds: 9 });
+      if (next === 'redline') netMgr.setConfig({ mapId: 'redline', mode: '1v1', winRounds: settings.aimWinRounds || 9, aimWeapons: normalizeAimWeapons(settings.aimWeapons) });
       else netMgr.setConfig({ mapId: 'sandline' });
     });
     m.querySelectorAll('.mp-mode').forEach(b => b.onclick = () => netMgr.setConfig({ mode: b.dataset.mm }));
@@ -1800,6 +1846,22 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     m.querySelectorAll('#mp-diff button').forEach(b => b.onclick = () => netMgr.setConfig({ difficulty: b.dataset.d }));
     m.querySelectorAll('#mp-money button').forEach(b => b.onclick = () => netMgr.setConfig({ startMoney: +b.dataset.m }));
     m.querySelectorAll('#mp-rnd button').forEach(b => b.onclick = () => netMgr.setConfig({ winRounds: +b.dataset.r }));
+    const mpRndNum = m.querySelector('#mp-rnd-num');
+    if (mpRndNum) mpRndNum.onchange = () => {
+      const v = Math.max(1, Math.min(30, Math.floor(Number(mpRndNum.value) || 9)));
+      netMgr.setConfig({ winRounds: v });
+    };
+    m.querySelectorAll('#mp-aimwpns button').forEach(b => b.onclick = () => {
+      const k = b.dataset.aw;
+      let next;
+      if (aimWpns.includes(k)) {
+        if (aimWpns.length <= 1) return;
+        next = aimWpns.filter(x => x !== k);
+      } else {
+        next = normalizeAimWeapons([...aimWpns, k]);
+      }
+      netMgr.setConfig({ aimWeapons: next });
+    });
 
     const lobNameInp = m.querySelector('#mp-name');
     lobNameInp.oninput = () => { draftName = lobNameInp.value; };
@@ -2031,18 +2093,6 @@ function settingsMenu(back) {
         <b id="s-rzlbl" style="color:#ffd24a;font-size:12px;min-width:42px">${(+s.radarZoom || 0.9).toFixed(2).replace(/\.?0+$/, '')}×</b>
       </div>
     </div>
-    <h2 style="font-size:18px;margin-top:16px">🤖 人机自适应训练</h2>
-    ${(() => {
-      const curDiff = game.difficulty || s.difficulty || 'normal';
-      const bst = game.botLearner?.getStats(map?.id || 'sandline', curDiff) || { enabled: true, diffLabel: '普通', totalRounds: 0, mapRounds: 0, diffRounds: 0, capRounds: 24, level: 1, maxLevel: 4, uncapped: false, capped: false, recentWinRate: 50, hotspotCount: 0, guardTriggers: 0 };
-      const lvlTxt = bst.uncapped ? `Lv.${bst.level} / ∞ 无上限` : `Lv.${bst.level} / ${bst.maxLevel}${bst.capped ? ' (已封顶)' : ''}`;
-      return `
-      <div class="row"><label>自适应学习</label>
-        <div class="seg" id="s-botadapt">${[[true, '开启（按难度封顶）'], [false, '关闭']].map(([k, l]) => `<button type="button" data-ba="${k}" class="${(s.botAdaptive !== false) === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <button type="button" class="bknife-btn" id="s-bot-reset" style="margin-left:10px">重置训练记忆</button>
-      </div>
-      <div class="sub" id="s-bot-stats" style="margin:-2px 0 8px">当前「${bst.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${bst.totalRounds}</b> 回合（本图 ${bst.mapRounds} 回合）· 互练对枪 <b>${bst.selfPlayDuels || 0}</b> 次 · 近期人机胜率 <b>${bst.recentWinRate}%</b> · 偏好对枪技巧「<b>${bst.topCombatStyleLabel || '左右急停 Peek'}</b>」 · 高危点位 <b>${bst.hotspotCount}</b> 处 · 防退化回滚 <b>${bst.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。</div>`;
-    })()}
     <h2 style="font-size:18px;margin-top:16px">📱 iPad 触屏与陀螺仪</h2>
     <div class="row"><label>下蹲按键模式</label><div class="seg" id="s-crouch">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-cm="${k}" class="${(s.crouchMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><label>静步按键模式</label><div class="seg" id="s-walk">${[['toggle', '点击切换 (推荐)'], ['hold', '长按']].map(([k, l]) => `<button data-wm="${k}" class="${(s.walkMode || 'toggle') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
@@ -2158,23 +2208,6 @@ function settingsMenu(back) {
     saveSettings();
     if (touchCtl) { touchCtl.walkLatch = false; touchCtl.el?.walk?.classList.remove('latched', 'held'); }
   });
-  m.querySelectorAll('#s-botadapt button').forEach(b => b.onclick = () => {
-    s.botAdaptive = b.dataset.ba === 'true';
-    game.botLearner?.setEnabled(s.botAdaptive);
-    m.querySelectorAll('#s-botadapt button').forEach(x => x.classList.toggle('on', x === b));
-    saveSettings();
-  });
-  const botResetB = $('#s-bot-reset');
-  if (botResetB) botResetB.onclick = () => {
-    game.botLearner?.reset();
-    const curDiff = game.difficulty || s.difficulty || 'normal';
-    const st = game.botLearner?.getStats(map?.id || 'sandline', curDiff);
-    const stEl = $('#s-bot-stats');
-    if (st && stEl) {
-      const lvlTxt = st.uncapped ? `Lv.${st.level} / ∞ 无上限` : `Lv.${st.level} / ${st.maxLevel}`;
-      stEl.innerHTML = `已重置全部学习记忆！当前「${st.diffLabel}」等级：<b>${lvlTxt}</b> · 总训练 <b>${st.totalRounds}</b> 回合（本图 ${st.mapRounds} 回合）· 互练对枪 <b>${st.selfPlayDuels || 0}</b> 次 · 近期人机胜率 <b>${st.recentWinRate}%</b> · 偏好对枪技巧「<b>${st.topCombatStyleLabel || '左右急停 Peek'}</b>」 · 高危点位 <b>${st.hotspotCount}</b> 处 · 防退化回滚 <b>${st.guardTriggers}</b> 次<br>简单/普通/困难/大师均设有严格学习上限，绝不越打越超模；唯有<b>专家</b>模式无上限进化。`;
-    }
-  };
   m.querySelectorAll('#s-aimassist button').forEach(b => b.onclick = () => {
     s.aimAssist = b.dataset.aa === 'true';
     m.querySelectorAll('#s-aimassist button').forEach(x => x.classList.toggle('on', x === b));
@@ -2923,7 +2956,7 @@ function renderStep(now) {
       spectating: view.spectating,
       specMode: view.specMode,
       specXray: view.specXray,
-      canSeeAll: canSpecEnemies() || privAssist.isRadarEspActive(),
+      canSeeAll: me.team === 'SPEC' || (!me.alive && canSpecEnemies()) || privAssist.isRadarEspActive(),
       canSwitchSpecMode: canFreeSpectate(),
       freePos: view.freePos,
       freeYaw: view.freeYaw,

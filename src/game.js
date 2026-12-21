@@ -2,7 +2,7 @@
 //  比赛逻辑：回合 / 经济 / 炸弹 / 伤害 / 击杀 / 购买 / 掉落武器
 // ======================================================================
 import * as THREE from 'three';
-import { WEAPONS, GEAR, ROUND, ECON, GRENADE_LIMIT, BOT_NAMES, MOVE, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, GUN_AUDIO } from './config.js';
+import { WEAPONS, GEAR, ROUND, ECON, GRENADE_LIMIT, BOT_NAMES, MOVE, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, GUN_AUDIO, AIM_WEAPON_POOLS, normalizeAimWeapons } from './config.js';
 import { Player, makeItem } from './entities.js';
 import { playerMove, resolvePlayerCollisions, rescuePlayerFromSolid } from './physics.js';
 import { updateWeapon, switchSlot, switchGrenade, patternAt } from './weapons.js';
@@ -36,6 +36,9 @@ export class Game {
     this.roundTime = this.map?.mode === 'aim' ? ROUND.aimRoundTime : ROUND.roundTime;
     this.buyTime = this.map?.mode === 'aim' ? ROUND.aimBuyTime : ROUND.buyTime;
     this.startMoney = ECON.start;
+    this.aimWeapons = normalizeAimWeapons();
+    this.aimRoundCat = null;
+    this.aimRoundWeapon = null;
     this.net = null;
     this.netRole = 'offline'; // 'offline' | 'host' | 'client'
     this.localPingMs = 1;
@@ -73,6 +76,7 @@ export class Game {
       difficulty,
       startMoney: customOpts?.startMoney ?? ECON.start,
       winRounds: customOpts?.winRounds ?? ROUND.winRounds,
+      aimWeapons: customOpts?.aimWeapons,
       mapId: customOpts?.mapId || this.map?.id || 'sandline',
       characterStyle,
     });
@@ -87,10 +91,14 @@ export class Game {
     this.players = [];
     this.matchOver = false;
     this.netRole = opts.role || 'offline';
+    const isAim = this.map?.mode === 'aim';
     this.difficulty = opts.difficulty || 'normal';
     this.startMoney = opts.startMoney ?? ECON.start;
-    this.winRounds = opts.winRounds ?? ROUND.winRounds;
-    this.halfRounds = Math.max(1, this.winRounds - 1);
+    this.aimWeapons = normalizeAimWeapons(opts.aimWeapons);
+    this.aimRoundCat = null;
+    this.aimRoundWeapon = null;
+    this.winRounds = Math.max(1, Math.min(50, Math.floor(Number(opts.winRounds) || (isAim ? 9 : ROUND.winRounds))));
+    this.halfRounds = isAim ? 9999 : Math.max(1, this.winRounds - 1);
     this.characterStyle = opts.characterStyle === 'classic' ? 'classic' : 'realistic';
 
     const covertPool = GUN_SKINS.filter(s => s.covert);
@@ -184,16 +192,25 @@ export class Game {
   // ------------------------------------------------------------------
   startRound() {
     this.round++;
-    if (this.round === this.halfRounds + 1) this.swapSides();
+    const isAim = this.map?.mode === 'aim';
+    if (!isAim && this.round === this.halfRounds + 1) this.swapSides();
     this.effects.clearRound();
     this.grenades.clear();
     for (const d of this.dropped) this.scene.remove(d.mesh);
     this.dropped = [];
-    const isAim = this.map?.mode === 'aim';
-    if (this.round === 1 || this.round === this.halfRounds + 1) {
-      // keep standard starting money on round 1 / half swap
-    } else if (isAim && this.startMoney >= 16000) {
-      for (const p of this.players) if (p.team === 'CT' || p.team === 'T') p.money = this.startMoney;
+    if (isAim) {
+      const cats = normalizeAimWeapons(this.aimWeapons);
+      const cat = cats[Math.floor(Math.random() * cats.length)];
+      const pool = AIM_WEAPON_POOLS[cat]?.weapons || AIM_WEAPON_POOLS.rifle.weapons;
+      let candidates = pool.length > 1 && this.aimRoundWeapon
+        ? pool.filter(w => w !== this.aimRoundWeapon)
+        : pool;
+      if (!candidates.length) candidates = pool;
+      this.aimRoundCat = cat;
+      this.aimRoundWeapon = candidates[Math.floor(Math.random() * candidates.length)];
+    } else {
+      this.aimRoundCat = null;
+      this.aimRoundWeapon = null;
     }
     if (this.bomb.mesh) { this.scene.remove(this.bomb.mesh); this.bomb.mesh = null; }
     this.bomb.state = isAim ? 'none' : 'carried'; this.bomb.carrier = null; this.bomb.site = null;
@@ -207,7 +224,19 @@ export class Game {
         if (p.model) p.model.root.visible = false;
         continue;
       }
-      if (!p.alive || p.forceReset) {
+      if (isAim) {
+        p.inv = { primary: null, secondary: null, knife: true, grenades: [], c4: false };
+        p.resetWeaponState();
+        if (this.aimRoundCat === 'pistol') {
+          p.inv.secondary = makeItem(this.aimRoundWeapon, p.skinFor(this.aimRoundWeapon));
+          p.slot = 'secondary'; p.lastSlot = 'knife';
+        } else {
+          p.inv.primary = makeItem(this.aimRoundWeapon, p.skinFor(this.aimRoundWeapon));
+          p.inv.secondary = makeItem('p250', p.skinFor('p250'));
+          p.slot = 'primary'; p.lastSlot = 'secondary';
+        }
+        p.armor = 100; p.helmet = true; p.defuser = false; p.forceReset = false;
+      } else if (!p.alive || p.forceReset) {
         p.resetInventory(); p.armor = 0; p.helmet = false; p.defuser = false; p.forceReset = false;
       } else {
         p.refillAmmo();
@@ -241,13 +270,13 @@ export class Game {
     this.roundClock = this.roundTime;
     this.buyTime = isAim ? ROUND.aimBuyTime : ROUND.buyTime;
     this.teamAI.T.newRound(); this.teamAI.CT.newRound();
-    this.buyUntil = this.time + this.phaseT + this.buyTime;
+    this.buyUntil = isAim ? 0 : (this.time + this.phaseT + this.buyTime);
     this.roundStartTime = this.time;
     this.mvp = null;
-    // 机器人购买（稍作延迟更自然）
-    for (const p of this.players) if (p.isBot) p.buyAt = this.time + 0.4 + Math.random() * 3.5;
+    // 机器人购买（单挑模式无经济系统，自动对称发枪）
+    for (const p of this.players) if (p.isBot) p.buyAt = isAim ? 0 : (this.time + 0.4 + Math.random() * 3.5);
     this.hud?.roundStart(this);
-    if (this.netRole === 'host') this.net?.emitEvent({ kind: 'roundStart', round: this.round });
+    if (this.netRole === 'host') this.net?.emitEvent({ kind: 'roundStart', round: this.round, aimWeapon: this.aimRoundWeapon, aimCat: this.aimRoundCat });
   }
 
   swapSides() {
@@ -1137,11 +1166,12 @@ export class Game {
     if (!assister && victim.flashedBy && this.time - victim.flashedBy.t < 3 && victim.flashedBy.p !== attacker) { victim.flashedBy.p.assists++; assister = victim.flashedBy.p; }
     const blind = !!(attacker && this.time < attacker.flashUntil - 0.5);
     if (attacker && attacker !== victim) {
-      if (attacker.team === victim.team) { attacker.money = Math.max(0, attacker.money - 300); attacker.kills--; }
+      if (attacker.team === victim.team) { if (this.map?.mode !== 'aim') attacker.money = Math.max(0, attacker.money - 300); attacker.kills--; }
       else {
         attacker.kills++; attacker.roundKills++; attacker.score += 2;
-        const reward = WEAPONS[weaponId]?.reward ?? 300;
-        attacker.money = Math.min(ECON.max, attacker.money + reward);
+        const isAim = this.map?.mode === 'aim';
+        const reward = isAim ? 0 : (WEAPONS[weaponId]?.reward ?? 300);
+        if (!isAim) attacker.money = Math.min(ECON.max, attacker.money + reward);
         const card = {
           seq: attacker.roundCards.length + 1,
           hs: !!headshot,
@@ -1154,7 +1184,7 @@ export class Game {
           at: this.time,
         };
         attacker.roundCards.push(card);
-        if (attacker === this.local) this.hud?.moneyPopup(reward, WEAPONS[weaponId]?.name || '');
+        if (!isAim && attacker === this.local) this.hud?.moneyPopup(reward, WEAPONS[weaponId]?.name || '');
         if (attacker === this.fpPlayer()) {
           this.audio.play(headshot ? 'killHeadshot' : 'killConfirm', { vol: headshot ? 0.88 : 0.80 });
           this.hud?.hitConfirm(headshot, true);
@@ -1211,26 +1241,29 @@ export class Game {
 
   endRound(winner, reason) {
     if (this.phase !== 'live') return;
+    const isAim = this.map?.mode === 'aim';
     this.phase = 'over';
-    this.phaseT = ROUND.endDelay;
+    this.phaseT = isAim ? 3.5 : ROUND.endDelay;
     this.scores[winner]++;
     const loser = other(winner);
-    const winAmt = reason === 'bomb' ? ECON.winBomb : reason === 'defused' ? ECON.winDefuse : reason === 'time' ? ECON.winTime : ECON.winElim;
-    const lossAmt = ECON.lossBonus[Math.min(this.lossStreak[loser], 4)];
-    for (const p of this.players) {
-      if (p.team !== 'CT' && p.team !== 'T') continue;
-      if (p.team === winner) p.money += winAmt;
-      else {
-        let amt = lossAmt;
-        if (p.team === 'T' && this.bomb.state === 'planted' || p.team === 'T' && this.bomb.state === 'defused') amt += ECON.plantTeamBonus;
-        // CS 规则：时间耗尽时存活的 T 无失败奖励
-        if (reason === 'time' && p.team === 'T' && p.alive) amt = 0;
-        p.money += amt;
+    if (!isAim) {
+      const winAmt = reason === 'bomb' ? ECON.winBomb : reason === 'defused' ? ECON.winDefuse : reason === 'time' ? ECON.winTime : ECON.winElim;
+      const lossAmt = ECON.lossBonus[Math.min(this.lossStreak[loser], 4)];
+      for (const p of this.players) {
+        if (p.team !== 'CT' && p.team !== 'T') continue;
+        if (p.team === winner) p.money += winAmt;
+        else {
+          let amt = lossAmt;
+          if (p.team === 'T' && this.bomb.state === 'planted' || p.team === 'T' && this.bomb.state === 'defused') amt += ECON.plantTeamBonus;
+          // CS 规则：时间耗尽时存活的 T 无失败奖励
+          if (reason === 'time' && p.team === 'T' && p.alive) amt = 0;
+          p.money += amt;
+        }
+        p.money = Math.min(ECON.max, p.money);
       }
-      p.money = Math.min(ECON.max, p.money);
+      this.lossStreak[loser] = Math.min(this.lossStreak[loser] + 1, 4);
+      this.lossStreak[winner] = Math.max(0, this.lossStreak[winner] - 1);
     }
-    this.lossStreak[loser] = Math.min(this.lossStreak[loser] + 1, 4);
-    this.lossStreak[winner] = Math.max(0, this.lossStreak[winner] - 1);
     if (!this.mvp) {
       const cands = this.players.filter(p => p.team === winner).sort((a, b) => b.roundKills - a.roundKills || b.roundDamage - a.roundDamage);
       this.mvp = cands[0];
@@ -1239,10 +1272,16 @@ export class Game {
     this.history.push(winner);
     (this.reasons || (this.reasons = [])).push(winner + ':' + reason);
     this.audio.play(winner === 'CT' ? 'winCT' : 'winT', { vol: 0.45 });
-    setTimeout(() => this.audio.say(winner === 'CT' ? 'Counter-terrorists win.' : 'Terrorists win.'), reason === 'bomb' || reason === 'defused' ? 1700 : 300);
+    if (!isAim) {
+      setTimeout(() => this.audio.say(winner === 'CT' ? 'Counter-terrorists win.' : 'Terrorists win.'), reason === 'bomb' || reason === 'defused' ? 1700 : 300);
+    }
     const total = this.scores.T + this.scores.CT;
-    if (this.scores.T >= this.winRounds || this.scores.CT >= this.winRounds || total >= this.halfRounds * 2) { this.matchOver = true; this.phaseT = 8; }
-    else if (total === this.halfRounds) this.phaseT = ROUND.endDelay + 2;
+    if (isAim) {
+      if (this.scores.T >= this.winRounds || this.scores.CT >= this.winRounds) { this.matchOver = true; this.phaseT = 6; }
+    } else {
+      if (this.scores.T >= this.winRounds || this.scores.CT >= this.winRounds || total >= this.halfRounds * 2) { this.matchOver = true; this.phaseT = 8; }
+      else if (total === this.halfRounds) this.phaseT = ROUND.endDelay + 2;
+    }
     this.hud?.roundEnd(this, winner, reason, this.mvp);
     if (this.netRole !== 'client') {
       this.botLearner?.recordRoundEnd({
@@ -1342,6 +1381,7 @@ export class Game {
   //  购买
   // ------------------------------------------------------------------
   canBuy(p) {
+    if (this.map?.mode === 'aim') return false;
     return !!p && p.alive && (p.team === 'CT' || p.team === 'T') && (this.phase === 'freeze' || (this.phase === 'live' && this.time < this.buyUntil)) && this.map.inBuyZone(p.team, p.pos);
   }
   canTakeGrenade(p, id) {

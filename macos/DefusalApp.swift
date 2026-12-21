@@ -1072,6 +1072,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var cachedBridgeLocalIpsJS = "[]"
     private var cachedBridgeMaxHz = 120
 
+    private let botBrainQueue = DispatchQueue(label: "com.defusal.botbrain", qos: .utility)
+    private lazy var botBrainURL: URL = {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("com.defusal.tactical", isDirectory: true)
+            .appendingPathComponent("bot-brain.json")
+    }()
+
     private lazy var updateDir: URL = {
         if let dir = updateTestDir {
             return URL(fileURLWithPath: dir, isDirectory: true)
@@ -1452,6 +1461,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return Bundle.main.url(forResource: "index", withExtension: "html")
     }
 
+    private func readSavedBotBrainJSLiteral() -> String {
+        guard let data = try? Data(contentsOf: botBrainURL),
+              data.count > 0 && data.count <= 2_000_000,
+              let text = String(data: data, encoding: .utf8),
+              (try? JSONSerialization.jsonObject(with: data)) != nil else {
+            return "null"
+        }
+        return jsStringLiteral(text)
+    }
+
     private func makeBridgeJS() -> String {
         let safeVer = Self.isValidHex(activeVersion, len: 12) ? activeVersion : "dev"
         let pendingLit: String = {
@@ -1481,6 +1500,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           appVersion: '\(safeVer)',
           updateSource: '\(activeSource)',
           pendingUpdate: \(pendingLit),
+          savedBotBrain: \(readSavedBotBrainJSLiteral()),
+          syncBotBrain(jsonStr) {
+            window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'syncBotBrain', data: String(jsonStr || '') });
+          },
           setLock(on) {
             window.webkit.messageHandlers.nativeHost.postMessage({ cmd: 'lock', value: !!on });
           },
@@ -1822,6 +1845,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             } else {
                 fputs("NET_TEST_ERROR: \(json)\n", stderr)
                 exit(1)
+            }
+        case "syncBotBrain":
+            if let raw = dict["data"] as? String, raw.utf8.count > 0, raw.utf8.count <= 2_000_000 {
+                let dst = botBrainURL
+                botBrainQueue.async {
+                    guard let data = raw.data(using: .utf8),
+                          (try? JSONSerialization.jsonObject(with: data)) != nil else { return }
+                    let dir = dst.deletingLastPathComponent()
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try? data.write(to: dst, options: .atomic)
+                }
             }
         case "quit":
             setMouseCaptured(false)

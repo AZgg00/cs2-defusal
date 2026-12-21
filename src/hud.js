@@ -1,7 +1,8 @@
 // ======================================================================
 //  HUD：CS2 风格布局（左下血甲 / 右下弹药 / 顶部比分计时 / 雷达 / 击杀信息）
 // ======================================================================
-import { WEAPONS, GEAR, BUY_MENU, TEAM_NAME, ROUND, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
+import { WEAPONS, GEAR, BUY_MENU, TEAM_NAME, TEAM_NAME_AIM, AIM_WEAPON_POOLS, ROUND, KNIFE_LIST, KNIFE_FINISHES, SKIN_WEAPONS, GUN_SKINS, DEFAULT_WEAPON_SKINS, weaponSkinLabel } from './config.js';
+const teamLabel = (g, t) => ((g?.map?.mode === 'aim' ? TEAM_NAME_AIM[t] : TEAM_NAME[t]) || t);
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const isWinBrowser = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent || '');
@@ -234,7 +235,12 @@ export class HUD {
     this._cls('tmFrz', E.timer, 'freeze', g.phase === 'freeze');
     this._txt('scCt', E.scoreCt, g.scores.CT);
     this._txt('scT', E.scoreT, g.scores.T);
-    this._txt('rnd', this.roundLbl, `第 ${g.round} 回合` + (g.round === g.halfRounds ? ' · 上半场最后一回合' : g.scores.CT === (g.winRounds - 1) || g.scores.T === (g.winRounds - 1) ? ' · 赛点' : ''));
+    const isAim = g.map?.mode === 'aim';
+    const aimGunName = isAim && g.aimRoundWeapon && WEAPONS[g.aimRoundWeapon] ? ` · ${WEAPONS[g.aimRoundWeapon].name}` : '';
+    const rndTxt = isAim
+      ? `第 ${g.round} 回合 · 先赢 ${g.winRounds} 局${aimGunName}` + ((g.scores.CT === (g.winRounds - 1) || g.scores.T === (g.winRounds - 1)) ? ' · 赛点' : '')
+      : `第 ${g.round} 回合` + (g.round === g.halfRounds ? ' · 上半场最后一回合' : g.scores.CT === (g.winRounds - 1) || g.scores.T === (g.winRounds - 1) ? ' · 赛点' : '');
+    this._txt('rnd', this.roundLbl, rndTxt);
     const netInfo = g.netStatusText ? g.netStatusText() : '';
     this._cls('netHid', this.netBadge, 'hidden', !netInfo);
     if (netInfo) this._txt('netTxt', this.netBadge, netInfo);
@@ -266,13 +272,15 @@ export class HUD {
       this._html('arIco', E.arIco, target.helmet ? ICON.helmet : ICON.armor);
       this._cls('kit', E.kitIco, 'hidden', !target.defuser);
     }
-    // 金钱与位置
-    this._cls('monH', this.money, 'hidden', isSpecViewer && !target);
-    this._cls('monMinH', this.moneyMin, 'hidden', isSpecViewer);
+    // 金钱与位置（单挑模式无经济系统）
+    this._cls('monH', this.money, 'hidden', isAim || (isSpecViewer && !target));
+    this._cls('monMinH', this.moneyMin, 'hidden', isAim || isSpecViewer);
     if (target) {
-      this._txt('mon', this.money, '$' + (isSpecViewer ? target.money : me.money));
-      if (!isSpecViewer) this._html('monMin', this.moneyMin, `下回合最低 <b>$${g.minNextMoney(me)}</b>`);
-      const inBuy = me.alive && g.canBuy(me);
+      if (!isAim) {
+        this._txt('mon', this.money, '$' + (isSpecViewer ? target.money : me.money));
+        if (!isSpecViewer) this._html('monMin', this.moneyMin, `下回合最低 <b>$${g.minNextMoney(me)}</b>`);
+      }
+      const inBuy = !isAim && me.alive && g.canBuy(me);
       this._cls('inBuy', this.buyIco, 'hidden', !inBuy);
       this._txt('loc', this.loc, target.alive ? g.map.areaName(target.pos.x, target.pos.z, target.pos.y) : '');
       // 弹药
@@ -294,7 +302,7 @@ export class HUD {
         E.nades.innerHTML = nades.map(n => `<span class="nade ${n}">${WEAPONS[n].name.slice(0, 2)}</span>`).join('') + (target.inv.c4 ? `<span class="nade c4">${ICON.bomb}</span>` : '');
       }
     } else {
-      if (!isSpecViewer) {
+      if (!isAim && !isSpecViewer) {
         this._txt('mon', this.money, '$' + me.money);
         this._html('monMin', this.moneyMin, `下回合最低 <b>$${g.minNextMoney(me)}</b>`);
       }
@@ -329,7 +337,8 @@ export class HUD {
       if (me.slot === 'c4' && g.phase === 'live') hint = g.map.inSite(me.pos) ? (isTouch ? '按住右侧 <b>安放C4</b> 或 <b>开火</b> 下包' : '按住 <b>E</b> 或 <b>左键</b> 安放炸弹') : '前往 <b>A</b> 或 <b>B</b> 包点安放炸弹';
       else if (me.team === 'CT' && planted && me.pos.distanceTo(g.bomb.pos) < 72 && me.defuseT === 0) hint = isTouch ? '按住右侧 <b>拆包</b> 按钮拆除炸弹' : '按住 <b>E</b> 拆除炸弹';
       else if (me.inv.c4 && g.phase === 'live' && g.map.inSite(me.pos)) hint = isTouch ? '按住 <b>安放C4</b> 下包' : '按住 <b>E</b> 安放炸弹 · 或按 <b>5</b> 切换 C4';
-      else if (g.phase === 'freeze' && g.round <= 1 && g.phaseT > (g.map?.mode === 'aim' ? ROUND.aimFreeze : ROUND.freeze) - 6) hint = isTouch ? '点击左下 <b>🛒 商店</b> 买枪与换红皮/刀' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
+      else if (g.phase === 'freeze' && isAim && g.aimRoundWeapon && WEAPONS[g.aimRoundWeapon]) hint = `本回合：<b>${AIM_WEAPON_POOLS[g.aimRoundCat]?.label || ''} · ${WEAPONS[g.aimRoundWeapon].name}</b>${isTouch ? ' · 点击 <b>🛒</b> 换红皮/名刀' : ' · 按 <b>K</b> 更换武器红皮与 CS2 刀具'}`;
+      else if (g.phase === 'freeze' && !isAim && g.round <= 1 && g.phaseT > ROUND.freeze - 6) hint = isTouch ? '点击左下 <b>🛒 商店</b> 买枪与换红皮/刀' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
       if (!hint) {
         this._lookT = (this._lookT || 0) - dt;
         if (this._lookT <= 0) { this._lookT = 0.08; this._lookIdx = g.lookDropped ? g.lookDropped(me) : -1; }
@@ -420,7 +429,7 @@ export class HUD {
         const hintHtml = isTouch ? '' : (canSwitchMode
           ? `<small>左/右键 切换玩家 · 1-9 直选 · 空格 切视角${canSeeAll ? ' · X 透视' : ''}</small>`
           : `<small>左/右键 切换队友 · 1-9 直选</small>`);
-        specHtml = `<div class="sp-row"><span class="sp-mode">${modeTxt}</span><b class="${tLow}">${activeSpec.name}</b><span class="sp-kd">${activeSpec.kills}/${activeSpec.assists}/${activeSpec.deaths}</span><span class="sp-mon">$${activeSpec.money}</span><span class="sp-hp">${activeSpec.health} HP</span>${swName ? `<span class="sp-wpn">${swName}</span>` : ''}${xBadge}</div>${hintHtml}`;
+        specHtml = `<div class="sp-row"><span class="sp-mode">${modeTxt}</span><b class="${tLow}">${activeSpec.name}</b><span class="sp-kd">${activeSpec.kills}/${activeSpec.assists}/${activeSpec.deaths}</span>${isAim ? '' : `<span class="sp-mon">$${activeSpec.money}</span>`}<span class="sp-hp">${activeSpec.health} HP</span>${swName ? `<span class="sp-wpn">${swName}</span>` : ''}${xBadge}</div>${hintHtml}`;
       } else {
         specHtml = '<div class="sp-row"><span class="sp-mode">观战中</span><span>等待下一回合…</span></div>';
       }
@@ -485,22 +494,27 @@ export class HUD {
       ctx.fillStyle = b.state === 'planted' ? (Math.sin(g.time * 10) > 0 ? '#ff3b30' : '#ffb000') : '#ffb000';
       ctx.fillRect(b.pos.x * ppu - 5, b.pos.z * ppu - 4, 10, 8);
     }
-    // 玩家点
+    // 玩家点（单挑模式雷达严禁向存活玩家暴露敌人位置，仅显示队友与自己）
+    const isAim = g.map?.mode === 'aim';
     for (const p of g.players) {
       if (p === target || p.team === 'SPEC') continue;
-      const ally = canSeeAll || p.team === me.team;
-      if (!ally && !(p.alive && p.spottedBy && p.spottedBy[me.team] > g.time)) continue;
+      const isAlly = p.team === me.team;
+      if (!canSeeAll && !isAlly) {
+        if (isAim) continue;
+        if (!(p.alive && p.spottedBy && p.spottedBy[me.team] > g.time)) continue;
+      }
+      const showTeamColor = canSeeAll || isAlly;
       const x = p.pos.x * ppu, y = p.pos.z * ppu;
       if (!p.alive) {
-        if (!ally) continue;
+        if (!showTeamColor) continue;
         ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(x - 3, y - 3); ctx.lineTo(x + 3, y + 3); ctx.moveTo(x + 3, y - 3); ctx.lineTo(x - 3, y + 3); ctx.stroke();
         continue;
       }
-      ctx.fillStyle = ally ? (p.team === 'CT' ? '#5aa9ff' : '#f2c14e') : '#ff3b30';
+      ctx.fillStyle = showTeamColor ? (p.team === 'CT' ? '#5aa9ff' : '#f2c14e') : '#ff3b30';
       ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 1; ctx.stroke();
-      if (ally && p.inv.c4) { ctx.fillStyle = '#ffb000'; ctx.fillRect(x - 2, y - 9, 4, 3); }
+      if (showTeamColor && p.inv.c4) { ctx.fillStyle = '#ffb000'; ctx.fillRect(x - 2, y - 9, 4, 3); }
     }
     ctx.restore();
     // 自己（中心箭头）
@@ -566,7 +580,14 @@ export class HUD {
     this._cardOwnerId = -1;
     this._cardCount = -1;
     this.killCardsEl.innerHTML = '';
-    if (g.round === g.halfRounds + 1) this.message('下半场开始 — 已交换阵营', 4, true);
+    const isAim = g.map?.mode === 'aim';
+    if (isAim) {
+      const wTxt = g.aimRoundWeapon && WEAPONS[g.aimRoundWeapon]
+        ? `${AIM_WEAPON_POOLS[g.aimRoundCat]?.label || ''} · ${WEAPONS[g.aimRoundWeapon].name}`
+        : '';
+      if (g.round === 1 && g.local) this.message(g.local.team === 'SPEC' ? '已进入观战席' : `随机分边：你在 ${teamLabel(g, g.local.team)}${wTxt ? ' · 本回合 ' + wTxt : ''}`, 3.5);
+      else if (wTxt) this.message(`本回合武器：${wTxt}`, 2.5);
+    } else if (g.round === g.halfRounds + 1) this.message('下半场开始 — 已交换阵营', 4, true);
     else if (g.round === 1 && g.local) this.message(g.local.team === 'SPEC' ? '已进入观战席' : `你在 ${TEAM_NAME[g.local.team]} 阵营`, 4);
     this.showSlots();
   }
@@ -576,8 +597,9 @@ export class HUD {
     this._sty('mop', this.msg, 'opacity', '0');
     const b = this.banner;
     b.className = 'banner ' + winner.toLowerCase();
-    const r = REASON[reason]?.[winner] || '';
-    b.innerHTML = `<div class="who">${TEAM_NAME[winner]} 获胜</div><div class="why">${r}</div>` +
+    const isAim = g.map?.mode === 'aim';
+    const r = isAim ? (reason === 'time' ? '时间耗尽，血量领先获胜' : '对手已被消灭') : (REASON[reason]?.[winner] || '');
+    b.innerHTML = `<div class="who">${teamLabel(g, winner)} 获胜</div><div class="why">${r}</div>` +
       (mvp ? `<div class="mvp">★ 本回合 MVP：<b>${mvp.name}</b>${mvp.roundKills ? ` · ${mvp.roundKills} 杀` : ''}</div>` : '');
   }
   gameOver(g) {
@@ -711,7 +733,7 @@ export class HUD {
     const ovClose = $('#ov-close', this.overviewTitle);
     if (ovClose) bindCloseTap(ovClose, () => this.toggleMap(false));
     this._ovT = 0;
-    if (mode) this.drawOverview(this.game.fpPlayer?.() || this.game.local, { canSeeAll: this.game.local?.team === 'SPEC' || this.game.netRole === 'offline' });
+    if (mode) this.drawOverview(this.game.fpPlayer?.() || this.game.local, { canSeeAll: this.game.local?.team === 'SPEC' || (!this.game.local?.alive && this.game.netRole === 'offline') });
     this.onModalChange?.();
   }
   // 全图总览：不旋转、北朝上，标出全部队友位置/名字/朝向、已暴露敌人、炸弹与自己
@@ -746,11 +768,16 @@ export class HUD {
       ctx.fillStyle = b.state === 'planted' ? (Math.sin(g.time * 10) > 0 ? '#ff3b30' : '#ffb000') : '#ffb000';
       ctx.fillRect(b.pos.x * ppu - 6, b.pos.z * ppu - 5, 12, 10);
     }
+    const isAim = g.map?.mode === 'aim';
     ctx.font = `700 ${big ? 12 : 11}px "Helvetica Neue", "PingFang SC", Arial`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
     for (const p of g.players) {
       if (p.team === 'SPEC') continue;
-      const ally = canSeeAll || p.team === me.team;
-      if (!ally && !(p.alive && p.spottedBy && p.spottedBy[me.team] > g.time)) continue;
+      const isAlly = p.team === me.team;
+      if (!canSeeAll && !isAlly) {
+        if (isAim) continue;
+        if (!(p.alive && p.spottedBy && p.spottedBy[me.team] > g.time)) continue;
+      }
+      const ally = canSeeAll || isAlly;
       const x = p.pos.x * ppu, y = p.pos.z * ppu;
       if (!p.alive) {
         if (!ally) continue;
@@ -782,13 +809,14 @@ export class HUD {
   }
   renderBoard(final = false) {
     const g = this.game, me = g.local;
-    const canSeeAll = me.team === 'SPEC' || g.netRole === 'offline';
+    const isAim = g.map?.mode === 'aim';
+    const canSeeAll = me.team === 'SPEC' || (!me.alive && g.netRole === 'offline') || final || g.phase === 'gameover';
     const row = p => `<tr class="${p === me ? 'me' : ''} ${p.alive ? '' : 'dead'}">
       <td class="nm">${p.alive ? '' : ICON.skull}${p.name}${p.disconnected ? ' <span style="color:#ff9f5a;font-size:11px;margin-left:4px">[掉线重连中]</span>' : ''}${p.inv.c4 && (canSeeAll || p.team === me.team) ? ' <span class="c4tag">C4</span>' : ''}${p.defuser && (canSeeAll || p.team === me.team) ? ' <span class="kittag">拆</span>' : ''}</td>
-      <td>${(canSeeAll || p.team === me.team) ? '$' + p.money + `<small class="sb-min">≥$${g.minNextMoney(p)}</small>` : ''}</td><td>${p.kills}</td><td>${p.assists}</td><td>${p.deaths}</td><td>${p.mvps ? '★' + p.mvps : ''}</td><td>${p.score + p.kills * 0}</td><td class="ping">${p.isBot ? 'BOT' : ((p.pingMs ?? g.localPingMs ?? 1) + 'ms')}</td></tr>`;
+      ${isAim ? '' : `<td>${(canSeeAll || p.team === me.team) ? '$' + p.money + `<small class="sb-min">≥$${g.minNextMoney(p)}</small>` : ''}</td>`}<td>${p.kills}</td><td>${p.assists}</td><td>${p.deaths}</td><td>${p.mvps ? '★' + p.mvps : ''}</td><td>${p.score + p.kills * 0}</td><td class="ping">${p.isBot ? 'BOT' : ((p.pingMs ?? g.localPingMs ?? 1) + 'ms')}</td></tr>`;
     const team = t => g.players.filter(p => p.team === t).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
     const specs = g.players.filter(p => p.team === 'SPEC');
-    const hist = g.history.map((w, i) => `<span class="${w.toLowerCase()} ${i === g.halfRounds - 1 ? 'half' : ''}"></span>`).join('');
+    const hist = g.history.map((w, i) => `<span class="${w.toLowerCase()} ${!isAim && i === g.halfRounds - 1 ? 'half' : ''}"></span>`).join('');
     let head = '';
     if (final || g.phase === 'gameover') {
       const isOnline = g.netRole === 'host' || g.netRole === 'client';
@@ -796,7 +824,7 @@ export class HUD {
       let titleHtml = '';
       if (me.team === 'SPEC') {
         const ct = g.scores.CT, t = g.scores.T;
-        const lbl = ct > t ? '反恐精英获胜' : t > ct ? '恐怖分子获胜' : '平局';
+        const lbl = ct > t ? `${teamLabel(g, 'CT')}获胜` : t > ct ? `${teamLabel(g, 'T')}获胜` : '平局';
         titleHtml = `<div class="final-title">${lbl} <span>${ct} : ${t}</span></div>`;
       } else {
         const myScore = g.scores[me.team], op = g.scores[me.team === 'T' ? 'CT' : 'T'];
@@ -819,10 +847,11 @@ export class HUD {
         head = `${titleHtml}<button type="button" class="btn" id="btn-again">返回主菜单</button>`;
       }
     }
+    const sbHeadTxt = isAim ? `红线 · 1v1 对枪竞技 · 先赢 ${g.winRounds} 局` : `沙城 · 爆破模式 · 先赢 ${g.winRounds} 局`;
     this.board.innerHTML = `${head}
-      <div class="sb-head"><div class="map">沙城 · 爆破模式 · 竞技 MR12</div><div class="hist">${hist}</div></div>
-      ${['CT', 'T'].map(t => `<div class="sb-team ${t.toLowerCase()}"><div class="sb-title"><b>${g.scores[t]}</b> ${TEAM_NAME[t]}</div>
-      <table><thead><tr><th class="nm">玩家</th><th>金钱</th><th>击杀</th><th>助攻</th><th>死亡</th><th>MVP</th><th>得分</th><th>延迟</th></tr></thead>
+      <div class="sb-head"><div class="map">${sbHeadTxt}</div><div class="hist">${hist}</div></div>
+      ${['CT', 'T'].map(t => `<div class="sb-team ${t.toLowerCase()}"><div class="sb-title"><b>${g.scores[t]}</b> ${teamLabel(g, t)}</div>
+      <table><thead><tr><th class="nm">玩家</th>${isAim ? '' : '<th>金钱</th>'}<th>击杀</th><th>助攻</th><th>死亡</th><th>MVP</th><th>得分</th><th>延迟</th></tr></thead>
       <tbody>${team(t).map(row).join('')}</tbody></table></div>`).join('')}
       ${specs.length ? `<div class="sb-spec">👁 观战席：${specs.map(p => p.name).join('、')}</div>` : ''}`;
     const btnRematch = $('#btn-rematch', this.board);
@@ -839,6 +868,7 @@ export class HUD {
   toggleBuy(show) {
     const g = this.game, me = g.local;
     if (!me || me.team === 'SPEC') return false;
+    if (show && g.map?.mode === 'aim') { this.message('单挑模式每回合自动对称发枪，无经济商店', 1.4); return false; }
     if (show && !g.canBuy(me)) { this.message(me.alive ? (g.map.inBuyZone(me.team, me.pos) ? '购买时间已结束' : '你不在购买区内') : '', 1.5); return false; }
     this.buyEl.classList.toggle('hidden', !show);
     this.buyCat = -1;

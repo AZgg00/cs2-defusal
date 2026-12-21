@@ -7,7 +7,8 @@
     "start": "node server.mjs",
     "build": "node scripts/build.mjs",
     "app": "node scripts/build-app.mjs",
-    "dmg": "node scripts/build-app.mjs"
+    "dmg": "node scripts/build-app.mjs",
+    "dashboard": "node scripts/ai-dashboard.mjs"
   },
   "dependencies": {
     "esbuild": "^0.24.0",
