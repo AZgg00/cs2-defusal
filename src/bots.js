@@ -418,6 +418,9 @@ export class BotBrain {
     this.peekPhase = 'strafe';
     this.peekPhaseT = 0;
     this.peekDir = ((this.p?.id || 0) & 1) ? 1 : -1;
+    this._safeStrafeAt = 0;
+    this._safeStrafeIn = 0;
+    this._safeStrafeOut = 1;
     this.crouchFight = false;
     this.crouchUntil = 0;
     this.burst = 0; this.pauseUntil = 0;
@@ -828,9 +831,15 @@ export class BotBrain {
 
   _safeStrafeDir(dirSign = 1) {
     const g = this.game, p = this.p;
+    if (dirSign === this._safeStrafeIn && g.time < this._safeStrafeAt) {
+      return this._safeStrafeOut;
+    }
     const rx = Math.cos(p.yaw) * dirSign, rz = -Math.sin(p.yaw) * dirSign;
-    if (g.world?.raycast(p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 42)) return -dirSign;
-    return dirSign;
+    const res = g.world?.raycast(p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 42) ? -dirSign : dirSign;
+    this._safeStrafeIn = dirSign;
+    this._safeStrafeOut = res;
+    this._safeStrafeAt = g.time + 0.10;
+    return res;
   }
 
   _pickOpenSide(dir) {

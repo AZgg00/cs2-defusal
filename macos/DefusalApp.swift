@@ -1031,6 +1031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var lastPresentCount: Int = -1
     private var lastPresentAt: TimeInterval = 0
     private var livePresentHz: Double = 0
+    private var lastPushedPresentHz: Double = -1
     private var windowPausedForPresent = false
     private let isSelfTest = CommandLine.arguments.contains("--self-test")
     private let isNetSelfTest = CommandLine.arguments.contains("--self-test-net")
@@ -2188,6 +2189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         presentHzTimer = nil
         lastPresentCount = -1
         lastPresentAt = 0
+        lastPushedPresentHz = -1
         guard let wv = webView else { return }
         let t = DispatchSource.makeTimerSource(queue: .main)
         t.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
@@ -2206,8 +2208,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     let hz = Double(cur - self.lastPresentCount) / dt
                     if hz >= 0 && hz <= 500 {
                         self.livePresentHz = hz
-                        let jsVal = String(format: "%.1f", hz)
-                        wv.evaluateJavaScript("if(window.__nativeHost){window.__nativeHost.presentHz=\(jsVal);}", completionHandler: nil)
+                        if self.lastPushedPresentHz < 0 || abs(hz - self.lastPushedPresentHz) >= 1.5 {
+                            self.lastPushedPresentHz = hz
+                            let jsVal = String(format: "%.1f", hz)
+                            wv.evaluateJavaScript("if(window.__nativeHost){window.__nativeHost.presentHz=\(jsVal);}", completionHandler: nil)
+                        }
                     }
                 }
             }

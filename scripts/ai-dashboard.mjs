@@ -101,7 +101,8 @@ function buildPayload() {
       guardTriggers: m?.guardTriggers || 0,
       tTactics: m?.tTactics || { '0': 1, '1': 1, '2': 1, '3': 1, '4': 1, '5': 1 },
       ctFormations: m?.ctFormations || { c212: 1, c3a: 1, c3b: 1, cmid: 1 },
-      combatStyles: m?.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 },
+      combatStyles: { ...(learner.combat?.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 }) },
+      spots: m?.spots || {},
       humanLanes: m?.humanLanes || { A: 1, B: 1, mid: 1 },
       humanDefense: m?.humanDefense || { A_long: 1, A_short: 1, B_rush: 1, Mid_to_B: 1 },
       hotspots: m?.hotspots || [],
@@ -110,9 +111,16 @@ function buildPayload() {
       diffs,
     };
   }
-  const totalRounds = MAP_LIST.reduce((s, id) => s + (summary[id].rounds || 0), 0);
-  const totalDuels = MAP_LIST.reduce((s, id) => s + (summary[id].selfPlayDuels || 0), 0);
+  const totalRounds = Math.max(learner.combat?.rounds || 0, MAP_LIST.reduce((s, id) => s + (summary[id].rounds || 0), 0));
+  const totalDuels = learner.combat?.selfPlayDuels || 0;
   const totalGuards = MAP_LIST.reduce((s, id) => s + (summary[id].guardTriggers || 0), 0);
+  const combat = {
+    rounds: totalRounds,
+    selfPlayDuels: totalDuels,
+    combatStyles: { ...(learner.combat?.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 }) },
+    profile: { ...(learner.combat?.profile || { crouchRate: 0.2, peekSpeed: 0.4, samples: 0 }) },
+    diffs: Object.fromEntries(DIFFICULTY_ORDER.map(d => [d, learner.getStats('sandline', d)])),
+  };
   return {
     brainPath: BRAIN_PATH,
     exists,
@@ -121,6 +129,7 @@ function buildPayload() {
     totalRounds,
     totalDuels,
     totalGuards,
+    combat,
     meta: {
       difficulties: DIFFICULTY_ORDER.map(d => ({
         key: d,
@@ -230,7 +239,7 @@ function runOfflineSimulation(mapId, difficulty, rounds) {
     let tKills = 0, ctKills = 0;
     for (let d = 0; d < duels; d++) {
       // Slightly favor stronger learned styles to simulate genuine self-play pressure
-      const stW = learner.maps[mid]?.combatStyles || {};
+      const stW = learner.combat?.combatStyles || {};
       const wt = Number(stW[tStyle]) || 1;
       const wc = Number(stW[ctStyle]) || 1;
       const pT = wt / (wt + wc);
@@ -319,6 +328,10 @@ const DASHBOARD_HTML = `<!doctype html>
   .tag.sp { background: rgba(167,139,250,0.18); color: #c4b5fd; }
   .tag.win { background: rgba(125,226,117,0.16); color: var(--ok); }
   .tag.lose { background: rgba(255,107,107,0.16); color: var(--hot); }
+  .section-hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 10px; padding-top: 6px; }
+  .section-hd h3 { margin: 0; font-size: 14px; font-weight: 700; color: #f5f7fb; display: flex; align-items: center; gap: 8px; }
+  .pill { font-size: 10px; padding: 2px 7px; border-radius: 99px; background: rgba(90,169,255,0.16); color: var(--ct); border: 1px solid rgba(90,169,255,0.35); font-weight: 700; }
+  .pill.gold { background: rgba(240,184,74,0.14); color: var(--gold); border-color: rgba(240,184,74,0.35); }
   .toast { font-size: 12px; color: var(--ok); min-height: 16px; }
 </style>
 </head>
@@ -344,16 +357,27 @@ const DASHBOARD_HTML = `<!doctype html>
     </div>
   </header>
 
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-    <div class="tabs">
+  <div class="section-hd">
+    <h3>🧠 全图互通 · 枪法与身法大脑 <span class="pill">沙城 + 红线共享</span></h3>
+    <div class="toast" id="toast"></div>
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <div class="diff-grid" id="diff-grid"></div>
+  <div class="grid2">
+    <div class="card"><h2>CS2 对枪技巧权重 <small>全图互通 · 越高越常用</small></h2><div id="styles-box"></div></div>
+    <div class="card">
+      <h2>全局玩家对枪习惯画像 <small>红线与沙城共同校准</small></h2>
+      <div style="font-size:13px;line-height:1.85;color:var(--text)" id="global-profile-box"></div>
+    </div>
+  </div>
+
+  <div class="section-hd" style="border-top:1px solid var(--border);padding-top:16px">
+    <h3>🗺 分图空间与战术记忆 <span class="pill gold">坐标与爆破战术独立</span></h3>
+    <div class="tabs" style="margin-bottom:0">
       <button class="tab on" data-map="sandline">🏜 沙城 (Sandline)</button>
       <button class="tab" data-map="redline">🔴 红线 (Redline 1v1)</button>
     </div>
-    <div class="toast" id="toast"></div>
   </div>
-
-  <div class="kpis" id="kpis"></div>
-  <div class="diff-grid" id="diff-grid"></div>
 
   <div class="grid2">
     <div class="card">
@@ -367,10 +391,13 @@ const DASHBOARD_HTML = `<!doctype html>
     </div>
   </div>
 
-  <div class="grid3">
-    <div class="card"><h2>CS2 对枪技巧权重 <small>越高越常用</small></h2><div id="styles-box"></div></div>
-    <div class="card"><h2>T 阵营战术偏好 <small>沙城爆破</small></h2><div id="tactics-box"></div></div>
-    <div class="card"><h2>CT 阵型偏好 <small>沙城爆破</small></h2><div id="forms-box"></div></div>
+  <div id="map-tactics-sandline" class="grid2" style="margin-bottom:14px">
+    <div class="card"><h2>T 阵营战术偏好 <small>沙城爆破独有</small></h2><div id="tactics-box"></div></div>
+    <div class="card"><h2>CT 阵型偏好 <small>沙城爆破独有</small></h2><div id="forms-box"></div></div>
+  </div>
+  <div id="map-tactics-redline" class="card" style="display:none;margin-bottom:14px">
+    <h2>红线 1v1 优质架点权重 <small>无爆破战术 · 枪法与身法进度已与沙城完全互通</small></h2>
+    <div id="spots-box"></div>
   </div>
 
   <div class="card">
@@ -465,34 +492,55 @@ function drawTrend(hist) {
 }
 function render(data) {
   lastData = data;
+  const cb = data.combat || { rounds: data.totalRounds, selfPlayDuels: data.totalDuels, combatStyles: {}, profile: {}, diffs: data.summary[curMap].diffs };
   const ms = data.summary[curMap];
   const stDef = ms.diffs.expert || ms.diffs.normal;
   document.getElementById('meta-line').textContent =
-    (data.exists ? '数据文件已连接' : '等待首次对局同步') + ' · ' + data.brainPath + ' · 上次同步: ' + fmtTime(data.updatedAt);
+    (data.exists ? '数据文件已连接 (v3 混合大脑)' : '等待首次对局同步') + ' · ' + data.brainPath + ' · 上次同步: ' + fmtTime(data.updatedAt);
 
   document.getElementById('kpis').innerHTML = [
-    ['总训练回合 (全图)', data.totalRounds, '当前图 ' + ms.rounds + ' 回合'],
-    ['人机互练对枪 (当前图)', ms.selfPlayDuels, '全图累计 ' + data.totalDuels + ' 次'],
-    ['近期人机胜率', stDef.recentWinRate + '%', '最近 12 局非互练样本'],
-    ['防退化回滚次数', ms.guardTriggers, '全图累计 ' + data.totalGuards + ' 次'],
+    ['总训练回合 (全图互通)', cb.rounds, '沙城 ' + data.summary.sandline.rounds + ' · 红线 ' + data.summary.redline.rounds],
+    ['全局互练对枪 (互通)', cb.selfPlayDuels, '当前图 ' + ms.selfPlayDuels + ' 次'],
+    ['当前图近期胜率', stDef.recentWinRate + '%', '最近 12 局非互练样本'],
+    ['防退化回滚次数', data.totalGuards, '当前图 ' + ms.guardTriggers + ' 次'],
   ].map(([l, v, h]) => '<div class="kpi"><div class="lbl">' + l + '</div><div class="val">' + v + '</div><div class="hint">' + h + '</div></div>').join('');
 
   document.getElementById('diff-grid').innerHTML = data.meta.difficulties.map(d => {
-    const s = ms.diffs[d.key];
+    const s = cb.diffs[d.key] || ms.diffs[d.key];
     const lvl = d.uncapped ? ('Lv.' + s.level + ' / ∞') : ('Lv.' + s.level + ' / ' + d.maxLevel);
-    const rndTxt = d.uncapped ? ('已练 ' + s.diffRounds + ' 回合 · 无上限') : (s.diffRounds + ' / ' + d.capRounds + ' 回合' + (s.capped ? ' · 已封顶' : ''));
+    const rndTxt = d.uncapped ? ('全图互通 ' + s.diffRounds + ' 回合 · 无上限') : ('全图互通 ' + s.diffRounds + ' / ' + d.capRounds + ' 回合' + (s.capped ? ' · 已封顶' : ''));
     return '<div class="dcard ' + (d.uncapped ? 'uncap' : '') + '"><div class="top"><span>' + d.label + '</span><span>' + lvl + '</span></div>' +
       '<div class="meta">' + rndTxt + '</div>' +
       '<div class="bar ' + (d.uncapped ? 'hot' : s.capped ? 'gold' : '') + '"><b style="width:' + Math.max(4, s.progressPct) + '%"></b></div></div>';
   }).join('');
 
-  renderBars(document.getElementById('styles-box'), data.meta.combatStyles.map(s => ({ label: s.label, val: ms.combatStyles[s.key] ?? 1 })), '');
-  renderBars(document.getElementById('tactics-box'), Object.entries(data.meta.tTacticLabels).map(([k, l]) => ({ label: l, val: ms.tTactics[k] ?? 1 })), 'gold');
-  renderBars(document.getElementById('forms-box'), Object.entries(data.meta.ctFormLabels).map(([k, l]) => ({ label: l, val: ms.ctFormations[k] ?? 1 })), '');
+  renderBars(document.getElementById('styles-box'), data.meta.combatStyles.map(s => ({ label: s.label, val: cb.combatStyles[s.key] ?? 1 })), '');
+  const gpr = cb.profile || {};
+  document.getElementById('global-profile-box').innerHTML =
+    '<div>采集对枪样本：<b>' + (gpr.samples || 0) + '</b> 次（沙城与红线实时共用）</div>' +
+    '<div>玩家蹲射率：<b>' + Math.round((gpr.crouchRate || 0) * 100) + '%</b>（驱动人机爆头线与预瞄高度微调）</div>' +
+    '<div>玩家拉枪速度：<b>' + Math.round((gpr.peekSpeed || 0) * 100) + '%</b>（驱动人机急停与修正速度加成）</div>' +
+    '<div style="color:var(--muted);font-size:12px;margin-top:6px">在红线 1v1 练出的枪法等级与对枪技巧权重会立即同步到沙城爆破；两张地图的热点坐标与爆破战术仍保持独立。</div>';
+
+  const isRed = curMap === 'redline';
+  document.getElementById('map-tactics-sandline').style.display = isRed ? 'none' : '';
+  document.getElementById('map-tactics-redline').style.display = isRed ? '' : 'none';
+  if (isRed) {
+    const spotEntries = Object.entries(ms.spots || {}).sort((a, b) => (Number(b[1]) || 1) - (Number(a[1]) || 1)).slice(0, 8);
+    if (spotEntries.length) {
+      renderBars(document.getElementById('spots-box'), spotEntries.map(([k, v]) => ({ label: k, val: v })), 'gold');
+    } else {
+      document.getElementById('spots-box').innerHTML = '<div style="color:var(--muted);font-size:12px">暂无红线架点记录（打几局或模拟互练即可生成）</div>';
+    }
+  } else {
+    renderBars(document.getElementById('tactics-box'), Object.entries(data.meta.tTacticLabels).map(([k, l]) => ({ label: l, val: ms.tTactics[k] ?? 1 })), 'gold');
+    renderBars(document.getElementById('forms-box'), Object.entries(data.meta.ctFormLabels).map(([k, l]) => ({ label: l, val: ms.ctFormations[k] ?? 1 })), '');
+  }
 
   const pr = ms.profile || {};
-  document.getElementById('profile-line').innerHTML =
-    '真人习惯画像（' + (pr.samples || 0) + ' 样本）：蹲射率 <b>' + Math.round((pr.crouchRate || 0) * 100) + '%</b> · 拉枪速度 <b>' + Math.round((pr.peekSpeed || 0) * 100) + '%</b> · 快攻率 <b>' + Math.round((pr.fastRushRate || 0) * 100) + '%</b> · 偏向路线 A:<b>' + (ms.humanLanes.A || 1).toFixed(2) + '</b> / B:<b>' + (ms.humanLanes.B || 1).toFixed(2) + '</b> / 中:<b>' + (ms.humanLanes.mid || 1).toFixed(2) + '</b>';
+  document.getElementById('profile-line').innerHTML = isRed
+    ? ('本图样本 <b>' + (pr.samples || 0) + '</b> 次 · 快攻交火率 <b>' + Math.round((pr.fastRushRate || 0) * 100) + '%</b> · 独立维护红线 2D 热点与架点权重')
+    : ('本图样本 <b>' + (pr.samples || 0) + '</b> 次 · 快攻率 <b>' + Math.round((pr.fastRushRate || 0) * 100) + '%</b> · 偏向路线 A:<b>' + (ms.humanLanes.A || 1).toFixed(2) + '</b> / B:<b>' + (ms.humanLanes.B || 1).toFixed(2) + '</b> / 中:<b>' + (ms.humanLanes.mid || 1).toFixed(2) + '</b>');
 
   drawHeatmap(ms);
   drawTrend(data.history);
@@ -529,16 +577,16 @@ document.getElementById('btn-sim').onclick = async () => {
   toast('✅ 已完成 20 回合离线人机互练并写入大脑文件');
 };
 document.getElementById('btn-reset-map').onclick = async () => {
-  if (!confirm('确认重置当前地图 [' + curMap + '] 的 AI 进化记忆？')) return;
+  if (!confirm('确认仅重置当前地图 [' + curMap + '] 的热点坐标与战术记忆？（全图互通的枪法等级与对枪技巧权重会保留）')) return;
   const res = await fetch('/api/reset', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mapId: curMap }),
   });
   render(await res.json());
-  toast('已重置当前地图记忆');
+  toast('已重置当前图空间/战术记忆（已保留互通枪法进度）');
 };
 document.getElementById('btn-reset-all').onclick = async () => {
-  if (!confirm('确认重置全部地图的 AI 进化记忆？此操作不可撤销。')) return;
+  if (!confirm('确认重置全部地图及全图互通枪法大脑的 AI 进化记忆？此操作不可撤销。')) return;
   const res = await fetch('/api/reset', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mapId: '' }),

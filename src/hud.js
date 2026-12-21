@@ -385,14 +385,14 @@ export class HUD {
       }
       if (hasGone) this.feed = this.feed.filter(f => !f.gone || now - f.t < 12000);
     }
-    // 雷达（Windows Chrome 适当节流减轻 Skia/ANGLE 合成压力，Mac/iPad 维持 60Hz 上限）
+    // 雷达（转向时约 30Hz 刷新，大幅减少 Mac/iPad/Windows 2D Canvas 纹理重传与合成压力）
     this._radarT = (this._radarT || 0) - dt;
     this._radarTurnT = (this._radarTurnT || 0) - dt;
-    const radarTurning = this.settings.radarRotate !== false && Math.abs(radarTarget.yaw - (this._lastRadarYaw ?? radarTarget.yaw)) > 0.0012 && this._radarTurnT <= 0;
+    const radarTurning = this.settings.radarRotate !== false && Math.abs(radarTarget.yaw - (this._lastRadarYaw ?? radarTarget.yaw)) > 0.004 && this._radarTurnT <= 0;
     if (radarTurning || this._radarT <= 0) {
       this._lastRadarYaw = radarTarget.yaw;
-      this._radarTurnT = isWinBrowser ? 0.045 : 0.016;
-      this._radarT = isWinBrowser ? (this.settings.quality === 'low' ? 0.08 : 0.065) : (this.settings.quality === 'low' ? 0.05 : 0.032);
+      this._radarTurnT = isWinBrowser ? 0.045 : 0.032;
+      this._radarT = isWinBrowser ? (this.settings.quality === 'low' ? 0.08 : 0.065) : (this.settings.quality === 'low' ? 0.065 : 0.048);
       this.drawRadar(radarTarget, view);
     }
     this.drawCrosshair(radarTarget, view);
@@ -403,7 +403,7 @@ export class HUD {
     }
     if (this._toastT > 0) {
       this._toastT -= dt;
-      if (this._toastT <= 0) this.killToast.classList.remove('on');
+      if (this._toastT <= 0) this.killToast.classList.remove('on', 'on2');
     }
     this.syncKillCards(target || me, false);
     // CS2 观战卡片（第一视角 / 第三人称 / 自由视角 / X-Ray 透视）
@@ -613,10 +613,10 @@ export class HUD {
     this.dmgInd.push({ el, pos: fromPos.clone(), t: 1.6 });
   }
   hitConfirm(head, killed = false) {
-    this.hitmark.className = 'hitmark';
-    // 触发 CSS 动画重播
-    void this.hitmark.offsetWidth;
-    this.hitmark.className = 'hitmark on' + (head ? ' hs' : '') + (killed ? ' kill' : '');
+    // 切换 on/on2 关键帧类名零回流重播 CSS 动画，杜绝命中瞬间强制同步布局
+    this._hitAlt = !this._hitAlt;
+    const onCls = this._hitAlt ? 'on' : 'on2';
+    this.hitmark.className = 'hitmark ' + onCls + (head ? ' hs' : '') + (killed ? ' kill' : '');
     this._hitT = killed ? 0.24 : head ? 0.15 : 0.10;
   }
 
@@ -627,10 +627,10 @@ export class HUD {
     const streakNames = ['', '击杀确认', '双杀 DOUBLE KILL', '三杀 TRIPLE KILL', '四杀 ULTRA KILL', '★ 五杀 ACE!'];
     const sTxt = streakNames[Math.min(5, card.seq)] || `${card.seq} 连杀!`;
     const tag = card.hs ? '爆头' : card.knife ? '刀杀' : card.wb ? '穿墙' : card.blind ? '致盲' : '';
-    this.killToast.className = 'kill-toast';
-    void this.killToast.offsetWidth;
+    this._toastAlt = !this._toastAlt;
+    const onCls = this._toastAlt ? 'on' : 'on2';
     this.killToast.innerHTML = `<span class="kt-s">${tag ? `<b>${tag}</b> · ` : ''}${sTxt}</span><small>${card.victim}</small>`;
-    this.killToast.className = 'kill-toast on' + (card.hs ? ' hs' : '') + (card.seq >= 5 ? ' ace' : '');
+    this.killToast.className = 'kill-toast ' + onCls + (card.hs ? ' hs' : '') + (card.seq >= 5 ? ' ace' : '');
     this._toastT = card.seq >= 5 ? 2.6 : 1.55;
   }
 

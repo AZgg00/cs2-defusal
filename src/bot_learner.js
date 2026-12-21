@@ -1,6 +1,11 @@
 // ======================================================================
-//  安全防退化人机自适应学习引擎 (BotLearner)
-//  · 按地图独立持久化至 localStorage ('defusal-bot-brain-v1')
+//  安全防退化人机自适应学习引擎 (BotLearner v3)
+//  · 混合大脑架构：
+//      1. 全图互通枪法/身法大脑 (this.combat)：沙城与红线共享难度等级、
+//         对枪技巧权重、互练对枪数与玩家蹲射/拉枪画像
+//      2. 分图空间与战术记忆 (this.maps[mapId])：各图独立保留交火热点坐标、
+//         架点位置、沙城爆破战术/阵型/进攻路线及胜率回归保护
+//  · 自动无损迁移 v1/v2 旧存档至 v3（绝不丢失既有训练回合）
 //  · 5 级真实难度阈值体系（简单/普通/困难/大师 严格封顶；专家 无上限进化）
 //  · 四大防变傻铁律（全部代码强约束）：
 //      1. 能力硬底线：各难度反应/散布/爆头加成严格单调不劣于该难度基线
@@ -106,6 +111,38 @@ const anchor = (w) => clamp(1 + (w - 1) * DEFAULT_BOUNDS.elasticDecay, DEFAULT_B
 
 function createEmptyDiffRounds() {
   return { easy: 0, normal: 0, hard: 0, master: 0, expert: 0 };
+}
+
+function createEmptyCombatMem() {
+  return {
+    rounds: 0,
+    diffRounds: createEmptyDiffRounds(),
+    combatStyles: { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 },
+    selfPlayDuels: 0,
+    profile: { crouchRate: 0.2, peekSpeed: 0.4, samples: 0 },
+  };
+}
+
+function sanitizeCombatMem(raw) {
+  const base = createEmptyCombatMem();
+  if (!raw || typeof raw !== 'object') return base;
+  base.rounds = Math.max(0, Math.floor(Number(raw.rounds) || 0));
+  if (raw.diffRounds && typeof raw.diffRounds === 'object') {
+    for (const d of DIFFICULTY_ORDER) {
+      base.diffRounds[d] = Math.max(0, Math.floor(Number(raw.diffRounds[d]) || 0));
+    }
+  } else if (base.rounds > 0) {
+    base.diffRounds.normal = base.rounds;
+  }
+  base.combatStyles = sanitizeWeights(raw.combatStyles, base.combatStyles);
+  base.selfPlayDuels = Math.max(0, Math.floor(Number(raw.selfPlayDuels) || 0));
+  const pr = raw.profile || {};
+  base.profile = {
+    crouchRate: Number.isFinite(+pr.crouchRate) ? clamp(+pr.crouchRate, 0, 1) : 0.2,
+    peekSpeed: Number.isFinite(+pr.peekSpeed) ? clamp(+pr.peekSpeed, 0, 1) : 0.4,
+    samples: Math.max(0, Math.floor(Number(pr.samples) || 0)),
+  };
+  return base;
 }
 
 function createEmptyMapMem() {
@@ -224,6 +261,7 @@ export class BotLearner {
     this.rng = rng;
     this.enabled = true;
     this.updatedAt = 0;
+    this.combat = createEmptyCombatMem();
     this.maps = {};
     this.history = [];
     this._roundSpotOutcomes = new Map();
@@ -233,9 +271,60 @@ export class BotLearner {
     this._load();
   }
 
-  _sumRounds(mapsObj) {
-    if (!mapsObj || typeof mapsObj !== 'object') return 0;
-    return Object.values(mapsObj).reduce((s, m) => s + (Math.max(0, Number(m?.rounds) || 0)), 0);
+  _sumRounds(parsedOrMaps) {
+    if (!parsedOrMaps || typeof parsedOrMaps !== 'object') return 0;
+    const isState = ('maps' in parsedOrMaps) || ('combat' in parsedOrMaps);
+    const mapsObj = isState ? parsedOrMaps.maps : parsedOrMaps;
+    const mapSum = (mapsObj && typeof mapsObj === 'object')
+      ? Object.values(mapsObj).reduce((s, m) => s + (Math.max(0, Number(m?.rounds) || 0)), 0)
+      : 0;
+    if (isState && parsedOrMaps.combat && typeof parsedOrMaps.combat === 'object') {
+      return Math.max(mapSum, Math.max(0, Number(parsedOrMaps.combat.rounds) || 0));
+    }
+    return mapSum;
+  }
+
+  _migrateCombatFromMaps(mapsObj) {
+    const out = createEmptyCombatMem();
+    const list = Object.values(mapsObj || {});
+    let styleWTotal = 0;
+    const styleAcc = { adadPeek: 0, crouchCommit: 0, jigglePeek: 0, wideSwing: 0 };
+    let profSamples = 0;
+    let crouchAcc = 0, peekAcc = 0;
+    for (const m of list) {
+      if (!m || typeof m !== 'object') continue;
+      const r = Math.max(0, Math.floor(Number(m.rounds) || 0));
+      out.rounds += r;
+      out.selfPlayDuels += Math.max(0, Math.floor(Number(m.selfPlayDuels) || 0));
+      if (m.diffRounds && typeof m.diffRounds === 'object') {
+        for (const d of DIFFICULTY_ORDER) {
+          out.diffRounds[d] += Math.max(0, Math.floor(Number(m.diffRounds[d]) || 0));
+        }
+      }
+      if (r > 0 && m.combatStyles && typeof m.combatStyles === 'object') {
+        styleWTotal += r;
+        for (const k of COMBAT_STYLES) {
+          styleAcc[k] += (Number(m.combatStyles[k]) || 1) * r;
+        }
+      }
+      const smp = Math.max(0, Math.floor(Number(m.profile?.samples) || 0));
+      if (smp > 0) {
+        profSamples += smp;
+        crouchAcc += (Number.isFinite(+m.profile?.crouchRate) ? clamp(+m.profile.crouchRate, 0, 1) : 0.2) * smp;
+        peekAcc += (Number.isFinite(+m.profile?.peekSpeed) ? clamp(+m.profile.peekSpeed, 0, 1) : 0.4) * smp;
+      }
+    }
+    if (styleWTotal > 0) {
+      for (const k of COMBAT_STYLES) {
+        out.combatStyles[k] = clamp(styleAcc[k] / styleWTotal, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
+      }
+    }
+    out.profile.samples = profSamples;
+    if (profSamples > 0) {
+      out.profile.crouchRate = clamp(crouchAcc / profSamples, 0, 1);
+      out.profile.peekSpeed = clamp(peekAcc / profSamples, 0, 1);
+    }
+    return out;
   }
 
   importState(parsed) {
@@ -246,6 +335,12 @@ export class BotLearner {
       if (mid === 'sandline' || mid === 'redline' || /^[a-z0-9_-]{1,24}$/i.test(mid)) {
         this.maps[mid] = sanitizeMapMem(data);
       }
+    }
+    if (parsed.combat && typeof parsed.combat === 'object') {
+      this.combat = sanitizeCombatMem(parsed.combat);
+    } else {
+      // 自动无损迁移 v1/v2 按图隔离的枪法/难度/互练数据至全图互通大脑
+      this.combat = this._migrateCombatFromMaps(this.maps);
     }
     this.history = Array.isArray(parsed.history)
       ? parsed.history
@@ -273,9 +368,10 @@ export class BotLearner {
 
   exportState() {
     return {
-      v: 2,
+      v: 3,
       enabled: true,
       updatedAt: this.updatedAt || Date.now(),
+      combat: this.combat,
       maps: this.maps,
       history: this.history.slice(-120),
     };
@@ -301,8 +397,8 @@ export class BotLearner {
       if (lsOk && diskOk) {
         const lsTs = Number(lsParsed.updatedAt) || 0;
         const dkTs = Number(diskParsed.updatedAt) || 0;
-        const lsRounds = this._sumRounds(lsParsed.maps);
-        const dkRounds = this._sumRounds(diskParsed.maps);
+        const lsRounds = this._sumRounds(lsParsed);
+        const dkRounds = this._sumRounds(diskParsed);
         if (dkTs > lsTs || (dkTs === lsTs && dkRounds > lsRounds)) {
           chosen = diskParsed;
           diskNewer = true;
@@ -345,9 +441,11 @@ export class BotLearner {
 
   reset(mapId = '') {
     if (mapId) {
+      // 重置单图仅清空该图空间/战术记忆，保留全图互通的枪法与身法进化成果
       delete this.maps[mapId];
       this.history = this.history.filter(h => h.mapId !== mapId);
     } else {
+      this.combat = createEmptyCombatMem();
       this.maps = {};
       this.history = [];
     }
@@ -584,13 +682,13 @@ export class BotLearner {
     }
     const cap = DIFF_CAPS[dk];
     const m = this._mem(mapId);
-    const cs = m.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
+    const cs = this.combat.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
     const weights = COMBAT_STYLES.map(k => clamp(Number(cs[k]) || 1, cap.weightMin, cap.weightMax) * priors[k]);
     const idx = this._weightedIndex(weights, this._epsilon(m, cap));
     return COMBAT_STYLES[idx] || 'adadPeek';
   }
 
-  // 严格按难度阈值封顶；专家模式无上限渐近进化（含人机互相对练收益）
+  // 严格按难度阈值封顶；枪法/身法等级全图互通（红线练枪同步提升沙城），专家模式无上限渐近进化
   getCombatBonus(mapId, botPos, target, isPreAimed = false, difficulty = 'normal') {
     const neutral = { reactionMul: 1.0, errMul: 1.0, errFloorMul: 1.0, headBonus: 0, sprayBonus: 0, aimHeightScale: 1.0 };
     if (!this.enabled || !target) return neutral;
@@ -600,8 +698,9 @@ export class BotLearner {
     if (dk === 'easy') return neutral;
 
     const m = this._mem(mapId);
-    const ownRounds = m.diffRounds[dk] || 0;
-    const rawEff = cap.uncapped ? (ownRounds + m.rounds * 0.25) : Math.max(ownRounds, m.rounds * 0.35);
+    const ownRounds = this.combat.diffRounds[dk] || 0;
+    const totalRounds = Math.max(this.combat.rounds || 0, this._sumRounds(this.maps));
+    const rawEff = cap.uncapped ? (ownRounds + totalRounds * 0.25) : Math.max(ownRounds, totalRounds * 0.35);
     const effRounds = target.isBot ? rawEff * 0.75 : rawEff;
     if (effRounds <= 0) return neutral;
 
@@ -609,22 +708,23 @@ export class BotLearner {
       ? (1 - 1 / (1 + effRounds / 28)) // 专家：无上限平滑渐近成长
       : clamp(effRounds / cap.capRounds, 0, 1);
 
-    const p = m.profile;
+    const cp = this.combat.profile;
+    const mp = m.profile;
     const reactMaxDrop = 1 - cap.reactionMulMin;
     const errMaxDrop = 1 - cap.errMulMin;
     const floorMaxDrop = 1 - cap.errFloorMulMin;
 
     const preAimBoost = isPreAimed ? 0.18 : 0;
-    const rushBoost = p.fastRushRate > 0.55 ? 0.08 : 0;
-    const peekBoost = p.peekSpeed > 0.55 ? 0.10 : 0;
-    const crouchBoost = p.crouchRate > 0.45 ? 0.15 : 0;
+    const rushBoost = mp.fastRushRate > 0.55 ? 0.08 : 0;
+    const peekBoost = cp.peekSpeed > 0.55 ? 0.10 : 0;
+    const crouchBoost = cp.crouchRate > 0.45 ? 0.15 : 0;
 
     const reactionMul = clamp(1 - exp * reactMaxDrop * Math.min(1, 0.82 + preAimBoost + rushBoost), cap.reactionMulMin, 1.0);
     const errMul = clamp(1 - exp * errMaxDrop * Math.min(1, 0.86 + peekBoost), cap.errMulMin, 1.0);
     const errFloorMul = clamp(1 - exp * floorMaxDrop, cap.errFloorMulMin, 1.0);
     const headBonus = clamp(exp * cap.headBonusMax * Math.min(1, 0.78 + crouchBoost), 0, cap.headBonusMax);
     const sprayBonus = clamp(exp * cap.sprayBonusMax, 0, cap.sprayBonusMax);
-    const aimHeightScale = clamp(1 - exp * Math.max(0, p.crouchRate - 0.25) * (cap.uncapped ? 0.16 : 0.08), DEFAULT_BOUNDS.aimHeightMin, 1.0);
+    const aimHeightScale = clamp(1 - exp * Math.max(0, cp.crouchRate - 0.25) * (cap.uncapped ? 0.16 : 0.08), DEFAULT_BOUNDS.aimHeightMin, 1.0);
     return { reactionMul, errMul, errFloorMul, headBonus, sprayBonus, aimHeightScale };
   }
 
@@ -716,13 +816,18 @@ export class BotLearner {
       }
 
       const pr = m.profile;
+      const cp = this.combat.profile;
       const alpha = pr.samples < 6 ? 0.32 : 0.12;
+      const cAlpha = cp.samples < 6 ? 0.32 : 0.12;
       const isCrouching = (attacker.duck || 0) > 0.45 ? 1 : 0;
       const spd = typeof attacker.speed2D === 'function' ? attacker.speed2D() : Math.hypot(attacker.vel?.x || 0, attacker.vel?.z || 0);
       const isFastPeek = clamp(spd / 240, 0, 1);
       const isFastRush = roundElapsed <= 24 ? 1 : 0;
-      pr.crouchRate = clamp(pr.crouchRate * (1 - alpha) + isCrouching * alpha, 0, 1);
-      pr.peekSpeed = clamp(pr.peekSpeed * (1 - alpha) + isFastPeek * alpha, 0, 1);
+      cp.crouchRate = clamp(cp.crouchRate * (1 - cAlpha) + isCrouching * cAlpha, 0, 1);
+      cp.peekSpeed = clamp(cp.peekSpeed * (1 - cAlpha) + isFastPeek * cAlpha, 0, 1);
+      cp.samples++;
+      pr.crouchRate = cp.crouchRate;
+      pr.peekSpeed = cp.peekSpeed;
       pr.fastRushRate = clamp(pr.fastRushRate * (1 - alpha) + isFastRush * alpha, 0, 1);
       pr.samples++;
 
@@ -747,8 +852,9 @@ export class BotLearner {
       return;
     }
 
-    // 人机 vs 人机 互相对练：持续探索与强化更高效的对枪技巧、点位与高危角
+    // 人机 vs 人机 互相对练：持续探索与强化全图互通的对枪技巧、分图点位与高危角
     if (attacker.isBot && victim.isBot) {
+      this.combat.selfPlayDuels = (this.combat.selfPlayDuels || 0) + 1;
       m.selfPlayDuels = (m.selfPlayDuels || 0) + 1;
       this._recordHotspot(m, mapId, attacker.pos, attacker.team, 0.55);
       const aSk = attacker.brain?.spotKey;
@@ -806,15 +912,15 @@ export class BotLearner {
       const dk = this._diffKey(difficulty);
       const cap = DIFF_CAPS[dk];
       const m = this._mem(mapId);
-      if (!m.combatStyles) m.combatStyles = { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
+      const cs = this.combat.combatStyles;
       for (const k of Object.keys(m.tTactics)) m.tTactics[k] = anchor(m.tTactics[k]);
       for (const k of Object.keys(m.ctFormations)) m.ctFormations[k] = anchor(m.ctFormations[k]);
-      for (const k of Object.keys(m.combatStyles)) m.combatStyles[k] = anchor(m.combatStyles[k]);
+      for (const k of Object.keys(cs)) cs[k] = anchor(cs[k]);
       for (const k of Object.keys(m.spots)) m.spots[k] = anchor(m.spots[k]);
       m.hotspots = m.hotspots
         .map(h => ({ ...h, heat: h.heat * DEFAULT_BOUNDS.hotspotDecay }))
         .filter(h => h.heat >= 0.4);
-      const atCap = !cap.uncapped && (m.diffRounds[dk] || 0) >= cap.capRounds;
+      const atCap = !cap.uncapped && (this.combat.diffRounds[dk] || 0) >= cap.capRounds;
       const wMin = atCap ? cap.weightMin : DEFAULT_BOUNDS.weightMin;
       const wMax = atCap ? cap.weightMax : DEFAULT_BOUNDS.weightMax;
       if (tTacticId !== null && tTacticId !== undefined) {
@@ -834,13 +940,16 @@ export class BotLearner {
         m.spots[sk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
       }
       for (const [stk, stDelta] of this._roundStyleOutcomes) {
-        const cur = m.combatStyles[stk] || 1;
+        const cur = cs[stk] || 1;
         const next = cur + clamp(stDelta, -0.10, 0.12);
-        m.combatStyles[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
+        cs[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
       }
+      m.combatStyles = { ...cs };
       this._clearRoundScratch();
       m.rounds++;
       m.diffRounds[dk] = (m.diffRounds[dk] || 0) + 1;
+      this.combat.rounds++;
+      this.combat.diffRounds[dk] = (this.combat.diffRounds[dk] || 0) + 1;
       if (m.exploreBoostRounds > 0) m.exploreBoostRounds--;
       const spSt = this.getStats(mapId, dk);
       this.history.push({
@@ -864,13 +973,13 @@ export class BotLearner {
     const dk = this._diffKey(difficulty);
     const cap = DIFF_CAPS[dk];
     const m = this._mem(mapId);
-    if (!m.combatStyles) m.combatStyles = { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
+    const cs = this.combat.combatStyles;
     const botWon = winner === botTeam;
 
     // 1. 先验正则化与热点衰减
     for (const k of Object.keys(m.tTactics)) m.tTactics[k] = anchor(m.tTactics[k]);
     for (const k of Object.keys(m.ctFormations)) m.ctFormations[k] = anchor(m.ctFormations[k]);
-    for (const k of Object.keys(m.combatStyles)) m.combatStyles[k] = anchor(m.combatStyles[k]);
+    for (const k of Object.keys(cs)) cs[k] = anchor(cs[k]);
     for (const k of Object.keys(m.spots)) m.spots[k] = anchor(m.spots[k]);
     m.humanLanes.A = clamp(1 + (m.humanLanes.A - 1) * 0.94, 0.5, 4.0);
     m.humanLanes.B = clamp(1 + (m.humanLanes.B - 1) * 0.94, 0.5, 4.0);
@@ -884,7 +993,7 @@ export class BotLearner {
       .filter(h => h.heat >= 0.4);
 
     // 2. 奖励门控小步长更新（非专家达上限后不再突破该难度权重上限）
-    const atCap = !cap.uncapped && (m.diffRounds[dk] || 0) >= cap.capRounds;
+    const atCap = !cap.uncapped && (this.combat.diffRounds[dk] || 0) >= cap.capRounds;
     const wMin = atCap ? cap.weightMin : DEFAULT_BOUNDS.weightMin;
     const wMax = atCap ? cap.weightMax : DEFAULT_BOUNDS.weightMax;
     const delta = botWon ? 0.08 : -0.07;
@@ -907,15 +1016,18 @@ export class BotLearner {
       m.spots[sk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
     }
     for (const [stk, stDelta] of this._roundStyleOutcomes) {
-      const cur = m.combatStyles[stk] || 1;
+      const cur = cs[stk] || 1;
       const next = cur + clamp(stDelta, -0.10, 0.12);
-      m.combatStyles[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
+      cs[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
     }
+    m.combatStyles = { ...cs };
     this._clearRoundScratch();
 
-    // 3. 更新总回合 / 分难度回合 / 滚动胜率回归保护
+    // 3. 更新总回合 / 全图互通分难度回合 / 分图胜率回归保护
     m.rounds++;
     m.diffRounds[dk] = (m.diffRounds[dk] || 0) + 1;
+    this.combat.rounds++;
+    this.combat.diffRounds[dk] = (this.combat.diffRounds[dk] || 0) + 1;
     if (botWon) m.botWins++;
     if (m.exploreBoostRounds > 0) m.exploreBoostRounds--;
     m.recentResults.push(botWon ? 1 : 0);
@@ -927,7 +1039,7 @@ export class BotLearner {
       m.bestSnapshot = {
         tTactics: { ...m.tTactics },
         ctFormations: { ...m.ctFormations },
-        combatStyles: { ...m.combatStyles },
+        combatStyles: { ...cs },
         spots: { ...m.spots },
       };
     } else if (m.recentResults.length >= DEFAULT_BOUNDS.guardMinSamples) {
@@ -942,10 +1054,11 @@ export class BotLearner {
           const ref = snap?.ctFormations?.[k] ?? 1;
           m.ctFormations[k] = clamp((m.ctFormations[k] + ref) * 0.5, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
         }
-        for (const k of Object.keys(m.combatStyles)) {
+        for (const k of Object.keys(cs)) {
           const ref = snap?.combatStyles?.[k] ?? 1;
-          m.combatStyles[k] = clamp((m.combatStyles[k] + ref) * 0.5, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
+          cs[k] = clamp((cs[k] + ref) * 0.5, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
         }
+        m.combatStyles = { ...cs };
         for (const k of Object.keys(m.spots)) {
           const ref = snap?.spots?.[k] ?? 1;
           m.spots[k] = clamp((m.spots[k] + ref) * 0.5, DEFAULT_BOUNDS.weightMin, DEFAULT_BOUNDS.weightMax);
@@ -970,10 +1083,10 @@ export class BotLearner {
   getStats(mapId = 'sandline', difficulty = 'normal') {
     const dk = this._diffKey(difficulty);
     const cap = DIFF_CAPS[dk];
-    const allMaps = Object.values(this.maps);
-    const totalRounds = allMaps.reduce((s, m) => s + (m.rounds || 0), 0);
+    const totalRounds = Math.max(this.combat.rounds || 0, this._sumRounds(this.maps));
     const m = this._mem(mapId);
-    const diffRounds = m.diffRounds[dk] || 0;
+    const diffRounds = this.combat.diffRounds[dk] || 0;
+    const mapDiffRounds = m.diffRounds[dk] || 0;
     const recentWinRate = m.recentResults.length
       ? Math.round((m.recentResults.reduce((s, v) => s + v, 0) / m.recentResults.length) * 100)
       : 50;
@@ -992,7 +1105,7 @@ export class BotLearner {
       progressPct = Math.min(100, Math.round((diffRounds / cap.capRounds) * 100));
     }
     const nextDiff = cap.nextDiff;
-    const cs = m.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
+    const cs = this.combat.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 };
     let topCombatStyle = 'adadPeek', bestW = -Infinity;
     for (const k of COMBAT_STYLES) {
       const v = Number(cs[k]) || 1;
@@ -1005,7 +1118,9 @@ export class BotLearner {
       totalRounds,
       mapRounds: m.rounds,
       diffRounds,
-      selfPlayDuels: m.selfPlayDuels || 0,
+      mapDiffRounds,
+      selfPlayDuels: this.combat.selfPlayDuels || 0,
+      mapSelfPlayDuels: m.selfPlayDuels || 0,
       topCombatStyle,
       topCombatStyleLabel: COMBAT_STYLE_LABELS[topCombatStyle] || '左右急停 Peek',
       combatStyles: { ...cs },

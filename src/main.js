@@ -306,7 +306,7 @@ function setupQuality() {
     ? ((q === 'high' && winGpu.tier === 'dgpu') ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
     : isTabletDevice
       ? (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
-      : (q === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap);
+      : (q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap);
   if (renderer.shadowMap.type !== wantShadowType) {
     renderer.shadowMap.type = wantShadowType;
     scene.traverse(o => {

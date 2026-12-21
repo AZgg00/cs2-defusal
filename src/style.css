@@ -100,9 +100,13 @@ button, a, label { touch-action: manipulation; }
 .hitmark.kill i { background: #ffd24a; box-shadow: 0 0 8px rgba(255,75,55,0.95), 0 0 2px #000; width: 3px; height: 10px; }
 .hitmark.hs.kill i { background: #ff3b30; box-shadow: 0 0 10px #ffd24a, 0 0 3px #000; }
 .hitmark.on { animation: hitPop 0.14s ease-out forwards; }
+.hitmark.on2 { animation: hitPop2 0.14s ease-out forwards; }
 .hitmark.on.kill { animation: hitKillPop 0.24s cubic-bezier(0.18, 0.89, 0.32, 1.28) forwards; }
+.hitmark.on2.kill { animation: hitKillPop2 0.24s cubic-bezier(0.18, 0.89, 0.32, 1.28) forwards; }
 @keyframes hitPop { 0% { opacity: 1; transform: translate(-50%, -50%) scale(1.18); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(0.92); } }
+@keyframes hitPop2 { 0% { opacity: 1; transform: translate(-50%, -50%) scale(1.18); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(0.92); } }
 @keyframes hitKillPop { 0% { opacity: 1; transform: translate(-50%, -50%) scale(1.42); } 55% { opacity: 1; transform: translate(-50%, -50%) scale(1.0); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(0.96); } }
+@keyframes hitKillPop2 { 0% { opacity: 1; transform: translate(-50%, -50%) scale(1.42); } 55% { opacity: 1; transform: translate(-50%, -50%) scale(1.0); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(0.96); } }
 
 /* ---------------- CS2 底部中央五边形击杀卡牌组 ---------------- */
 .killcards-wrap { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; z-index: 12; }
@@ -114,8 +118,11 @@ button, a, label { touch-action: manipulation; }
 .kill-toast.hs .kt-s { color: #ffd470; text-shadow: 0 0 10px rgba(255,65,50,0.75); }
 .kill-toast.ace { border-bottom-color: #ffd750; font-size: 16px; }
 .kill-toast.on { animation: toastSlam 1.55s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.kill-toast.on2 { animation: toastSlam2 1.55s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
 .kill-toast.on.ace { animation-duration: 2.55s; }
+.kill-toast.on2.ace { animation-duration: 2.55s; }
 @keyframes toastSlam { 0% { opacity: 0; transform: translateY(12px) scale(0.82); } 12% { opacity: 1; transform: translateY(0) scale(1.06); } 24% { opacity: 1; transform: none; } 78% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-6px); } }
+@keyframes toastSlam2 { 0% { opacity: 0; transform: translateY(12px) scale(0.82); } 12% { opacity: 1; transform: translateY(0) scale(1.06); } 24% { opacity: 1; transform: none; } 78% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-6px); } }
 
 .killcards { display: flex; align-items: flex-end; justify-content: center; gap: 7px; min-height: 62px; }
 .kc-card { position: relative; width: 46px; height: 60px; padding: 2px; clip-path: polygon(50% 0%, 100% 17%, 100% 100%, 0% 100%, 0% 17%); background: linear-gradient(180deg, #ffd875 0%, #c88d28 55%, #6e4810 100%); transform: translateY(var(--lift, 0px)) rotate(var(--fan, 0deg)); transform-origin: 50% 110%; filter: drop-shadow(0 4px 10px rgba(0,0,0,0.75)); }
