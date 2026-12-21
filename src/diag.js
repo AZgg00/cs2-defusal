@@ -16,12 +16,17 @@ export function diagnoseLag(sample = {}) {
   const gpuRenderer = String(sample.gpuRenderer || '').trim();
   const fps = Number(sample.fps) || 0;
   const presentHz = Number(sample.presentHz) || 0;
+  const refHz = Number(sample.refHz) || 0;
+  const targetFps = sample.targetFps !== undefined ? Number(sample.targetFps) : NaN;
   const avgFrameMs = Number(sample.avgFrameMs) || 0;
   const p95FrameMs = Number(sample.p95FrameMs) || 0;
   const avgWorkMs = Number(sample.avgWorkMs) || 0;
   const hitchRatePct = Number(sample.hitchRatePct) || 0;
   const drsScale = Number.isFinite(+sample.drsScale) ? +sample.drsScale : 1;
   const resText = String(sample.resText || '');
+  const resScale = Number.isFinite(+sample.resScale)
+    ? +sample.resScale
+    : (/\((\d+)%\)/.test(resText) ? Number(resText.match(/\((\d+)%\)/)[1]) / 100 : 1);
   const quality = String(sample.quality || '');
   const connected = !!sample.connected;
   const netRole = String(sample.netRole || 'offline');
@@ -63,6 +68,7 @@ export function diagnoseLag(sample = {}) {
   let title = '渲染与网络均流畅';
   let detail = `${renderSummary}\n${netSummary}`;
   let advice = '当前帧率、帧间隔与网络状态都处于流畅区间。';
+  let suggestNativeRes = false;
 
   if (isWindows && winGpuTier === 'software') {
     code = 'software_render';
@@ -72,7 +78,12 @@ export function diagnoseLag(sample = {}) {
   } else {
     const compositorDropBad = presentHz > 0 && fps >= 90 && presentHz < fps * 0.80;
     const compositorDropWarn = presentHz > 0 && fps >= 90 && presentHz < fps * 0.90;
-    const renderBad = compositorDropBad || (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;
+    const isHighHz = (refHz >= 88 || presentHz >= 88) && (!Number.isFinite(targetFps) || targetFps === 0 || targetFps >= 90);
+    const highHzBad = isHighHz && ((fps > 0 && fps < 85) || p95FrameMs >= 20 || hitchRatePct >= 10);
+    const highHzWarn = isHighHz && ((fps > 0 && fps < 108) || p95FrameMs >= 14.5 || hitchRatePct >= 3);
+    const gpuSupersample = resScale > 1.02 && (highHzBad || highHzWarn || compositorDropBad || compositorDropWarn) && (avgWorkMs <= 0 || avgWorkMs < 4.5);
+    suggestNativeRes = gpuSupersample;
+    const renderBad = compositorDropBad || highHzBad || (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;
     const netBad = connected && (
       pingMs >= 85 ||
       jitterMs >= 25 ||
@@ -85,12 +96,16 @@ export function diagnoseLag(sample = {}) {
         (isRelay && (pingMs >= 65 || jitterMs >= 10))
       ))
     );
-    const renderWarn = compositorDropWarn || (fps > 0 && fps < 58) || p95FrameMs >= 22;
+    const renderWarn = compositorDropWarn || highHzWarn || (fps > 0 && fps < 58) || p95FrameMs >= 22;
     const netWarn = connected && (pingMs >= 55 || jitterMs >= 9 || isRelay);
 
-    const renderAdvice = (compositorDropBad || compositorDropWarn)
-      ? 'JS 主循环虽在 120Hz，但全屏高分 Retina 像素填充过重导致 GPU 实际呈帧偏低：可将渲染分辨率降至 85% 或画质切到「均衡/竞技」即可满帧。'
-      : '问题不在网络：请确认 Chrome/Edge 开启了硬件加速、笔记本插电且未省电，并将画质调低或渲染分辨率降到 75%。';
+    const renderAdvice = gpuSupersample
+      ? `CPU 仅耗时 ${avgWorkMs.toFixed(2)}ms，掉帧来自 ${Math.round(resScale * 100)}% 超采样像素填充过重；切回「100% 原生满清」即可保持 Retina 物理清晰度并稳定 120 FPS。`
+      : (compositorDropBad || compositorDropWarn)
+        ? 'JS 主循环虽在 120Hz，但全屏高分 Retina 像素填充过重导致 GPU 实际呈帧偏低：可将渲染分辨率降至 85% 或画质切到「均衡/竞技」即可满帧。'
+        : (highHzBad || highHzWarn)
+          ? '本地 120Hz 未能稳满帧：建议插电避免电池降频，并将画质切到「均衡」或将渲染分辨率降至 85%~100%。'
+          : '问题不在网络：请确认 Chrome/Edge 开启了硬件加速、笔记本插电且未省电，并将画质调低或渲染分辨率降到 75%。';
 
     let netAdvice = '尽量双方关闭代理走直连，或改用同一 Wi-Fi / 5G 热点联机。';
     if (isTcpRelay) {
@@ -103,11 +118,19 @@ export function diagnoseLag(sample = {}) {
       code = 'both_bad';
       severity = 'bad';
       title = '双重瓶颈：显卡帧率偏低 + 网络延迟/抖动高';
-      advice = `先将画质切到「竞技」/ 75%~85% 分辨率减轻 GPU 填充；网络方面：${netAdvice}`;
+      advice = gpuSupersample
+        ? `${renderAdvice} 网络方面：${netAdvice}`
+        : `先将画质切到「竞技」/ 75%~85% 分辨率减轻 GPU 填充；网络方面：${netAdvice}`;
     } else if (renderBad) {
       code = 'render_bad';
       severity = 'bad';
-      title = compositorDropBad ? '渲染瓶颈：全屏 GPU 实际呈帧低于 120Hz' : '渲染/设备瓶颈：掉帧或帧时间尖峰明显';
+      title = gpuSupersample
+        ? '渲染瓶颈：超采样导致 GPU 严重掉帧（未满 120Hz）'
+        : compositorDropBad
+          ? '渲染瓶颈：全屏 GPU 实际呈帧低于 120Hz'
+          : highHzBad
+            ? '渲染/设备瓶颈：120Hz 掉帧或帧时间尖峰明显'
+            : '渲染/设备瓶颈：掉帧或帧时间尖峰明显';
       advice = renderAdvice;
     } else if (netBad) {
       code = 'net_bad';
@@ -117,7 +140,13 @@ export function diagnoseLag(sample = {}) {
     } else if (renderWarn) {
       code = 'render_warn';
       severity = 'warn';
-      title = compositorDropWarn ? '渲染轻度波动：GPU 实际呈帧略低于目标' : '渲染轻度波动：帧率略低或偶发小卡帧';
+      title = gpuSupersample
+        ? '渲染波动：超采样导致 GPU 掉帧（未满 120Hz）'
+        : compositorDropWarn
+          ? '渲染轻度波动：GPU 实际呈帧略低于目标'
+          : highHzWarn
+            ? '渲染轻度波动：未稳满 120Hz 或偶发掉帧'
+            : '渲染轻度波动：帧率略低或偶发小卡帧';
       advice = renderAdvice;
     } else if (netWarn) {
       code = 'net_warn';
@@ -128,5 +157,5 @@ export function diagnoseLag(sample = {}) {
   }
 
   reportLines.push(`结论=${code} (${title})`);
-  return { code, severity, title, detail, advice, reportText: reportLines.join('\n') };
+  return { code, severity, title, detail, advice, reportText: reportLines.join('\n'), suggestNativeRes };
 }

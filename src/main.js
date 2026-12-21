@@ -63,7 +63,7 @@ const DEFAULTS = {
   aimWeapons: ['pistol', 'rifle', 'sniper'], aimWinRounds: 9,
   touchMode: 'auto', gyroMode: 'always', gyroSpace: 'player', gyroSens: 1.35, gyroSensX: 1.35, gyroSensY: 1.35, gyroInvertX: false, gyroInvertY: false, gyroCal: null,
   touchLayout: null, touchLayoutLibrary: [],
-  targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, radarV2: true,
+  targetFps: 120, knifeId: 'karambit', knifeFinish: 'fade', characterStyle: 'realistic', perfV2: true, perfV3: true, clarityV1: true, retinaCapV1: true, radarV2: true,
   weaponSkins: { ...DEFAULT_WEAPON_SKINS },
   crosshair: { color: '#4dff50', size: 3, gap: 0, thickness: 2, outline: true, dot: false, dynamic: false, tStyle: false },
 };
@@ -92,6 +92,12 @@ try {
       saved.resScale = Math.min(saved.resScale ?? 1.0, Math.max(0.75, +(1.25 / nativeDeviceDpr()).toFixed(2)));
     }
     saved.winPerfV1 = true;
+  }
+  if (!saved.retinaCapV1) {
+    if (!isWindows && nativeDeviceDpr() >= 1.8 && (saved.resScale ?? 1.0) > 1.01) {
+      saved.resScale = 1.0;
+    }
+    saved.retinaCapV1 = true;
   }
   settings = { ...DEFAULTS, ...saved };
   settings.aimWeapons = normalizeAimWeapons(saved.aimWeapons);
@@ -2068,13 +2074,14 @@ function settingsMenu(back) {
     <div class="row"><label>渲染分辨率</label>
       <div style="flex:1;display:flex;flex-direction:column;gap:6px">
         <div style="display:flex;align-items:center;gap:10px">
-          <div class="seg" id="s-respre">${[[0.5, '50% 性能'], [0.75, '75% 高清'], [0.85, '85% 超清'], [1.0, '100% 原生极清'], [1.25, '125% 超采样']].map(([v, lbl]) => `<button data-rs="${v}" class="${Math.abs((s.resScale ?? 1) - v) < 0.02 ? 'on' : ''}">${lbl}</button>`).join('')}</div>
+          <div class="seg" id="s-respre">${[[0.5, '50% 性能'], [0.75, '75% 高清'], [0.85, '85% 超清'], [1.0, '100% 原生满清(推荐)'], [1.25, '125% 超采样(高负载)']].map(([v, lbl]) => `<button data-rs="${v}" class="${Math.abs((s.resScale ?? 1) - v) < 0.02 ? 'on' : ''}">${lbl}</button>`).join('')}</div>
           <b id="s-reslbl" style="color:#8ee07a;font-size:12px;font-variant-numeric:tabular-nums;margin-left:auto">${renderedResolutionText()}</b>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
           <input type="range" id="s-res" min="0.5" max="1.25" step="0.05" value="${s.resScale ?? 1.0}">
           <label style="width:auto;font-size:12px;color:#aaa"><input type="checkbox" id="s-drs" ${s.autoDrs ? 'checked' : ''} style="vertical-align:-2px;margin-right:4px">低帧自动降分辨率</label>
         </div>
+        <div id="s-reshint" class="sub" style="display:none;color:#ffd24a;margin-top:-2px"></div>
       </div>
     </div>
     <div class="row"><label>画面比例 (拉伸)</label>
@@ -2157,7 +2164,17 @@ function settingsMenu(back) {
   const syncResUi = () => {
     const lbl = $('#s-reslbl'); if (lbl) lbl.textContent = renderedResolutionText();
     m.querySelectorAll('#s-respre button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.rs - s.resScale) < 0.02));
+    const hint = $('#s-reshint');
+    if (hint) {
+      if (nativeDeviceDpr() >= 1.8 && (s.resScale ?? 1) > 1.01) {
+        hint.textContent = '⚠️ Retina 屏 100% 已是物理点对点满清，125% 会超渲染 56% 像素，易导致 120Hz 掉帧。';
+        hint.style.display = 'block';
+      } else {
+        hint.style.display = 'none';
+      }
+    }
   };
+  syncResUi();
   const upd = () => {
     s.sens = +$('#s-sensn').value || s.sens; s.rawInput = $('#s-raw').checked; s.wheelJump = $('#s-wheel').checked;
     s.volume = +$('#s-vol').value; audio.setVolume(s.volume); s.voice = $('#s-voice').checked; audio.voice = s.voice;
@@ -2794,19 +2811,24 @@ let lastRenderStepAt = performance.now(), lastSimStepAt = performance.now();
 const FRAME_RING_CAP = 180;
 const frameMsRing = new Float32Array(FRAME_RING_CAP);
 let frameMsHead = 0, frameMsCount = 0, lastCurFps = 0, lastP95FrameMs = 8.3, lastHitchRatePct = 0;
+let lastPlayAvgFrameMs = 0, lastPlayWorkMs = 0, lastPlayPresentHz = 0;
 let drsLastChangeAt = 0, drsBadStreak = 0, drsGoodStreak = 0, drsUpCount = 0, drsBouncedUntil = 0, drsLastUpAt = 0;
 
 function computeFrameStats() {
-  if (frameMsCount < 5) return { p95FrameMs: avgFrameMs, hitchRatePct: 0 };
+  const nativeMaxHz = isNativeApp() ? Math.max(60, Number(window.__nativeHost?.maxHz) || 120) : 60;
+  const refHz = isWindows
+    ? Math.max(60, rafPeakHz || rafNativeHz || 60)
+    : Math.max(60, isNativeApp() ? nativeMaxHz : (rafNativeHz || 60));
+  if (frameMsCount < 5) return { p95FrameMs: lastPlayAvgFrameMs || avgFrameMs, hitchRatePct: 0, refHz };
   const arr = [];
   for (let i = 0; i < frameMsCount; i++) arr.push(frameMsRing[i]);
   arr.sort((a, b) => a - b);
   const p95 = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.95))];
-  const refHz = isWindows ? Math.max(60, rafPeakHz || rafNativeHz || 60) : Math.max(60, rafNativeHz || 60);
-  const hitchTh = Math.max(28, (1000 / Math.min(120, refHz)) * 1.75);
+  const budgetMs = 1000 / Math.min(120, refHz);
+  const hitchTh = refHz >= 88 ? Math.max(14.5, budgetMs * 1.72) : Math.max(28, budgetMs * 1.75);
   let hitches = 0;
   for (let i = 0; i < arr.length; i++) if (arr[i] >= hitchTh) hitches++;
-  return { p95FrameMs: +p95.toFixed(1), hitchRatePct: +((hitches / arr.length) * 100).toFixed(1) };
+  return { p95FrameMs: +p95.toFixed(1), hitchRatePct: +((hitches / arr.length) * 100).toFixed(1), refHz };
 }
 
 function getLagDiagnosis() {
@@ -2821,12 +2843,15 @@ function getLagDiagnosis() {
     winGpuTier: winGpu.tier,
     gpuRenderer: winGpu.renderer,
     fps: lastCurFps || (avgFrameMs > 0 ? Math.round(1000 / avgFrameMs) : 0),
-    presentHz: isNativeApp() ? (Number(window.__nativeHost?.presentHz) || 0) : 0,
-    avgFrameMs,
+    presentHz: lastPlayPresentHz || (isNativeApp() ? (Number(window.__nativeHost?.presentHz) || 0) : 0),
+    refHz: fs.refHz,
+    targetFps: settings.targetFps ?? 120,
+    avgFrameMs: lastPlayAvgFrameMs || avgFrameMs,
     p95FrameMs: fs.p95FrameMs,
-    avgWorkMs,
+    avgWorkMs: lastPlayWorkMs || avgWorkMs,
     hitchRatePct: fs.hitchRatePct,
     drsScale,
+    resScale: settings.resScale ?? 1.0,
     resText: renderedResolutionText(),
     quality: settings.quality,
     connected: !!netMgr.connected,
@@ -2849,10 +2874,13 @@ function renderDiagCardHtml() {
   const color = d.severity === 'bad' ? '#ff7b7b' : d.severity === 'warn' ? '#ffd24a' : '#8ee07a';
   const bg = d.severity === 'bad' ? 'rgba(220,55,45,0.14)' : d.severity === 'warn' ? 'rgba(240,184,74,0.11)' : 'rgba(142,224,122,0.10)';
   const safeDetail = escHtml(d.detail).replace(/\n/g, '<br>');
+  const fixResBtn = d.suggestNativeRes
+    ? `<button type="button" class="kb-btn" data-diag-native-res="1" style="padding:4px 9px;font-size:11px">⚡ 切回 100% 原生满清</button>`
+    : '';
   return `<div class="diag-card" style="margin:10px 0 8px;padding:9px 11px;border-left:3px solid ${color};background:${bg};border-radius:5px;font-size:12px;line-height:1.45;text-align:left">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b style="color:${color}">🔍 卡顿自检：${escHtml(d.title)}</b>
-      <button type="button" class="kb-btn" data-diag-copy="1" style="padding:4px 9px;font-size:11px">📋 复制诊断报告</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${fixResBtn}<button type="button" class="kb-btn" data-diag-copy="1" style="padding:4px 9px;font-size:11px">📋 复制诊断报告</button></div>
     </div>
     <div style="color:#d6dce6;margin-top:4px;font-variant-numeric:tabular-nums">${safeDetail}</div>
     <div style="color:#b8c2d0;margin-top:3px">${escHtml(d.advice)}</div>
@@ -2860,6 +2888,20 @@ function renderDiagCardHtml() {
 }
 
 function bindDiagCard(root) {
+  const fixBtn = root?.querySelector('[data-diag-native-res]');
+  if (fixBtn) {
+    fixBtn.onclick = () => {
+      settings.resScale = 1.0;
+      drsScale = 1;
+      applyDpr();
+      saveSettings();
+      const rsEl = root.querySelector('#s-res'); if (rsEl) rsEl.value = 1.0;
+      root.querySelectorAll('#s-respre button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.rs - 1.0) < 0.02));
+      const lbl = root.querySelector('#s-reslbl'); if (lbl) lbl.textContent = renderedResolutionText();
+      const hint = root.querySelector('#s-reshint'); if (hint) hint.style.display = 'none';
+      fixBtn.textContent = '✅ 已切回 100%';
+    };
+  }
   const btn = root?.querySelector('[data-diag-copy]');
   if (!btn) return;
   btn.onclick = async () => {
@@ -2882,6 +2924,9 @@ function renderStep(now) {
     frameMsRing[frameMsHead] = clampedMs;
     frameMsHead = (frameMsHead + 1) % FRAME_RING_CAP;
     if (frameMsCount < FRAME_RING_CAP) frameMsCount++;
+    lastPlayAvgFrameMs = lastPlayAvgFrameMs > 0 ? (lastPlayAvgFrameMs * 0.92 + clampedMs * 0.08) : clampedMs;
+    const curPres = isNativeApp() ? (Number(window.__nativeHost?.presentHz) || 0) : 0;
+    if (curPres > 0) lastPlayPresentHz = curPres;
   }
   avgFrameMs = avgFrameMs * 0.92 + (dt * 1000) * 0.08;
   fpsAcc += dt; fpsN++;
@@ -2978,10 +3023,10 @@ function renderStep(now) {
           : 33;
         if (now - lastShadowAt >= winShadowMs) { renderer.shadowMap.needsUpdate = true; lastShadowAt = now; }
       } else {
-        // 120Hz 高刷（含 Mac 原生 ProMotion）使用 60Hz 动态阴影更新，GPU 阴影渲染开销减半且肉眼无损
+        // 120Hz 高刷（含 Mac 原生 ProMotion）均衡档 40Hz / 高画质 60Hz 动态阴影更新，降低 GPU 阴影通道尖峰且保持光影锐利
         let effShadowInt = shadowInterval;
         if (game.phase === 'freeze' && frameCount > 4) effShadowInt = isNativeApp() ? 6 : 8;
-        else if (rafNativeHz >= 85) effShadowInt = Math.max(2, shadowInterval);
+        else if (rafNativeHz >= 85) effShadowInt = Math.max(settings.quality === 'high' ? 2 : settings.quality === 'low' ? 4 : 3, shadowInterval);
         else if (!isNativeApp()) effShadowInt = (avgFrameMs > 17.8 || avgWorkMs > 8.5) ? Math.max(2, shadowInterval) : shadowInterval;
         if (frameCount % effShadowInt === 0) renderer.shadowMap.needsUpdate = true;
       }
@@ -3007,6 +3052,9 @@ function renderStep(now) {
   // 开启「低帧自动降分辨率」时，采用滞回与冷却机制防 SwapChain 反复重建抖动
   const workMs = performance.now() - tWork0;
   avgWorkMs = avgWorkMs * 0.92 + workMs * 0.08;
+  if (state === 'playing') {
+    lastPlayWorkMs = lastPlayWorkMs > 0 ? (lastPlayWorkMs * 0.92 + workMs * 0.08) : workMs;
+  }
   if (settings.autoDrs && state === 'playing' && (frameCount % 60 === 0)) {
     const fs = computeFrameStats();
     lastP95FrameMs = fs.p95FrameMs;

@@ -66,20 +66,20 @@ class Tex {
       const i = (y * S + x) * 4;
       nd[i] = (-dx / l * 0.5 + 0.5) * 255; nd[i + 1] = (dy / l * 0.5 + 0.5) * 255; nd[i + 2] = (1 / l * 0.5 + 0.5) * 255; nd[i + 3] = 255;
     }
-    const mk = (data, srgb) => {
+    const mk = (data, srgb, aniso = 8) => {
       const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
-      t.generateMipmaps = true; t.anisotropy = 16;
+      t.generateMipmaps = true; t.anisotropy = aniso;
       if (srgb) t.colorSpace = THREE.SRGBColorSpace;
       t.needsUpdate = true;
       return t;
     };
-    const out = { map: mk(cd, true), normalMap: mk(nd, false) };
+    const out = { map: mk(cd, true, 8), normalMap: mk(nd, false, 4) };
     if (this.rough) {
       const rd = new Uint8Array(S * S * 4);
       for (let i = 0; i < S * S; i++) { const v = clamp(this.rough[i]) * 255; rd[i * 4] = v; rd[i * 4 + 1] = v; rd[i * 4 + 2] = v; rd[i * 4 + 3] = 255; }
-      out.roughnessMap = mk(rd, false);
+      out.roughnessMap = mk(rd, false, 1);
     }
     return out;
   }
@@ -710,7 +710,7 @@ function canvas(size, h = size) { const c = document.createElement('canvas'); c.
 function toTex(c, repeat = false) {
   const t = new THREE.CanvasTexture(c);
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16;
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   return t;
 }
 
