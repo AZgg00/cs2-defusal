@@ -144,7 +144,8 @@ export class GrenadeSystem {
           if (g.smokeBlocks(eye, pos)) continue;
           const fwd = p.forward(new THREE.Vector3());
           const dot = fwd.dot(dir);
-          const angK = dot > 0.6 ? 1 : dot > -0.2 ? 0.35 + 0.65 * (dot + 0.2) / 0.8 : 0.12;
+          const backMin = d < 520 ? 0.24 : 0.14;
+          const angK = dot > 0.45 ? 1 : dot > -0.25 ? (backMin + (1 - backMin) * (dot + 0.25) / 0.7) : backMin;
           const distK = Math.max(0, 1 - Math.pow(d / 2400, 1.5));
           const dur = 4.9 * angK * distK;
           if (dur < 0.25) continue;
@@ -202,7 +203,8 @@ export class GrenadeSystem {
             if (!(wh && wh.t < d - 6) && !g.smokeBlocks(eye, pos)) {
               const fwd = me.forward(new THREE.Vector3());
               const dot = fwd.dot(dir);
-              const angK = dot > 0.6 ? 1 : dot > -0.2 ? 0.35 + 0.65 * (dot + 0.2) / 0.8 : 0.12;
+              const backMin = d < 520 ? 0.24 : 0.14;
+              const angK = dot > 0.45 ? 1 : dot > -0.25 ? (backMin + (1 - backMin) * (dot + 0.25) / 0.7) : backMin;
               const distK = Math.max(0, 1 - Math.pow(d / 2400, 1.5));
               const dur = 4.9 * angK * distK;
               if (dur >= 1.2) g.audio.play('ring', { vol: Math.min(0.5, dur / 8) });

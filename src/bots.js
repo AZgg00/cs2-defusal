@@ -109,11 +109,11 @@ const REDLINE_SPOTS = {
 };
 
 export const SKILL = {
-  easy:   { reaction: [0.62, 1.02], smooth: 5.5, maxTurn: 240, err: 7.2,  errFloor: 2.6,  errDecay: 1.4, head: 0.08, spray: 0.22, fov: 64, strafe: 0.10, burstPause: [0.44, 0.30], semiGap: 0.34, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.18, preAimCut: 1.00, tacticalPivot: 0,    peekTech: 0 },
-  normal: { reaction: [0.36, 0.58], smooth: 9.0, maxTurn: 420, err: 3.8,  errFloor: 1.15, errDecay: 2.3, head: 0.28, spray: 0.52, fov: 78, strafe: 0.38, burstPause: [0.34, 0.22], semiGap: 0.24, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.40, preAimCut: 0.85, tacticalPivot: 0.45, peekTech: 0.45 },
-  hard:   { reaction: [0.20, 0.34], smooth: 14,  maxTurn: 680, err: 1.9,  errFloor: 0.42, errDecay: 3.4, head: 0.50, spray: 0.78, fov: 88, strafe: 0.72, burstPause: [0.26, 0.16], semiGap: 0.17, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.65, preAimCut: 0.72, tacticalPivot: 0.75, peekTech: 0.85 },
-  master: { reaction: [0.13, 0.22], smooth: 18,  maxTurn: 880, err: 1.05, errFloor: 0.16, errDecay: 4.4, head: 0.66, spray: 0.90, fov: 93, strafe: 0.88, burstPause: [0.22, 0.13], semiGap: 0.14, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.85, preAimCut: 0.66, tacticalPivot: 0.90, peekTech: 0.95 },
-  expert: { reaction: [0.10, 0.17], smooth: 21,  maxTurn: 1020,err: 0.75, errFloor: 0.08, errDecay: 5.0, head: 0.74, spray: 0.94, fov: 96, strafe: 0.95, burstPause: [0.19, 0.11], semiGap: 0.12, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.95, preAimCut: 0.62, tacticalPivot: 0.95, peekTech: 1.00 },
+  easy:   { reaction: [0.62, 1.02], smooth: 5.2,  maxTurn: 240, err: 7.2,  errFloor: 2.6,  errDecay: 1.4, head: 0.08, spray: 0.22, fov: 64, strafe: 0.10, burstPause: [0.44, 0.30], semiGap: 0.34, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.18, preAimCut: 1.00, tacticalPivot: 0,    peekTech: 0,    reaimGap: 0.24, trackLag: 0.22,  trackSlip: 1.65 },
+  normal: { reaction: [0.36, 0.58], smooth: 8.2,  maxTurn: 390, err: 3.8,  errFloor: 1.15, errDecay: 2.3, head: 0.28, spray: 0.52, fov: 78, strafe: 0.38, burstPause: [0.34, 0.22], semiGap: 0.24, counterStrafe: false, crouchSpray: false, smokeDefuse: false, doubleBoost: false, utilityProb: 0.40, preAimCut: 0.85, tacticalPivot: 0.45, peekTech: 0.45, reaimGap: 0.19, trackLag: 0.16,  trackSlip: 1.25 },
+  hard:   { reaction: [0.20, 0.34], smooth: 11.5, maxTurn: 560, err: 1.9,  errFloor: 0.42, errDecay: 3.4, head: 0.50, spray: 0.78, fov: 88, strafe: 0.72, burstPause: [0.26, 0.16], semiGap: 0.17, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.65, preAimCut: 0.72, tacticalPivot: 0.75, peekTech: 0.85, reaimGap: 0.15, trackLag: 0.12,  trackSlip: 0.85 },
+  master: { reaction: [0.13, 0.22], smooth: 14.5, maxTurn: 720, err: 1.05, errFloor: 0.16, errDecay: 4.4, head: 0.66, spray: 0.90, fov: 93, strafe: 0.88, burstPause: [0.22, 0.13], semiGap: 0.14, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.85, preAimCut: 0.66, tacticalPivot: 0.90, peekTech: 0.95, reaimGap: 0.12, trackLag: 0.09,  trackSlip: 0.58 },
+  expert: { reaction: [0.10, 0.17], smooth: 16.5, maxTurn: 840, err: 0.75, errFloor: 0.08, errDecay: 5.0, head: 0.74, spray: 0.94, fov: 96, strafe: 0.95, burstPause: [0.19, 0.11], semiGap: 0.12, counterStrafe: true,  crouchSpray: true,  smokeDefuse: true,  doubleBoost: true,  utilityProb: 0.95, preAimCut: 0.62, tacticalPivot: 0.95, peekTech: 1.00, reaimGap: 0.10, trackLag: 0.075, trackSlip: 0.42 },
 };
 
 // 6 套均衡 CS2 团队战术：前 2 个槽位严格对称覆盖 A_long / A_short / B_rush / Mid_to_B（2v2 也全路线多样化）
@@ -437,6 +437,18 @@ export class BotBrain {
     this.nextNadeAt = 0; this.execNadeDone = false; this.postFlashSwingUntil = 0;
     this.lastKillAt = 0; this._iqCache = null; this._iqCacheAt = 0;
     this._preAimPos = null; this._preAimAt = 0;
+    this.aimReactAt = 0;
+    this.trackPos = new THREE.Vector3();
+    this.trackVel = new THREE.Vector3();
+    this._trackTargetId = -1;
+    this.reaimAt = 0;
+    this._wasFullBlind = false;
+    this._postFlashRecoverUntil = 0;
+    this._blindYaw = this.p?.yaw || 0;
+    this._cornerPreAimAt = 0; this._cornerPreAimPos = null;
+    this._calloutProjAt = 0; this._calloutProjPos = null;
+    this._lastSeenProjAt = 0; this._lastSeenProjPos = null;
+    this._lastMoveDir = null;
     this.cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
     this.desiredYaw = this.p.yaw; this.desiredPitch = 0;
     this.nadeDone = false; this.defuseSmokeDone = false;
@@ -520,29 +532,86 @@ export class BotBrain {
     return best;
   }
 
-  _computePathPreAim(eye) {
+  _projectToVisibleCorner(eye, targetPos, opts = {}) {
+    if (!targetPos) return null;
+    const headY = this._headY(targetPos.x, targetPos.z, targetPos.y);
+    return findVisibleCornerEdge(this.game.world, eye, targetPos, headY, {
+      ...opts,
+      headYFn: (ex, ez) => this._headY(ex, ez, this.p.pos.y),
+    });
+  }
+
+  _computeCornerEdgePreAim(eye, moveDir) {
     const g = this.game;
     if (!this.path || this.pathIdx >= this.path.length) return null;
-    if (this._preAimPos && g.time < this._preAimAt) return this._preAimPos;
-    this._preAimAt = g.time + 0.15;
-    const hi = Math.min(this.path.length - 1, this.pathIdx + 3);
+    if (this._cornerPreAimPos && g.time < this._cornerPreAimAt) return this._cornerPreAimPos;
+    this._cornerPreAimAt = g.time + 0.14;
+    const hi = Math.min(this.path.length - 1, this.pathIdx + 2);
     let chosen = null;
     for (let i = hi; i >= this.pathIdx; i--) {
       const wp = this.path[i];
-      const tx = wp.x, tz = wp.z;
-      const ty = this._headY(tx, tz, wp.y);
-      const hd = Math.hypot(tx - eye.x, tz - eye.z);
-      if (hd < 75 || hd > 1250) continue;
-      const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
-      const d = Math.hypot(dx, dy, dz) || 1;
-      const blocked = g.world?.raycast && g.world.raycast(eye.x, eye.y, eye.z, dx / d, dy / d, dz / d, d);
-      if (!blocked || i === this.pathIdx) {
-        chosen = (this._preAimPos || (this._preAimPos = new THREE.Vector3())).set(tx, ty, tz);
+      const dx = wp.x - eye.x, dz = wp.z - eye.z;
+      const hd = Math.hypot(dx, dz);
+      if (hd < 65 || hd > 1250) continue;
+      if (moveDir && (dx * moveDir.x + dz * moveDir.z) / hd < 0.15) continue;
+      const edge = this._projectToVisibleCorner(eye, wp, { maxDist: 1200, moveDir, allowBehind: false });
+      if (edge) {
+        chosen = (this._cornerPreAimPos || (this._cornerPreAimPos = new THREE.Vector3())).copy(edge);
         break;
       }
     }
-    if (!chosen) this._preAimPos = null;
+    if (!chosen) this._cornerPreAimPos = null;
     return chosen;
+  }
+
+  _computePathPreAim(eye) {
+    return this._computeCornerEdgePreAim(eye, this._lastMoveDir);
+  }
+
+  _updateHumanTrack(t, dt, halfBlind) {
+    const g = this.game;
+    const hScale = this._aimHeightScale || 1.0;
+    const trueP = this.aimHead ? headPos(t, _b) : _b.set(t.pos.x, t.pos.y + t.height * 0.68 * hScale, t.pos.z);
+
+    if (this._trackTargetId !== t.id) {
+      this._trackTargetId = t.id;
+      this.trackPos.copy(trueP);
+      this.trackVel.set(0, 0, 0);
+      this.reaimAt = g.time + 0.05;
+      this.aimReactAt = Math.min(this.aimReactAt || 0, g.time);
+    }
+
+    // 视觉识别延迟内保持原预瞄点，绝不 0ms 瞬移锁头
+    if (g.time < this.aimReactAt) return null;
+
+    // 人类两次微调之间的惯性跟枪（对方急停变向/跳跃时会自然滑偏）
+    if (g.time < this.reaimAt) {
+      this.trackPos.addScaledVector(this.trackVel, dt);
+      return this.trackPos;
+    }
+
+    const baseGap = (this.skill.reaimGap || 0.14) * (halfBlind ? 1.8 : 1.0);
+    const gap = baseGap * (0.78 + Math.random() * 0.44);
+    this.reaimAt = g.time + gap;
+
+    const vx = t.vel?.x || 0, vy = t.vel?.y || 0, vz = t.vel?.z || 0;
+    const dv = Math.hypot(vx - this.trackVel.x, vz - this.trackVel.z);
+    const vyJump = Math.abs(vy);
+    if (dv > 95 || vyJump > 85) {
+      const slip = (this.skill.trackSlip || 0.8) * Math.min(1.6, (dv / 230) + (vyJump > 85 ? 0.55 : 0)) * (halfBlind ? 1.8 : 1.0);
+      this.errYaw = Math.max(-9, Math.min(9, this.errYaw + (Math.random() - 0.5) * 2 * slip));
+      this.errPitch = Math.max(-6, Math.min(6, this.errPitch + (Math.random() - 0.5) * 1.4 * slip));
+    }
+
+    const lag = (this.skill.trackLag || 0.11) * (halfBlind ? 2.0 : 1.0);
+    const alpha = Math.max(0.32, Math.min(0.76, gap / (gap + lag)));
+    this.trackPos.lerp(trueP, alpha);
+
+    // 不完美的低通速度估计（无法 100% 同步预测真人身法）
+    this.trackVel.x = this.trackVel.x * 0.45 + vx * 0.35;
+    this.trackVel.y = this.trackVel.y * 0.45 + vy * 0.25;
+    this.trackVel.z = this.trackVel.z * 0.45 + vz * 0.35;
+    return this.trackPos;
   }
 
   onKilledEnemy(victim) {
@@ -575,8 +644,10 @@ export class BotBrain {
     if (!attacker || attacker.team === p.team) return;
     g.teamAI[p.team]?.report(attacker.pos, attacker, 'hit');
     const headY = this._headY(attacker.pos.x, attacker.pos.z, attacker.pos.y);
-    if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), eyeY: headY, t: 0 };
+    if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), visPos: new THREE.Vector3(), eyeY: headY, t: 0 };
     this.lastSeen.pos.set(attacker.pos.x, attacker.pos.y, attacker.pos.z);
+    if (!this.lastSeen.visPos) this.lastSeen.visPos = new THREE.Vector3();
+    this.lastSeen.visPos.set(attacker.pos.x, attacker.pos.y, attacker.pos.z);
     this.lastSeen.eyeY = headY;
     this.lastSeen.t = g.time;
     this.suppressUntil = g.time + 2.4;
@@ -599,14 +670,26 @@ export class BotBrain {
   }
 
   onNoise(pos, src) {
-    const g = this.game;
-    if (!src || src.team === this.p.team) return;
-    const d = this.p.pos.distanceTo(pos);
-    if (d < 1350) g.teamAI[this.p.team]?.report(pos, src, 'noise');
-    if (this.target) return;
-    if (g.time < this.lookUntil && this.lookAt && this.p.pos.distanceTo(this.lookAt) < d) return;
-    this.lookAt = pos.clone().setY(this._headY(pos.x, pos.z, pos.y));
-    this.lookUntil = g.time + (d < 700 ? 2.6 : 1.6);
+    const g = this.game, p = this.p;
+    if (!src || src.team === p.team) return;
+    const d = p.pos.distanceTo(pos);
+    if (d < 1350) g.teamAI[p.team]?.report(pos, src, 'noise');
+    const flashRem = Math.max(0, (p.flashUntil || 0) - g.time);
+    const fullBlind = flashRem > Math.max(0.22, (p.flashDur || 0) * 0.12);
+    if (this.target || fullBlind) return;
+    // 忽略远距离无关枪声，避免赶路时频繁回头乱看
+    if (d > 1050 && !this.atGoal) return;
+    const allowBehind = d < 520 || this.atGoal;
+    const eye = p.eyePos(_a);
+    const corner = this._projectToVisibleCorner(eye, pos, {
+      maxDist: 1050,
+      moveDir: allowBehind ? null : this._lastMoveDir,
+      allowBehind,
+    });
+    if (!corner) return;
+    if (g.time < this.lookUntil && this.lookAt && p.pos.distanceTo(this.lookAt) < d) return;
+    this.lookAt = corner;
+    this.lookUntil = g.time + (d < 700 ? 2.2 : 1.4);
   }
 
   update(dt) {
@@ -622,55 +705,85 @@ export class BotBrain {
       this.strategize();
     }
 
-    const blind = g.time < p.flashUntil - p.flashDur * 0.25;
+    const flashRem = Math.max(0, (p.flashUntil || 0) - g.time);
+    const flashDur = p.flashDur || 0;
+    const fullBlind = flashRem > Math.max(0.22, flashDur * 0.12);
+    const halfBlind = !fullBlind && flashRem > 0.02;
     let moveDir = null;
     let wantStop = false;
 
-    // ---------- 战斗 ----------
-    const t = this.target;
-    if (t && t.alive && !blind) {
-      const eye = p.eyePos(_a);
-      const hScale = this._aimHeightScale || 1.0;
-      const aimP = this.aimHead ? headPos(t, _b) : _b.set(t.pos.x, t.pos.y + t.height * 0.68 * hScale, t.pos.z);
-      const dx = aimP.x - eye.x, dy = aimP.y - eye.y, dz = aimP.z - eye.z;
-      const dist = Math.hypot(dx, dy, dz);
-
-      // 实战武器切换：主武器打空弹匣且敌人在中近距离（<750）或大狙贴脸空枪时，秒切副武器手枪补枪！
-      const wCur = p.activeWeapon(), itCur = p.activeItem();
-      if (p.inv.secondary && p.inv.secondary.mag > 0 && wCur) {
-        if ((wCur.slot === 'primary' && itCur && itCur.mag <= 0 && dist < 800) ||
-            (wCur.id === 'awp' && dist < 240 && g.time < p.nextFire - 0.35)) {
-          switchSlot(g, p, 'secondary');
-        }
+    if (fullBlind) {
+      // 真实完全致盲：失去目标、中断投掷、不能隔墙预瞄或精准锁敌，慌乱微偏并尝试后撤进掩体
+      if (!this._wasFullBlind) {
+        this._wasFullBlind = true;
+        this._blindYaw = p.yaw;
       }
-
-      let yaw = Math.atan2(-dx, -dz), pitch = Math.atan2(dy, Math.hypot(dx, dz));
-      const sprayK = Math.min(0.99, this.skill.spray + (this._sprayBonus || 0));
-      yaw += p.punch.y * DEG * sprayK;
-      pitch -= p.punch.p * DEG * sprayK;
-      const decay = this.skill.errDecay || 3.0;
-      this.errYaw *= Math.exp(-dt * decay);
-      this.errPitch *= Math.exp(-dt * decay);
-      const flr = (this.skill.errFloor || 0) * (this._errFloorMul || 1.0);
-      const swayY = flr > 0 ? Math.sin(g.time * 2.7 + p.id * 1.9) * flr : 0;
-      const swayP = flr > 0 ? Math.cos(g.time * 2.1 + p.id * 3.1) * flr * 0.6 : 0;
-      this.desiredYaw = yaw + (this.errYaw + swayY) * DEG;
-      this.desiredPitch = pitch + (this.errPitch + swayP) * DEG;
-
-      const w = p.activeWeapon();
-      // 狙击开镜（AWP / SSG 08 等均需落地才能开镜）
-      if (w && w.scoped && p.zoom === 0 && !p.rezoom && g.time >= p.drawUntil && p.onGround) {
-        cmd.attack2 = true;
+      this.target = null;
+      if (this.throwing) {
+        this.throwing = null;
+        p.pinPulled = false;
+        const back = p.inv?.primary && (p.inv.primary.mag > 0 || p.inv.primary.reserve > 0) ? 'primary' : p.inv?.secondary ? 'secondary' : 'knife';
+        if (p.slot === 'grenade') switchSlot(g, p, back);
       }
-      // 对比自身带误差的目标瞄准角而非真实敌人头心，避免低难度变成憋到锁死才开的激光枪
-      const aimErr = angDiff(p.yaw, this.desiredYaw) ** 2 + (p.pitch - this.desiredPitch) ** 2;
-      const tol = Math.atan2(this.aimHead ? 7.5 : 12, dist) * 1.45 + (dist < 320 ? 0.045 : 0);
-      const ready = g.time >= this.reactAt && g.time >= this.pauseUntil;
-
-      if (w && w.slot === 'knife') {
-        moveDir = (this._knf || (this._knf = new THREE.Vector3())).set(dx, 0, dz).normalize();
-        if (dist < 68) { if (dist < 48) cmd.attack2 = true; else cmd.attack = true; }
+      this.desiredYaw = this._blindYaw + Math.sin(g.time * 2.4 + p.id) * 0.45;
+      this.desiredPitch = -0.05;
+      if (this.coverPos && g.time < this.coverUntil) {
+        const cdx = this.coverPos.x - p.pos.x, cdz = this.coverPos.z - p.pos.z;
+        const cd = Math.hypot(cdx, cdz);
+        if (cd > 24) moveDir = (this._covMv || (this._covMv = new THREE.Vector3())).set(cdx / cd, 0, cdz / cd);
       } else {
+        // 朝后缓退躲枪线
+        moveDir = (this._mv || (this._mv = new THREE.Vector3())).set(Math.sin(this._blindYaw), 0, Math.cos(this._blindYaw));
+      }
+      this.walkMode = true;
+    } else {
+      // ---------- 战斗 ----------
+      const t = this.target;
+      if (t && t.alive) {
+        const eye = p.eyePos(_a);
+        const trueDist = Math.hypot(t.pos.x - eye.x, (t.pos.y + t.height * 0.65) - eye.y, t.pos.z - eye.z);
+        const dist = trueDist;
+
+        // 实战武器切换：主武器打空弹匣且敌人在中近距离（<750）或大狙贴脸空枪时，秒切副武器手枪补枪！
+        const wCur = p.activeWeapon(), itCur = p.activeItem();
+        if (p.inv.secondary && p.inv.secondary.mag > 0 && wCur) {
+          if ((wCur.slot === 'primary' && itCur && itCur.mag <= 0 && dist < 800) ||
+              (wCur.id === 'awp' && dist < 240 && g.time < p.nextFire - 0.35)) {
+            switchSlot(g, p, 'secondary');
+          }
+        }
+
+        const aimP = this._updateHumanTrack(t, dt, halfBlind);
+        if (aimP) {
+          const dx = aimP.x - eye.x, dy = aimP.y - eye.y, dz = aimP.z - eye.z;
+          let yaw = Math.atan2(-dx, -dz), pitch = Math.atan2(dy, Math.hypot(dx, dz));
+          const sprayK = Math.min(0.99, this.skill.spray + (this._sprayBonus || 0));
+          yaw += p.punch.y * DEG * sprayK;
+          pitch -= p.punch.p * DEG * sprayK;
+          const decay = this.skill.errDecay || 3.0;
+          this.errYaw *= Math.exp(-dt * decay);
+          this.errPitch *= Math.exp(-dt * decay);
+          const flr = (this.skill.errFloor || 0) * (this._errFloorMul || 1.0) * (halfBlind ? 2.4 : 1.0);
+          const swayY = flr > 0 ? Math.sin(g.time * 2.7 + p.id * 1.9) * flr : 0;
+          const swayP = flr > 0 ? Math.cos(g.time * 2.1 + p.id * 3.1) * flr * 0.6 : 0;
+          this.desiredYaw = yaw + (this.errYaw + swayY) * DEG;
+          this.desiredPitch = pitch + (this.errPitch + swayP) * DEG;
+        }
+
+        const w = p.activeWeapon();
+        // 狙击开镜（AWP / SSG 08 等均需落地才能开镜）
+        if (w && w.scoped && p.zoom === 0 && !p.rezoom && g.time >= p.drawUntil && p.onGround) {
+          cmd.attack2 = true;
+        }
+        // 对比自身带误差的目标瞄准角而非真实敌人头心，避免低难度变成憋到锁死才开的激光枪
+        const aimErr = angDiff(p.yaw, this.desiredYaw) ** 2 + (p.pitch - this.desiredPitch) ** 2;
+        const tol = Math.atan2(this.aimHead ? 7.5 : 12, dist) * 1.45 + (dist < 320 ? 0.045 : 0);
+        const ready = g.time >= this.reactAt && g.time >= this.pauseUntil && !!aimP;
+
+        if (w && w.slot === 'knife') {
+          moveDir = (this._knf || (this._knf = new THREE.Vector3())).set(t.pos.x - eye.x, 0, t.pos.z - eye.z).normalize();
+          if (dist < 68) { if (dist < 48) cmd.attack2 = true; else cmd.attack = true; }
+        } else {
         wantStop = true;
         const spd = p.speed2D();
         const peekTech = this.skill.peekTech || 0;
@@ -861,21 +974,53 @@ export class BotBrain {
         moveDir = this.followPath(dt);
       }
 
-      // ---------- 智能爆头线预瞄（压制刚缩回掩体的敌人 > 声源 > 报点补枪位 > 危险热点 > 前方转角切角预瞄）----------
+      // ---------- 智能墙边/门边预瞄（绝不隔墙透视锁人，也绝不赶路乱回头）----------
       const eye = p.eyePos(_a);
+      if (moveDir) {
+        if (!this._lastMoveDir) this._lastMoveDir = new THREE.Vector3();
+        this._lastMoveDir.copy(moveDir);
+      }
       let look = null;
       let allowSteepDrop = false;
       const callout = g.teamAI[p.team]?.plan?.callout;
       if (this.lastSeen && (g.time < this.suppressUntil || inDuel)) {
-        const ly = Number.isFinite(this.lastSeen.eyeY) ? this.lastSeen.eyeY : this._headY(this.lastSeen.pos.x, this.lastSeen.pos.z, this.lastSeen.pos.y);
-        look = _b.set(this.lastSeen.pos.x, ly, this.lastSeen.pos.z);
-        allowSteepDrop = true;
+        if (!this._lastSeenProjPos || g.time >= this._lastSeenProjAt) {
+          this._lastSeenProjAt = g.time + 0.16;
+          const srcPos = this.lastSeen.visPos || this.lastSeen.pos;
+          const proj = this._projectToVisibleCorner(eye, srcPos, {
+            maxDist: 1250,
+            moveDir: inDuel ? null : moveDir,
+            allowBehind: inDuel,
+          });
+          this._lastSeenProjPos = proj;
+        }
+        if (this._lastSeenProjPos) {
+          look = this._lastSeenProjPos;
+          allowSteepDrop = true;
+        }
       } else if (this.lookAt && g.time < this.lookUntil) {
-        look = this.lookAt;
-        allowSteepDrop = true;
+        const fwdRef = moveDir || this._lastMoveDir;
+        const dxL = this.lookAt.x - eye.x, dzL = this.lookAt.z - eye.z;
+        const dL = Math.hypot(dxL, dzL) || 1;
+        const forwardOk = !fwdRef || this.atGoal || dL < 520 || (dxL * fwdRef.x + dzL * fwdRef.z) / dL >= 0.05;
+        if (forwardOk) {
+          look = this.lookAt;
+          allowSteepDrop = true;
+        }
       } else if (callout && g.time - callout.t < 3.2 && p.pos.distanceTo(callout.pos) < 1200) {
-        look = _b.set(callout.pos.x, this._headY(callout.pos.x, callout.pos.z, callout.pos.y), callout.pos.z);
-        allowSteepDrop = true;
+        if (!this._calloutProjPos || g.time >= this._calloutProjAt) {
+          this._calloutProjAt = g.time + 0.25;
+          const fwdRef = moveDir || this._lastMoveDir;
+          this._calloutProjPos = this._projectToVisibleCorner(eye, callout.pos, {
+            maxDist: 1150,
+            moveDir: this.atGoal ? null : fwdRef,
+            allowBehind: this.atGoal,
+          });
+        }
+        if (this._calloutProjPos) {
+          look = this._calloutProjPos;
+          allowSteepDrop = true;
+        }
       } else if (this.atGoal && this.goalLook) {
         // CT 架点双角度轮巡 + 轻微晃身（绝不再像木桩一样呆站被偷背身）
         this.scanT -= dt;
@@ -895,13 +1040,15 @@ export class BotBrain {
       } else if (moveDir) {
         if (g.time >= (this.dangerCheckAt || 0)) {
           this.dangerCheckAt = g.time + 0.4;
-          const dl = g.botLearner?.getNearbyDangerLook(g.map?.id, p.pos, p.team, p.forward(_pFwd), this.diff);
+          const dl = g.botLearner?.getNearbyDangerLook(g.map?.id, p.pos, p.team, moveDir, this.diff);
           if (dl) {
-            const dyHead = this._headY(dl.x, dl.z, dl.footY ?? p.pos.y);
-            const dx = dl.x - eye.x, dy = dyHead - eye.y, dz = dl.z - eye.z;
-            const d = Math.hypot(dx, dy, dz) || 1;
-            if (!g.world.raycast(eye.x, eye.y, eye.z, dx / d, dy / d, dz / d, d)) {
-              this.dangerLook = (this.dangerLook || new THREE.Vector3()).set(dl.x, dyHead, dl.z);
+            const cornerDl = this._projectToVisibleCorner(eye, { x: dl.x, y: dl.footY ?? p.pos.y, z: dl.z }, {
+              maxDist: 1150,
+              moveDir,
+              allowBehind: false,
+            });
+            if (cornerDl) {
+              this.dangerLook = (this.dangerLook || new THREE.Vector3()).copy(cornerDl);
             } else {
               this.dangerLook = null;
             }
@@ -910,15 +1057,21 @@ export class BotBrain {
           }
         }
         if (this.dangerLook) {
-          look = this.dangerLook;
-        } else {
-          // 切角预瞄（slicing the pie）：扫描前方路径最远可见拐角，锁死爆头线
-          const preAim = this._computePathPreAim(eye);
+          const dxD = this.dangerLook.x - eye.x, dzD = this.dangerLook.z - eye.z;
+          const dD = Math.hypot(dxD, dzD) || 1;
+          if ((dxD * moveDir.x + dzD * moveDir.z) / dD >= 0.15) look = this.dangerLook;
+        }
+        if (!look) {
+          // 切角预瞄（墙边 / 门框边缘，而非隔墙瞄中心点）
+          const preAim = this._computeCornerEdgePreAim(eye, moveDir);
           if (preAim) {
             look = preAim;
           } else if (this.routeLook) {
-            const dLook = Math.hypot(this.routeLook.x - eye.x, this.routeLook.z - eye.z);
-            if (dLook < 1100 && dLook > 110) look = this.routeLook;
+            const dxR = this.routeLook.x - eye.x, dzR = this.routeLook.z - eye.z;
+            const dLook = Math.hypot(dxR, dzR);
+            if (dLook < 1100 && dLook > 110 && (dxR * moveDir.x + dzR * moveDir.z) / dLook >= 0.15) {
+              look = this.routeLook;
+            }
           }
         }
       }
@@ -947,6 +1100,7 @@ export class BotBrain {
         if (it.mag === 0 || (safe && it.mag < w.mag * 0.55)) cmd.reload = true;
       }
     }
+    } // end if (!fullBlind)
 
     // ---------- 安放 / 拆除 / 战术投掷 ----------
     if (this.action === 'plant') { moveDir = null; cmd.duck = true; cmd.attack = true; }
@@ -987,14 +1141,14 @@ export class BotBrain {
     }
 
     // ---------- 转向（平滑 + 角速度上限）----------
-    const sm = blind ? 2 : this.skill.smooth;
+    const sm = fullBlind ? 2 : halfBlind ? Math.max(3, this.skill.smooth * 0.45) : this.skill.smooth;
     const dyaw = angDiff(this.desiredYaw, p.yaw), dp = this.desiredPitch - p.pitch;
     const k = 1 - Math.exp(-dt * sm);
     let sy = dyaw * k, sp = dp * k;
-    const maxT = this.skill.maxTurn * DEG * dt;
+    const maxT = (fullBlind ? 120 : this.skill.maxTurn) * DEG * dt;
     sy = Math.max(-maxT, Math.min(maxT, sy)); sp = Math.max(-maxT, Math.min(maxT, sp));
     p.yaw += sy; p.pitch = Math.max(-1.48, Math.min(1.48, p.pitch + sp));
-    if (blind) p.yaw += Math.sin(g.time * 3 + p.id) * dt * 1.5;
+    if (fullBlind) p.yaw += Math.sin(g.time * 3 + p.id) * dt * 1.1;
 
     // 双胡须射线实时避障（滑过门框、箱角与拐角，避免顶墙死磕）
     if (moveDir && !wantStop && !this.atGoal) {
@@ -1188,11 +1342,24 @@ export class BotBrain {
     this.goalAltLook = altLook;
   }
 
-  // 视觉感知（带距离/视野提前剪枝 + 对称 60ms 墙体视线缓存）
+  // 视觉感知（带距离/视野提前剪枝 + 对称 60ms 墙体视线缓存 + 双阶段闪光致盲）
   perceive() {
     const g = this.game, p = this.p;
-    const blind = g.time < p.flashUntil - p.flashDur * 0.25;
-    if (blind) { this.target = null; return; }
+    const flashRem = Math.max(0, (p.flashUntil || 0) - g.time);
+    const flashDur = p.flashDur || 0;
+    const fullBlind = flashRem > Math.max(0.22, flashDur * 0.12);
+    const halfBlind = !fullBlind && flashRem > 0.02;
+    if (fullBlind) {
+      this._wasFullBlind = true;
+      this.target = null;
+      return;
+    }
+    if (this._wasFullBlind) {
+      this._wasFullBlind = false;
+      this._postFlashRecoverUntil = g.time + (0.28 + Math.random() * 0.18);
+    }
+    const maxSight = halfBlind ? 750 : 5800;
+    const maxSight2 = maxSight * maxSight;
     const eye = p.eyePos(_pEye);
     const fwd = p.forward(_pFwd);
     const cosFov = Math.cos(this.skill.fov * DEG);
@@ -1205,7 +1372,7 @@ export class BotBrain {
       // 距离与水平粗剪枝，避免在视野外/超距敌人上调用 headPos 与 raycast
       const rdx = e.pos.x - eye.x, rdz = e.pos.z - eye.z;
       const d2xz = rdx * rdx + rdz * rdz;
-      if (d2xz > 5800 * 5800) continue;
+      if (d2xz > maxSight2) continue;
       if (d2xz > 240 * 240 && e !== this.target) {
         const dxy = Math.sqrt(d2xz);
         const dotApprox = (rdx * fwd.x + rdz * fwd.z) / dxy;
@@ -1219,7 +1386,7 @@ export class BotBrain {
       for (let pi = 0; pi < 2; pi++) {
         const tp = pi === 0 ? _pHead : _pChest;
         _pDir.subVectors(tp, eye); d = _pDir.length();
-        if (d < 1e-3 || d > 5800) break;
+        if (d < 1e-3 || d > maxSight) break;
         _pDir.divideScalar(d);
         const inFov = _pDir.dot(fwd) > cosFov || d < 240 || e === this.target;
         if (!inFov) continue;
@@ -1283,11 +1450,25 @@ export class BotBrain {
         this.duelMode = 'hold';
         this.crouchFight = false;
         this.crouchUntil = 0;
-        // 预瞄缩短反应比例按难度分级（简单不享预瞄加速，困难以上明显更快）
+        // 预瞄缩短反应比例按难度分级（简单不享预瞄加速，困难以上明显更快；白屏余光翻倍延迟）
         const preCut = this.skill.preAimCut ?? 0.85;
-        this.reactAt = g.time + r * (preCut + off * (1.5 - preCut)) * bonus.reactionMul;
+        const flashMul = halfBlind ? 2.2 : 1.0;
+        let reactAt = g.time + r * (preCut + off * (1.5 - preCut)) * bonus.reactionMul * flashMul;
+        if (g.time < this._postFlashRecoverUntil) reactAt = Math.max(reactAt, this._postFlashRecoverUntil);
+        this.reactAt = reactAt;
+        const reactDelay = Math.max(0.05, this.reactAt - g.time);
+        // 人类视觉-运动延迟：前 ~55% 反应时间内准星保持原预瞄点，随后才启动甩枪
+        let aimReactAt = g.time + Math.min(0.24, reactDelay * 0.55);
+        if (g.time < this._postFlashRecoverUntil) aimReactAt = Math.max(aimReactAt, this._postFlashRecoverUntil - 0.06);
+        this.aimReactAt = aimReactAt;
         this.aimHead = Math.random() < Math.min(0.95, sk.head + bonus.headBonus);
-        const e = sk.err * (0.55 + Math.random() * 0.8) * (1 + Math.min(1, best.speed2D() / 250) * 0.55) * bonus.errMul;
+        this._trackTargetId = best.id;
+        if (this.aimHead) headPos(best, this.trackPos);
+        else this.trackPos.set(best.pos.x, best.pos.y + best.height * 0.68 * this._aimHeightScale, best.pos.z);
+        this.trackVel.set(0, 0, 0);
+        this.reaimAt = this.aimReactAt;
+        const errFlashMul = halfBlind ? 2.4 : 1.0;
+        const e = sk.err * (0.55 + Math.random() * 0.8) * (1 + Math.min(1, best.speed2D() / 250) * 0.55) * bonus.errMul * errFlashMul;
         this.errYaw = (Math.random() - 0.5) * 2 * e; this.errPitch = (Math.random() - 0.5) * e;
         this.burst = 0; this.burstCount = p.shotsInBurst;
         g.teamAI[p.team]?.report(best.pos, best, 'spot');
@@ -1295,11 +1476,14 @@ export class BotBrain {
       } else if (best.inv?.c4) {
         g.teamAI[p.team]?.report(best.pos, best, 'spot');
       }
-      if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), eyeY: 0, t: 0 };
-      // 存储敌人脚底坐标 + 独立头线高度 eyeY，避免双倍 +56 抬头看天
+      if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), visPos: new THREE.Vector3(), eyeY: 0, t: 0 };
+      if (!this.lastSeen.visPos) this.lastSeen.visPos = new THREE.Vector3();
+      // visPos 精确记录最后可见脚底（供墙边预瞄使用），pos 保留 0.14s 移动趋势（供压制/清点道具）
+      this.lastSeen.visPos.set(best.pos.x, best.pos.y, best.pos.z);
       this.lastSeen.pos.set(best.pos.x + best.vel.x * 0.14, best.pos.y, best.pos.z + best.vel.z * 0.14);
       this.lastSeen.eyeY = best.pos.y + Math.min(63, Math.max(40, (best.height || 72) * 0.87));
       this.lastSeen.t = g.time;
+      this._lastSeenProjAt = 0;
       this.suppressUntil = g.time + 2.2;
       this.duelUntil = Math.max(this.duelUntil, g.time + 2.2);
       (best.spottedBy || (best.spottedBy = {}))[p.team] = g.time + 1.4;
@@ -1401,11 +1585,15 @@ export class BotBrain {
         plan.executing = true;
         const enemyTarget = fightingAlly.brain?.target;
         if (enemyTarget && !this.target) {
-          this.lookAt = enemyTarget.pos.clone().setY(this._headY(enemyTarget.pos.x, enemyTarget.pos.z, enemyTarget.pos.y));
-          this.lookUntil = g.time + 1.5;
-          if (this._iq().tradeIQ >= 0.5) {
-            this.duelMode = 'trade';
-            this.duelUntil = Math.max(this.duelUntil, g.time + 1.5);
+          const eyeT = p.eyePos(_a);
+          const edgeT = this._projectToVisibleCorner(eyeT, enemyTarget.pos, { maxDist: 950, moveDir: this._lastMoveDir, allowBehind: false });
+          if (edgeT) {
+            this.lookAt = edgeT;
+            this.lookUntil = g.time + 1.5;
+            if (this._iq().tradeIQ >= 0.5) {
+              this.duelMode = 'trade';
+              this.duelUntil = Math.max(this.duelUntil, g.time + 1.5);
+            }
           }
         }
       }
@@ -1698,6 +1886,76 @@ function angDiff(a, b) {
   const d = (a - b) % (Math.PI * 2);
   if (!Number.isFinite(d)) return 0;
   return d > Math.PI ? d - Math.PI * 2 : d < -Math.PI ? d + Math.PI * 2 : d;
+}
+
+// 寻找遮挡墙体最近的真实门边 / 墙角拐点（用于真人化切角预瞄，杜绝隔墙透视锁人或背后乱转）
+export function findVisibleCornerEdge(world, eye, targetPos, targetHeadY, opts = {}) {
+  if (!eye || !targetPos) return null;
+  const maxDist = opts.maxDist ?? 1150;
+  const moveDir = opts.moveDir || null;
+  const allowBehind = !!opts.allowBehind;
+  const headYFn = typeof opts.headYFn === 'function' ? opts.headYFn : null;
+
+  const dx = targetPos.x - eye.x, dz = targetPos.z - eye.z;
+  const hDist = Math.hypot(dx, dz);
+  if (hDist < 45 || hDist > maxDist) return null;
+  const ty = Number.isFinite(targetHeadY) ? targetHeadY : eye.y;
+
+  const d3x = dx, d3y = ty - eye.y, d3z = dz;
+  const d3 = Math.hypot(d3x, d3y, d3z) || 1;
+  const hit = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, d3x / d3, d3y / d3, d3z / d3, d3) : null;
+  if (!hit) {
+    if (moveDir && !allowBehind && (dx * moveDir.x + dz * moveDir.z) / hDist < 0.05) return null;
+    return new THREE.Vector3(targetPos.x, ty, targetPos.z);
+  }
+
+  // 被墙体遮挡：在目标方向左右 ±58° 扇形探测门洞/墙角边缘
+  // 关键：必须对比“该角度打到同一堵墙平面的斜距 planeDist”，避免平墙斜射误判成拐角！
+  const baseYaw = Math.atan2(-dx, -dz);
+  const scanLen = Math.min(hDist + 160, 950);
+  const hitDot = hit.t * ((d3x / d3) * hit.nx + (d3z / d3) * hit.nz); // 负值：射线起点到墙平面的带符号垂直距
+  const hasWallNormal = Number.isFinite(hit.nx) && Number.isFinite(hit.nz) && Math.hypot(hit.nx, hit.nz) > 0.5;
+  const offsets = [8, -8, 16, -16, 25, -25, 35, -35, 46, -46, 58, -58];
+  const opensPastWall = (ang, offDeg) => {
+    const rx = -Math.sin(ang), rz = -Math.cos(ang);
+    const rh = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, rx, 0, rz, scanLen) : null;
+    const distAt = rh ? rh.t : scanLen;
+    let planeDist = hit.t / Math.max(0.35, Math.cos(offDeg * DEG));
+    if (hasWallNormal) {
+      const denom = rx * hit.nx + rz * hit.nz;
+      if (denom < -0.15) planeDist = Math.min(scanLen, hitDot / denom);
+      else return false;
+    }
+    if (planeDist >= scanLen - 40) return false;
+    return distAt > Math.max(planeDist, hit.t) + 95;
+  };
+
+  let openOff = null;
+  for (const off of offsets) {
+    if (opensPastWall(baseYaw + off * DEG, off)) {
+      openOff = off;
+      break;
+    }
+  }
+  if (openOff === null) return null;
+
+  // 3 步二分细化墙边角度，并向开阔侧外探 2.5°（一个头宽预瞄量）
+  const sgn = Math.sign(openOff);
+  let lo = Math.max(0, Math.abs(openOff) - 9);
+  let hi = Math.abs(openOff);
+  for (let i = 0; i < 3; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (opensPastWall(baseYaw + sgn * mid * DEG, mid)) hi = mid;
+    else lo = mid;
+  }
+  const edgeYaw = baseYaw + sgn * (hi + 2.5) * DEG;
+  const fx = -Math.sin(edgeYaw), fz = -Math.cos(edgeYaw);
+  if (moveDir && !allowBehind && (fx * moveDir.x + fz * moveDir.z) < 0.05) return null;
+  const edgeDist = Math.min(hit.t + 75, 720);
+  const ex = eye.x + fx * edgeDist;
+  const ez = eye.z + fz * edgeDist;
+  const ey = headYFn ? headYFn(ex, ez) : ty;
+  return new THREE.Vector3(ex, ey, ez);
 }
 
 function solveThrow(from, to) {
