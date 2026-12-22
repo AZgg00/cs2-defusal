@@ -83,7 +83,7 @@ export function diagnoseLag(sample = {}) {
     const compositorDropWarn = presentHz > 0 && fps >= 90 && presentHz < fps * 0.90;
     const isHighHz = (refHz >= 88 || presentHz >= 88) && (!Number.isFinite(targetFps) || targetFps === 0 || targetFps >= 90);
     const highHzBad = isHighHz && ((fps > 0 && fps < 85) || p95FrameMs >= 20 || hitchRatePct >= 10);
-    const highHzWarn = isHighHz && ((fps > 0 && fps < 108) || p95FrameMs >= 14.5 || hitchRatePct >= 3);
+    const highHzWarn = isHighHz && ((fps > 0 && fps < 112) || (presentHz > 0 && presentHz < 110) || avgFrameMs >= 9.2 || p95FrameMs >= 13.0 || hitchRatePct >= 2.0);
     const gpuSupersample = resScale > 1.02 && (highHzBad || highHzWarn || compositorDropBad || compositorDropWarn) && (avgWorkMs <= 0 || avgWorkMs < 4.5);
     suggestNativeRes = gpuSupersample;
     const renderBad = compositorDropBad || highHzBad || (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;

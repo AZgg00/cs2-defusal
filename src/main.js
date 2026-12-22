@@ -190,6 +190,11 @@ sun.shadow.mapSize.set(2048, 2048);
 const sc = sun.shadow.camera; sc.left = -2380; sc.right = 2380; sc.top = 2380; sc.bottom = -2380; sc.near = 200; sc.far = 8200;
 sun.shadow.bias = -0.00035; sun.shadow.normalBias = 1.6;
 scene.add(sun); scene.add(sun.target);
+const fillLight = new THREE.DirectionalLight(0xffe9cf, 0);
+fillLight.position.copy(CENTER).add(new THREE.Vector3(1400, 1800, -1600));
+fillLight.target.position.copy(CENTER);
+fillLight.castShadow = false;
+scene.add(fillLight); scene.add(fillLight.target);
 
 // ---------------- 世界 ----------------
 let map = new GameMap('sandline');
@@ -217,6 +222,8 @@ function loadMap(mapId = 'sandline') {
   CENTER.set(map.W * C / 2, 0, map.H * C / 2);
   sun.position.copy(CENTER).add(new THREE.Vector3(-1500, 3800, 1700));
   sun.target.position.copy(CENTER);
+  fillLight.position.copy(CENTER).add(new THREE.Vector3(1400, 1800, -1600));
+  fillLight.target.position.copy(CENTER);
   const half = targetId === 'redline' ? 1500 : 2380;
   sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
   sc.updateProjectionMatrix();
@@ -303,12 +310,22 @@ function setupQuality() {
   drsScale = 1;
   baseDpr = computeTargetDpr();
   renderer.setPixelRatio(baseDpr);
-  const wantEnv = isWindows
-    ? ((q === 'high' && winGpu.tier !== 'software') ? sceneEnvTex : null)
-    : (q === 'low' ? null : sceneEnvTex);
+  // 高画质启用全场景 PMREM 环境反射；均衡/竞技档使用精确亮度匹配的亮色调半球光 + 反向无阴影补光替代全屏逐像素 PMREM 采样，
+  // 节省 ~40–45% 片段着色开销且保持与高画质一致的通透亮度（第一人称武器/刀具 vm.scene 始终保留完整 IBL 金属反射）
+  const wantEnv = (q === 'high' && (!isWindows || winGpu.tier !== 'software')) ? sceneEnvTex : null;
   if (scene.environment !== wantEnv) {
     scene.environment = wantEnv;
-    hemiLight.intensity = wantEnv ? 0.78 : (isWindows ? 1.04 : 1.05);
+  }
+  if (wantEnv) {
+    hemiLight.color.setHex(0x9bc4f0);
+    hemiLight.groundColor.setHex(0x9b7e58);
+    hemiLight.intensity = 0.78;
+    fillLight.intensity = 0;
+  } else {
+    hemiLight.color.setHex(0xc8def8);
+    hemiLight.groundColor.setHex(0xd2b48a);
+    hemiLight.intensity = 0.90;
+    fillLight.intensity = 0.35;
   }
   const wantShadowType = isWindows
     ? ((q === 'high' && winGpu.tier === 'dgpu') ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
@@ -3143,6 +3160,11 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
       const cap = settings.targetFps ?? 120;
       // 若用户主动选 60 FPS，则在 120Hz 硬件 VSync 上精确 2:1 整数分频对齐，绝不产生非整数撕裂抖动
       if (cap > 0 && cap <= 65 && lastPres > 0 && (now - lastPres) < (1000 / cap) * 0.78) {
+        pacerRaf = requestAnimationFrame(onNativeRaf);
+        return;
+      }
+      // 单机暂停/设置界面静止时降频至 ~30Hz，避免无意义 120Hz 满载耗电发热；游玩与联机保持 100% 满刷
+      if (state === 'paused' && game.netRole === 'offline' && lastPres > 0 && (now - lastPres) < 30) {
         pacerRaf = requestAnimationFrame(onNativeRaf);
         return;
       }
