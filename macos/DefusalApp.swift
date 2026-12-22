@@ -1500,7 +1500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           platform: 'macos-arm64',
           highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
           displayMaxHz: \(cachedBridgeMaxHz),
-          nativeBuild: 2,
+          nativeBuild: 3,
           presentHz: \(String(format: "%.1f", livePresentHz)),
           localIps: \(cachedBridgeLocalIpsJS),
           netBridge: \(netBridgeLit),
@@ -1800,6 +1800,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if canCapture {
             warpCursorToWindowCenter()
             CGAssociateMouseAndMouseCursorPosition(0)
+            NSEvent.isMouseCoalescingEnabled = false
             if !cursorHidden {
                 NSCursor.hide()
                 cursorHidden = true
@@ -1812,6 +1813,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             notifyLockState(true)
         } else {
             CGAssociateMouseAndMouseCursorPosition(1)
+            NSEvent.isMouseCoalescingEnabled = true
             if cursorHidden {
                 NSCursor.unhide()
                 cursorHidden = false
@@ -2308,6 +2310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         displayLinkObj = nil
         if mouseCaptured || cursorHidden {
             CGAssociateMouseAndMouseCursorPosition(1)
+            NSEvent.isMouseCoalescingEnabled = true
             if cursorHidden { NSCursor.unhide(); cursorHidden = false }
         }
         if let monitor = eventMonitor {

@@ -207,7 +207,19 @@ export class Game {
         : pool;
       if (!candidates.length) candidates = pool;
       this.aimRoundCat = cat;
-      this.aimRoundWeapon = candidates[Math.floor(Math.random() * candidates.length)];
+      if (cat === 'rifle' && candidates.length > 1) {
+        const wMap = { ak47: 38, m4a4: 24, m4a1s: 22, galil: 8, famas: 8 };
+        const totalW = candidates.reduce((s, w) => s + (wMap[w] ?? 10), 0);
+        let rPick = Math.random() * totalW;
+        let chosen = candidates[candidates.length - 1];
+        for (const w of candidates) {
+          rPick -= (wMap[w] ?? 10);
+          if (rPick <= 0) { chosen = w; break; }
+        }
+        this.aimRoundWeapon = chosen;
+      } else {
+        this.aimRoundWeapon = candidates[Math.floor(Math.random() * candidates.length)];
+      }
     } else {
       this.aimRoundCat = null;
       this.aimRoundWeapon = null;

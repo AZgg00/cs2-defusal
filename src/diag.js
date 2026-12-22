@@ -2,6 +2,30 @@
 //  零 DOM 诊断模块：Windows GPU 分级 + 卡顿瓶颈客观判定（渲染/设备 vs 网络）
 // ======================================================================
 
+export function snapVSyncDtMs(rawDtMs, avgFrameMs, vsyncHz, errState) {
+  if (!(vsyncHz > 0) || !(rawDtMs > 0)) {
+    if (errState) errState.err = 0;
+    return rawDtMs;
+  }
+  const period = 1000 / vsyncHz;
+  const mult = Math.round(rawDtMs / period);
+  const tol = Math.max(2.1, period * 0.28);
+  if (mult >= 1 && mult <= 3 && Math.abs(rawDtMs - mult * period) <= tol && Math.abs(avgFrameMs - period) <= period * 0.18) {
+    const snapped = mult * period;
+    let err = (errState ? errState.err : 0) + (rawDtMs - snapped);
+    let out = snapped;
+    if (Math.abs(err) > period * 0.75) {
+      const corr = Math.sign(err) * Math.min(Math.abs(err), period * 0.25);
+      err -= corr;
+      out = snapped + corr;
+    }
+    if (errState) errState.err = err;
+    return out;
+  }
+  if (errState) errState.err = 0;
+  return rawDtMs;
+}
+
 export function classifyWinGpuRenderer(rendererStr = '') {
   const s = String(rendererStr || '').trim();
   if (/SwiftShader|Microsoft Basic Render|llvmpipe|Software Adapter|WARP|^none$/i.test(s)) return 'software';

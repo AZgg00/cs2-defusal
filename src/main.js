@@ -21,7 +21,7 @@ import { CharacterModel, rayPlayer } from './characters.js';
 import { TouchGyroController, BUILTIN_TOUCH_PRESETS, normalizeTouchLayout, encodeTouchLayout, decodeTouchLayout, detectTouchTablet } from './touch.js';
 import { MultiplayerManager, AutoUpdater, drawQrCode } from './net.js';
 import { PrivateAssist } from './assist.js';
-import { classifyWinGpuRenderer, diagnoseLag } from './diag.js';
+import { classifyWinGpuRenderer, diagnoseLag, snapVSyncDtMs } from './diag.js';
 
 const DEG = Math.PI / 180;
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1952,6 +1952,7 @@ function enterPlayingUI() {
   state = 'playing';
   menuCamera = false;
   frameMsHead = 0; frameMsCount = 0;
+  vsyncDtState.err = 0;
   syncTouchUI();
   renderer.shadowMap.needsUpdate = true;
   syncBgHostTicker();
@@ -2611,7 +2612,7 @@ function updateAllyMarkers(dt) {
     const label = xrayOn ? `${p.name} · ${p.health}HP${p.inv.c4 ? ' · C4' : ''}` : (p.name + (p.inv.c4 ? ' · C4' : ''));
     if (el._name.textContent !== label) el._name.textContent = label;
     const sc = Math.max(0.62, Math.min(1, 900 / Math.max(1, dist)));
-    const tr = `translate3d(${(_amk.x * W2 + W2).toFixed(1)}px,${(-_amk.y * H2 + H2).toFixed(1)}px,0) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
+    const tr = `translate3d(${(Math.round((_amk.x * W2 + W2) * 2) * 0.5).toFixed(1)}px,${(Math.round((-_amk.y * H2 + H2) * 2) * 0.5).toFixed(1)}px,0) translate(-50%,-100%) scale(${sc.toFixed(2)})`;
     if (el._tr !== tr) { el._tr = tr; el.style.transform = tr; }
     if (!el._vis) { el.style.display = ''; el._vis = true; }
   }
@@ -2831,6 +2832,7 @@ const FRAME_RING_CAP = 180;
 const frameMsRing = new Float32Array(FRAME_RING_CAP);
 let frameMsHead = 0, frameMsCount = 0, lastCurFps = 0, lastP95FrameMs = 8.3, lastHitchRatePct = 0;
 let lastPlayAvgFrameMs = 0, lastPlayWorkMs = 0, lastPlayPresentHz = 0;
+const vsyncDtState = { err: 0 };
 let drsLastChangeAt = 0, drsBadStreak = 0, drsGoodStreak = 0, drsUpCount = 0, drsBouncedUntil = 0, drsLastUpAt = 0;
 
 function computeFrameStats() {
@@ -2935,11 +2937,17 @@ function bindDiagCard(root) {
 function renderStep(now) {
   const tWork0 = performance.now();
   lastRenderStepAt = now;
-  const rawDtMs = now - last;
-  let dt = Math.min(0.05, Math.max(0.0005, rawDtMs / 1000)); last = now;
-  frameCount++;
+  const rawDtMs = now - last; last = now;
   const clampedMs = Math.min(120, Math.max(0.5, rawDtMs));
-  // 仅在对局游玩中采样帧间隔，防止按 Esc 暂停查看诊断报告时被静态暂停帧覆盖真实掉帧数据
+  const rawDt = Math.min(0.05, clampedMs / 1000);
+  const capFps = settings.targetFps ?? 120;
+  const vsyncHz = isNativeApp()
+    ? ((capFps > 0 && capFps <= 65) ? 60 : Math.max(60, Number(window.__nativeHost?.displayMaxHz) || 120))
+    : (pacerMode === 'raf' ? (rafNativeHz >= 100 ? Math.round(rafNativeHz) : (rafNativeHz >= 55 && rafNativeHz <= 66 ? 60 : 0)) : 0);
+  const simDtMs = snapVSyncDtMs(rawDtMs, avgFrameMs, vsyncHz, vsyncDtState);
+  let dt = Math.min(0.05, Math.max(0.0005, simDtMs / 1000));
+  frameCount++;
+  // 仅在对局游玩中采样原始帧间隔（绝不美化 FPS/P95/卡帧率），防止按 Esc 暂停查看诊断报告时被静态暂停帧覆盖真实掉帧数据
   if (state === 'playing') {
     frameMsRing[frameMsHead] = clampedMs;
     frameMsHead = (frameMsHead + 1) % FRAME_RING_CAP;
@@ -2948,8 +2956,8 @@ function renderStep(now) {
     const curPres = isNativeApp() ? (Number(window.__nativeHost?.presentHz) || 0) : 0;
     if (curPres > 0) lastPlayPresentHz = curPres;
   }
-  avgFrameMs = avgFrameMs * 0.92 + (dt * 1000) * 0.08;
-  fpsAcc += dt; fpsN++;
+  avgFrameMs = avgFrameMs * 0.92 + clampedMs * 0.08;
+  fpsAcc += rawDt; fpsN++;
   if (fpsAcc > 0.45) {
     const curFps = Math.round(fpsN / fpsAcc);
     if (state === 'playing' || !lastCurFps) lastCurFps = curFps;
@@ -3320,6 +3328,7 @@ function syncBgHostTicker() {
 
 function restartLoop() {
   syncBgHostTicker();
+  vsyncDtState.err = 0;
   loopGen++;
   clearTimeout(pacerTimer);
   cancelAnimationFrame(pacerRaf);

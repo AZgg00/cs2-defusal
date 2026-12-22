@@ -1393,38 +1393,50 @@ function solveThrow(from, to) {
 export function botBuy(game, p) {
   if (game.map?.mode === 'aim') return;
   const T = p.team === 'T';
-  const isAim = game.map?.mode === 'aim';
-  const pistolRound = !isAim && (game.round === 1 || game.round === game.halfRounds + 1);
+  const pistolRound = game.round === 1 || game.round === game.halfRounds + 1;
   const buy = id => game.buy(p, id, true);
-  if (isAim && p.money >= 3700) {
-    if (p.money >= 5750 && Math.random() < 0.25) buy('awp');
-    else buy(Math.random() < 0.55 ? 'ak47' : (Math.random() < 0.5 ? 'm4a4' : 'm4a1s'));
-    buy(p.money >= 1000 ? 'vesthelm' : 'vest');
-    return;
-  }
   if (pistolRound && p.money <= 1000) {
     if (Math.random() < 0.55) buy('vest');
     else { if (Math.random() < 0.55) buy(T ? 'tec9' : 'p250'); buy('flashbang'); buy('smokegrenade'); }
-    if (!T && !isAim && Math.random() < 0.45) buy('defuser');
+    if (!T && Math.random() < 0.45) buy('defuser');
     return;
   }
   const team = game.players.filter(q => q.team === p.team);
   const teamMoney = team.reduce((s, q) => s + q.money, 0) / Math.max(1, team.length);
   const hasAwp = team.some(q => q.inv.primary?.id === 'awp');
-  if (!p.inv.primary || (['mac10', 'mp9', 'galil', 'famas'].includes(p.inv.primary.id) && p.money >= 4200)) {
-    if (p.money >= 5750 && !hasAwp && Math.random() < 0.28) buy('awp');
-    else if (p.money >= 3700) buy(T ? 'ak47' : (Math.random() < 0.5 ? 'm4a4' : 'm4a1s'));
-    else if (p.money >= 2600 && (teamMoney < 3100 || game.lossStreak[p.team] >= 2)) buy(T ? 'galil' : 'famas');
-    else if (p.money >= 2050 && (teamMoney < 2600 || game.lossStreak[p.team] >= 2)) buy(T ? 'mac10' : 'mp9');
-    else if (p.money >= 1450 && Math.random() < 0.45) buy(Math.random() < 0.55 ? 'deagle' : (T ? 'tec9' : 'fiveseven'));
+  const needVest = p.armor < 70;
+  const needHelm = !p.helmet;
+  const minArmor = needVest ? 650 : (needHelm ? 350 : 0);
+  const fullArmor = needVest ? 1000 : (needHelm ? 350 : 0);
+  const akPrice = 2700;
+  const m4a1Price = 2900;
+  const m4a4Price = 3100;
+  const upgradeNeed = T ? (akPrice + minArmor) : (m4a1Price + minArmor);
+  const canReplace = !p.inv.primary || (['mac10', 'mp9', 'galil', 'famas'].includes(p.inv.primary.id) && p.money >= upgradeNeed);
+  if (canReplace) {
+    if (p.money >= 4750 + fullArmor && !hasAwp && Math.random() < 0.24) buy('awp');
+    else if (T) {
+      if (p.money >= akPrice + minArmor || (p.money >= akPrice && game.round >= 2 && (teamMoney >= 2900 || game.lossStreak.T >= 2))) buy('ak47');
+      else if (!p.inv.primary && p.money >= 1800 + Math.min(minArmor, 650) && (game.round === 2 || teamMoney < 3000 || game.lossStreak.T >= 2)) buy('galil');
+      else if (!p.inv.primary && p.money >= 1050 + Math.min(minArmor, 650) && (game.round === 2 || teamMoney < 2500 || game.lossStreak.T >= 2)) buy('mac10');
+      else if (!p.inv.primary && p.money >= 1450 && Math.random() < 0.45) buy(Math.random() < 0.55 ? 'deagle' : 'tec9');
+    } else {
+      if (p.money >= m4a4Price + minArmor) buy(Math.random() < 0.5 ? 'm4a4' : 'm4a1s');
+      else if (p.money >= m4a1Price + minArmor) buy('m4a1s');
+      else if (!p.inv.primary && p.money >= 2050 + Math.min(minArmor, 650) && (game.round === 2 || teamMoney < 3300 || game.lossStreak.CT >= 2)) buy('famas');
+      else if (!p.inv.primary && p.money >= 1250 + Math.min(minArmor, 650) && (game.round === 2 || teamMoney < 2800 || game.lossStreak.CT >= 2)) buy('mp9');
+      else if (!p.inv.primary && p.money >= 1450 && Math.random() < 0.45) buy(Math.random() < 0.55 ? 'deagle' : 'fiveseven');
+    }
   }
   if (p.inv.primary) {
-    if (p.armor < 70 || !p.helmet) buy(p.money >= 1000 ? 'vesthelm' : 'vest');
-    if (!T && !isAim) buy('defuser');
-    if (!isAim) {
-      const nades = shuffle(['smokegrenade', 'flashbang', 'hegrenade', T ? 'molotov' : 'incgrenade', 'flashbang']);
-      for (const n of nades) if (p.money >= 300) buy(n);
+    if (p.armor < 70 || !p.helmet) {
+      const vhCost = p.armor >= 100 ? 350 : 1000;
+      if (p.money >= vhCost) buy('vesthelm');
+      else if (p.armor < 70) buy('vest');
     }
+    if (!T) buy('defuser');
+    const nades = shuffle(['smokegrenade', 'flashbang', 'hegrenade', T ? 'molotov' : 'incgrenade', 'flashbang']);
+    for (const n of nades) if (p.money >= 300) buy(n);
   } else if (p.money >= 650 && Math.random() < 0.5) buy('vest');
 }
 
