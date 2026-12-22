@@ -25,12 +25,30 @@ export const COMBAT_STYLE_LABELS = Object.freeze({
   wideSwing: '大拉横移扫射',
 });
 
+export const TACTICAL_IQ_KEYS = Object.freeze(['crosshairIQ', 'coverIQ', 'utilityIQ', 'tradeIQ', 'stealthIQ']);
+export const TACTICAL_IQ_LABELS = Object.freeze({
+  crosshairIQ: '爆头线预瞄 & 切角',
+  coverIQ: '掩体拉扯 & 换位',
+  utilityIQ: '道具弹道 & 闪拉协同',
+  tradeIQ: '交火记忆 & 补枪意识',
+  stealthIQ: '静步控声 & 绕后意识',
+});
+
+const IQ_SHORTHAND = Object.freeze({
+  crosshair: 'crosshairIQ',
+  cover: 'coverIQ',
+  utility: 'utilityIQ',
+  trade: 'tradeIQ',
+  stealth: 'stealthIQ',
+});
+
 export const DIFF_CAPS = Object.freeze({
   easy: {
     label: '简单', maxLevel: 2, capRounds: 12, uncapped: false,
     weightMin: 0.90, weightMax: 1.12,
     reactionMulMin: 1.00, errMulMin: 1.00, errFloorMulMin: 1.00,
     headBonusMax: 0.00, sprayBonusMax: 0.00,
+    iqBase: 0.20, iqMax: 0.25,
     allowDangerLook: false, maxHotspots: 0,
     baseEpsilon: 0.45, laneScale: 0.15,
     nextDiff: 'normal',
@@ -40,6 +58,7 @@ export const DIFF_CAPS = Object.freeze({
     weightMin: 0.80, weightMax: 1.35,
     reactionMulMin: 0.90, errMulMin: 0.88, errFloorMulMin: 0.85,
     headBonusMax: 0.06, sprayBonusMax: 0.05,
+    iqBase: 0.42, iqMax: 0.58,
     allowDangerLook: true, maxHotspots: 6,
     baseEpsilon: 0.28, laneScale: 0.24,
     nextDiff: 'hard',
@@ -49,6 +68,7 @@ export const DIFF_CAPS = Object.freeze({
     weightMin: 0.70, weightMax: 1.55,
     reactionMulMin: 0.84, errMulMin: 0.82, errFloorMulMin: 0.72,
     headBonusMax: 0.09, sprayBonusMax: 0.06,
+    iqBase: 0.60, iqMax: 0.78,
     allowDangerLook: true, maxHotspots: 14,
     baseEpsilon: 0.23, laneScale: 0.28,
     nextDiff: 'master',
@@ -58,6 +78,7 @@ export const DIFF_CAPS = Object.freeze({
     weightMin: 0.62, weightMax: 1.85,
     reactionMulMin: 0.76, errMulMin: 0.74, errFloorMulMin: 0.55,
     headBonusMax: 0.13, sprayBonusMax: 0.07,
+    iqBase: 0.74, iqMax: 0.90,
     allowDangerLook: true, maxHotspots: 24,
     baseEpsilon: 0.20, laneScale: 0.33,
     nextDiff: 'expert',
@@ -67,6 +88,7 @@ export const DIFF_CAPS = Object.freeze({
     weightMin: 0.55, weightMax: 2.50,
     reactionMulMin: 0.58, errMulMin: 0.35, errFloorMulMin: 0.14,
     headBonusMax: 0.18, sprayBonusMax: 0.07,
+    iqBase: 0.82, iqMax: 1.00,
     allowDangerLook: true, maxHotspots: 40,
     baseEpsilon: 0.16, laneScale: 0.38,
     nextDiff: null,
@@ -113,11 +135,16 @@ function createEmptyDiffRounds() {
   return { easy: 0, normal: 0, hard: 0, master: 0, expert: 0 };
 }
 
+function createEmptyIQ() {
+  return { crosshairIQ: 0, coverIQ: 0, utilityIQ: 0, tradeIQ: 0, stealthIQ: 0 };
+}
+
 function createEmptyCombatMem() {
   return {
     rounds: 0,
     diffRounds: createEmptyDiffRounds(),
     combatStyles: { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 },
+    iq: createEmptyIQ(),
     selfPlayDuels: 0,
     profile: { crouchRate: 0.2, peekSpeed: 0.4, samples: 0 },
   };
@@ -135,6 +162,16 @@ function sanitizeCombatMem(raw) {
     base.diffRounds.normal = base.rounds;
   }
   base.combatStyles = sanitizeWeights(raw.combatStyles, base.combatStyles);
+  if (raw.iq && typeof raw.iq === 'object') {
+    for (const k of TACTICAL_IQ_KEYS) {
+      const n = Number(raw.iq[k]);
+      base.iq[k] = Number.isFinite(n) ? clamp(n, 0, 1) : 0;
+    }
+  } else if (base.rounds > 0) {
+    // 无损迁移旧版 v3 存档：根据既有训练回合数平滑初始化 5 大行为 IQ
+    const seed = clamp(1 - 1 / (1 + base.rounds / 45), 0, 0.72);
+    for (const k of TACTICAL_IQ_KEYS) base.iq[k] = seed;
+  }
   base.selfPlayDuels = Math.max(0, Math.floor(Number(raw.selfPlayDuels) || 0));
   const pr = raw.profile || {};
   base.profile = {
@@ -266,6 +303,7 @@ export class BotLearner {
     this.history = [];
     this._roundSpotOutcomes = new Map();
     this._roundStyleOutcomes = new Map();
+    this._roundBehavior = createEmptyIQ();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
     this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
     this._load();
@@ -451,6 +489,7 @@ export class BotLearner {
     }
     this._roundSpotOutcomes.clear();
     this._roundStyleOutcomes.clear();
+    this._roundBehavior = createEmptyIQ();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
     this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
     this._save();
@@ -747,7 +786,53 @@ export class BotLearner {
       const score = h.heat * (0.6 + dot * 0.4) / Math.max(1, dist / 600);
       if (score > bestScore) { bestScore = score; best = h; }
     }
-    return best ? { x: best.x, y: best.y + 56, z: best.z } : null;
+    return best ? { x: best.x, y: best.y + 62, z: best.z, footY: best.y } : null;
+  }
+
+  getTacticalIQ(mapId = 'sandline', difficulty = 'normal') {
+    const dk = this._diffKey(difficulty);
+    const cap = DIFF_CAPS[dk];
+    const out = {};
+    if (!this.enabled) {
+      for (const k of TACTICAL_IQ_KEYS) out[k] = cap.iqBase;
+      return out;
+    }
+    const ownRounds = this.combat.diffRounds[dk] || 0;
+    const totalRounds = Math.max(this.combat.rounds || 0, this._sumRounds(this.maps));
+    const effRounds = cap.uncapped ? (ownRounds + totalRounds * 0.25) : Math.max(ownRounds, totalRounds * 0.35);
+    const exp = cap.uncapped
+      ? (1 - 1 / (1 + effRounds / 32))
+      : clamp(effRounds / cap.capRounds, 0, 1);
+    for (const k of TACTICAL_IQ_KEYS) {
+      const rawIQ = clamp(Number(this.combat.iq?.[k]) || 0, 0, 1);
+      const learned = dk === 'easy'
+        ? Math.min(0.4, exp)
+        : clamp(rawIQ * 0.55 + exp * 0.45, 0, 1);
+      out[k] = Number(clamp(cap.iqBase + (cap.iqMax - cap.iqBase) * learned, cap.iqBase, cap.iqMax).toFixed(4));
+    }
+    return out;
+  }
+
+  recordBehavior(key, amount = 1) {
+    if (!this.enabled || !key) return;
+    const iqKey = IQ_SHORTHAND[key] || key;
+    if (!TACTICAL_IQ_KEYS.includes(iqKey)) return;
+    const add = Number(amount);
+    if (!Number.isFinite(add) || add <= 0) return;
+    if (!this._roundBehavior) this._roundBehavior = createEmptyIQ();
+    this._roundBehavior[iqKey] = Math.min(5, (this._roundBehavior[iqKey] || 0) + add);
+  }
+
+  _updateBehavioralIQ(dk, cap, wonOrSelfPlay) {
+    if (!cap.uncapped && (this.combat.diffRounds[dk] || 0) >= cap.capRounds) return;
+    if (!this.combat.iq) this.combat.iq = createEmptyIQ();
+    const beh = this._roundBehavior || createEmptyIQ();
+    for (const k of TACTICAL_IQ_KEYS) {
+      const cur = clamp(Number(this.combat.iq[k]) || 0, 0, 1);
+      const sig = Math.min(3, beh[k] || 0);
+      const gain = (wonOrSelfPlay ? 0.012 : 0.005) + sig * 0.012;
+      this.combat.iq[k] = clamp(cur + gain * (1 - cur * 0.88), 0, 1);
+    }
   }
 
   getEarlyUtilityUrgency(mapId, difficulty = 'normal') {
@@ -793,9 +878,26 @@ export class BotLearner {
   }
 
   // ---------------- 在线事件采集与防退化更新（含人机互相对练！） ----------------
-  recordKill({ mapId = 'sandline', attacker, victim, roundElapsed = 30, map = null }) {
+  recordKill({ mapId = 'sandline', attacker, victim, roundElapsed = 30, map = null, weaponId = '', headshot = false }) {
     if (!this.enabled || !attacker || !victim || attacker === victim || attacker.team === victim.team) return;
     const m = this._mem(mapId);
+
+    if (attacker.isBot) {
+      if (headshot) this.recordBehavior('crosshairIQ', 1.0);
+      if (weaponId === 'hegrenade' || weaponId === 'molotov' || weaponId === 'incgrenade' ||
+          (victim.flashedBy && victim.flashedBy.p?.team === attacker.team)) {
+        this.recordBehavior('utilityIQ', 1.4);
+      }
+      if (attacker.brain?.duelMode === 'trade' || (attacker.brain?.postFlashSwingUntil || 0) > 0) {
+        this.recordBehavior('tradeIQ', 1.2);
+      }
+      if (attacker.brain?.walkMode || (typeof attacker.speed2D === 'function' && attacker.speed2D() < 135)) {
+        this.recordBehavior('stealthIQ', 0.9);
+      }
+      if ((attacker.brain?.coverUntil || 0) > 0 || (attacker.brain?.lastKillAt || 0) > 0) {
+        this.recordBehavior('coverIQ', 0.9);
+      }
+    }
 
     if (!attacker.isBot && victim.isBot) {
       this._recordHotspot(m, mapId, attacker.pos, attacker.team, 1.0);
@@ -884,6 +986,7 @@ export class BotLearner {
   _clearRoundScratch() {
     this._roundSpotOutcomes.clear();
     this._roundStyleOutcomes.clear();
+    this._roundBehavior = createEmptyIQ();
     this._roundHumanLaneHit = { A: false, B: false, mid: false };
     this._roundHumanDefHit = { A_long: false, A_short: false, B_rush: false, Mid_to_B: false };
   }
@@ -945,6 +1048,7 @@ export class BotLearner {
         cs[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
       }
       m.combatStyles = { ...cs };
+      this._updateBehavioralIQ(dk, cap, true);
       this._clearRoundScratch();
       m.rounds++;
       m.diffRounds[dk] = (m.diffRounds[dk] || 0) + 1;
@@ -1021,6 +1125,7 @@ export class BotLearner {
       cs[stk] = atCap ? (next > cur ? Math.min(cur, cap.weightMax) : clamp(next, wMin, wMax)) : clamp(next, wMin, wMax);
     }
     m.combatStyles = { ...cs };
+    this._updateBehavioralIQ(dk, cap, botWon);
     this._clearRoundScratch();
 
     // 3. 更新总回合 / 全图互通分难度回合 / 分图胜率回归保护
@@ -1124,6 +1229,7 @@ export class BotLearner {
       topCombatStyle,
       topCombatStyleLabel: COMBAT_STYLE_LABELS[topCombatStyle] || '左右急停 Peek',
       combatStyles: { ...cs },
+      tacticalIQ: this.getTacticalIQ(mapId, dk),
       capRounds: cap.capRounds,
       level,
       maxLevel,

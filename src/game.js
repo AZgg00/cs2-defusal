@@ -1208,6 +1208,7 @@ export class Game {
     this.hud?.killfeed({ attacker, victim, weapon: weaponId, weaponLabel: wLabel, headshot, wallbang, assister, blind });
     if (victim === this.local) this.hud?.died(attacker, weaponId, headshot, wLabel);
     this.teamAI[victim.team]?.onTeammateKilled?.(victim, attacker);
+    attacker?.brain?.onKilledEnemy?.(victim, weaponId, headshot);
     if (this.netRole !== 'client') {
       this.botLearner?.recordKill({
         mapId: this.map?.id || 'sandline',
@@ -1215,6 +1216,8 @@ export class Game {
         victim,
         roundElapsed: this.time - (this.roundStartTime || 0),
         map: this.map,
+        weaponId,
+        headshot,
       });
     }
     if (this.netRole === 'host') {
@@ -1238,7 +1241,12 @@ export class Game {
     this.checkRoundEnd();
   }
 
-  addFlashAssist(victim, thrower) { victim.flashedBy = { p: thrower, t: this.time }; }
+  addFlashAssist(victim, thrower) {
+    victim.flashedBy = { p: thrower, t: this.time };
+    if (thrower?.isBot && this.netRole !== 'client') {
+      this.botLearner?.recordBehavior?.('utility', 0.8);
+    }
+  }
 
   checkRoundEnd() {
     if (this.phase !== 'live') return;

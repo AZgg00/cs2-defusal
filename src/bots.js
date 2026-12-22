@@ -432,19 +432,169 @@ export class BotBrain {
     this.escort = false; this.humanBuddySynced = false; this.packOffset = 0; this.packRank = 0;
     this.scanAlt = false; this.scanT = 1.5 + Math.random() * 2;
     this.hurtUntil = 0;
+    this.duelUntil = 0; this.duelMode = 'none';
+    this.coverPos = null; this.coverUntil = 0; this._coverCheckedAt = 0;
+    this.nextNadeAt = 0; this.execNadeDone = false; this.postFlashSwingUntil = 0;
+    this.lastKillAt = 0; this._iqCache = null; this._iqCacheAt = 0;
+    this._preAimPos = null; this._preAimAt = 0;
     this.cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
     this.desiredYaw = this.p.yaw; this.desiredPitch = 0;
     this.nadeDone = false; this.defuseSmokeDone = false;
   }
 
-  onDamaged(attacker) {
+  _headY(x, z, hintY = null) {
+    const map = this.game.map;
+    if (map && typeof map.groundAt === 'function' && typeof map.cellOf === 'function' && typeof map.inside === 'function') {
+      const [cx, cz] = map.cellOf(x, z);
+      if (map.inside(cx, cz)) {
+        const idx = map.idx(cx, cz);
+        if (map.bridge?.[idx] && (hintY ?? this.p.pos.y) > 20) return (map.bridgeH ?? 64) + 63;
+        return map.groundAt(x, z) + 63;
+      }
+    }
+    return (Number.isFinite(hintY) ? hintY : this.p.pos.y) + 63;
+  }
+
+  _iq() {
     const g = this.game;
+    if (this._iqCache && g.time < this._iqCacheAt) return this._iqCache;
+    let res;
+    if (g.botLearner && typeof g.botLearner.getTacticalIQ === 'function') {
+      res = g.botLearner.getTacticalIQ(g.map?.id, this.diff);
+    } else {
+      const base = { easy: 0.22, normal: 0.45, hard: 0.65, master: 0.80, expert: 0.88 }[this.diff] ?? 0.45;
+      res = { crosshairIQ: base, coverIQ: base, utilityIQ: base, tradeIQ: base, stealthIQ: base };
+    }
+    this._iqCache = res;
+    this._iqCacheAt = g.time + 1.0;
+    return res;
+  }
+
+  _findNearbyCover(threatPos, threatEyeY = null) {
+    const g = this.game, p = this.p, map = g.map;
+    if (!threatPos || !g.world?.raycast) return null;
+    const tEyeY = Number.isFinite(threatEyeY) ? threatEyeY : (threatPos.y + 62);
+    const dxT = p.pos.x - threatPos.x, dzT = p.pos.z - threatPos.z;
+    const lenT = Math.hypot(dxT, dzT) || 1;
+    const baseAng = Math.atan2(dzT, dxT);
+    const relAngles = [Math.PI * 0.5, -Math.PI * 0.5, Math.PI * 0.67, -Math.PI * 0.67, Math.PI * 0.33, -Math.PI * 0.33, Math.PI * 0.83, -Math.PI * 0.83];
+    const radii = [105, 165];
+    const fires = g.grenades?.fires || [];
+    let best = null, bestScore = Infinity;
+    for (const r of radii) {
+      for (const rel of relAngles) {
+        const ang = baseAng + rel;
+        const cx = p.pos.x + Math.cos(ang) * r;
+        const cz = p.pos.z + Math.sin(ang) * r;
+        if (map && typeof map.cellOf === 'function' && typeof map.walkable === 'function') {
+          const [gx, gz] = map.cellOf(cx, cz);
+          if (!map.walkable(gx, gz)) continue;
+        }
+        const candY = (map && typeof map.groundAt === 'function') ? map.groundAt(cx, cz) : p.pos.y;
+        if (Math.abs(candY - p.pos.y) > 24) continue;
+        // 不能穿墙进掩体
+        const vx = cx - p.pos.x, vz = cz - p.pos.z;
+        const vl = Math.hypot(vx, vz) || 1;
+        if (g.world.raycast(p.pos.x, p.pos.y + 32, p.pos.z, vx / vl, 0, vz / vl, vl)) continue;
+        // 避开燃烧弹区域
+        let inFire = false;
+        for (let fi = 0; fi < fires.length; fi++) {
+          const fp = fires[fi]?.pos;
+          if (fp && Math.hypot(fp.x - cx, fp.z - cz) < 140) { inFire = true; break; }
+        }
+        if (inFire) continue;
+        // 必须真正遮断威胁者的视线
+        const ex = threatPos.x - cx, ey = tEyeY - (candY + 62), ez = threatPos.z - cz;
+        const el = Math.hypot(ex, ey, ez) || 1;
+        if (!g.world.raycast(cx, candY + 62, cz, ex / el, ey / el, ez / el, el)) continue;
+        // 偏好近距侧向/微退掩体
+        const perpPref = Math.abs(Math.abs(rel) - Math.PI * 0.5) * 40;
+        const score = r + perpPref + (lenT < 260 && Math.abs(rel) > Math.PI * 0.65 ? -20 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          best = new THREE.Vector3(cx, candY, cz);
+        }
+      }
+      if (best) break;
+    }
+    return best;
+  }
+
+  _computePathPreAim(eye) {
+    const g = this.game;
+    if (!this.path || this.pathIdx >= this.path.length) return null;
+    if (this._preAimPos && g.time < this._preAimAt) return this._preAimPos;
+    this._preAimAt = g.time + 0.15;
+    const hi = Math.min(this.path.length - 1, this.pathIdx + 3);
+    let chosen = null;
+    for (let i = hi; i >= this.pathIdx; i--) {
+      const wp = this.path[i];
+      const tx = wp.x, tz = wp.z;
+      const ty = this._headY(tx, tz, wp.y);
+      const hd = Math.hypot(tx - eye.x, tz - eye.z);
+      if (hd < 75 || hd > 1250) continue;
+      const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
+      const d = Math.hypot(dx, dy, dz) || 1;
+      const blocked = g.world?.raycast && g.world.raycast(eye.x, eye.y, eye.z, dx / d, dy / d, dz / d, d);
+      if (!blocked || i === this.pathIdx) {
+        chosen = (this._preAimPos || (this._preAimPos = new THREE.Vector3())).set(tx, ty, tz);
+        break;
+      }
+    }
+    if (!chosen) this._preAimPos = null;
+    return chosen;
+  }
+
+  onKilledEnemy(victim) {
+    const g = this.game, p = this.p;
+    if (!victim || victim.team === p.team) return;
+    this.target = null;
+    this.lastKillAt = g.time;
+    const othersAlive = g.players.some(q => q.alive && q.team !== p.team);
+    if (othersAlive && !this.action && this._iq().coverIQ >= 0.50) {
+      const cov = this._findNearbyCover(victim.pos, victim.pos.y + 62);
+      if (cov) {
+        this.coverPos = cov;
+        this.coverUntil = g.time + 0.9;
+        this.duelUntil = g.time + 1.4;
+        this.duelMode = 'cover';
+      }
+    }
+  }
+
+  onDamaged(attacker) {
+    const g = this.game, p = this.p;
     this.hurtUntil = g.time + 1.8;
-    if (!attacker || attacker.team === this.p.team) return;
-    g.teamAI[this.p.team]?.report(attacker.pos, attacker, 'hit');
+    // 挨打立刻取消投掷切回主武器，绝不拿着雷原地送人头
+    if (this.throwing) {
+      this.throwing = null;
+      p.pinPulled = false;
+      const back = p.inv?.primary && (p.inv.primary.mag > 0 || p.inv.primary.reserve > 0) ? 'primary' : p.inv?.secondary ? 'secondary' : 'knife';
+      if (p.slot === 'grenade') switchSlot(g, p, back);
+    }
+    if (!attacker || attacker.team === p.team) return;
+    g.teamAI[p.team]?.report(attacker.pos, attacker, 'hit');
+    const headY = this._headY(attacker.pos.x, attacker.pos.z, attacker.pos.y);
+    if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), eyeY: headY, t: 0 };
+    this.lastSeen.pos.set(attacker.pos.x, attacker.pos.y, attacker.pos.z);
+    this.lastSeen.eyeY = headY;
+    this.lastSeen.t = g.time;
+    this.suppressUntil = g.time + 2.4;
+    this.duelUntil = Math.max(this.duelUntil, g.time + 2.2);
     if (!this.target) {
-      this.lookAt = attacker.pos.clone().setY(attacker.pos.y + 58);
+      this.lookAt = attacker.pos.clone().setY(headY);
       this.lookUntil = g.time + 2.4;
+      if (this._iq().coverIQ >= 0.45 && g.time >= this._coverCheckedAt) {
+        this._coverCheckedAt = g.time + 0.45;
+        const cov = this._findNearbyCover(attacker.pos, headY);
+        if (cov) {
+          this.coverPos = cov;
+          this.coverUntil = g.time + 1.1;
+          this.duelMode = 'cover';
+        } else {
+          this.duelMode = 'hold';
+        }
+      }
     }
   }
 
@@ -455,7 +605,7 @@ export class BotBrain {
     if (d < 1350) g.teamAI[this.p.team]?.report(pos, src, 'noise');
     if (this.target) return;
     if (g.time < this.lookUntil && this.lookAt && this.p.pos.distanceTo(this.lookAt) < d) return;
-    this.lookAt = pos.clone().setY(pos.y + 54);
+    this.lookAt = pos.clone().setY(this._headY(pos.x, pos.z, pos.y));
     this.lookUntil = g.time + (d < 700 ? 2.6 : 1.6);
   }
 
@@ -633,20 +783,99 @@ export class BotBrain {
             }
           }
         }
+        // 实战掩体拉扯：换弹 / 大狙拉栓 / 残血时优先向就近遮断视线的掩体撤退
+        const iq = this._iq();
+        const itNow = p.activeItem();
+        const reloading = !!(itNow && w && w.mag && (itNow.mag <= 0 || (p.reloadUntil && g.time < p.reloadUntil)));
+        const awpChamber = !!(w && w.scoped && g.time < p.nextFire - 0.22 && iq.coverIQ >= 0.48);
+        const lowHpRetreat = !!(p.health <= 38 && dist > 260 && iq.coverIQ >= 0.48);
+        if ((reloading || awpChamber || lowHpRetreat) && (!this.coverPos || g.time >= this.coverUntil) && g.time >= this._coverCheckedAt) {
+          this._coverCheckedAt = g.time + 0.45;
+          const cov = this._findNearbyCover(t.pos, t.pos.y + Math.min(63, (t.height || 72) * 0.87));
+          if (cov) {
+            this.coverPos = cov;
+            this.coverUntil = g.time + (reloading ? 1.5 : awpChamber ? 0.95 : 1.15);
+            this.duelMode = 'cover';
+          }
+        }
+        if ((reloading || awpChamber || lowHpRetreat) && this.coverPos && g.time < this.coverUntil) {
+          const cdx = this.coverPos.x - p.pos.x, cdz = this.coverPos.z - p.pos.z;
+          const cd = Math.hypot(cdx, cdz);
+          if (cd > 24) {
+            moveDir = (this._covMv || (this._covMv = new THREE.Vector3())).set(cdx / cd, 0, cdz / cd);
+            wantStop = false;
+          } else {
+            moveDir = null;
+            wantStop = true;
+            if (reloading && itNow?.reserve > 0) cmd.reload = true;
+          }
+        }
       }
     } else {
       this.crouchFight = false; this.burst = 0;
-      moveDir = this.followPath(dt);
+      const iq = this._iq();
+      const urgentBomb = (g.bomb?.state === 'planted' && ((p.team === 'CT' && g.bomb.timer < 14) || this.action === 'defuse')) || this.action === 'plant';
+      const inDuel = !urgentBomb && !this.throwing && this.lastSeen && (g.time - this.lastSeen.t < 3.6) &&
+        (g.time < this.duelUntil || g.time < this.coverUntil || g.time < this.postFlashSwingUntil);
 
-      // ---------- 智能预瞄（优先压制刚缩回掩体的敌人 > 队友报点补枪位 > 声源 > 路线危险转角）----------
+      if (inDuel) {
+        // 交火记忆：绝不敌人刚躲掩体就转身走掉！按战术执行 掩体撤退 / 闪拉 re-peek / 架枪死锁拐角
+        if (this.coverPos && g.time < this.coverUntil) {
+          const cdx = this.coverPos.x - p.pos.x, cdz = this.coverPos.z - p.pos.z;
+          const cd = Math.hypot(cdx, cdz);
+          if (cd > 26) {
+            moveDir = (this._covMv || (this._covMv = new THREE.Vector3())).set(cdx / cd, 0, cdz / cd);
+          } else {
+            moveDir = null;
+          }
+        } else if (g.time < this.postFlashSwingUntil || this.duelMode === 'repeek' || this.duelMode === 'trade') {
+          const ldx = this.lastSeen.pos.x - p.pos.x, ldz = this.lastSeen.pos.z - p.pos.z;
+          const ld = Math.hypot(ldx, ldz);
+          if (ld < 120) {
+            this.duelUntil = 0;
+            this.postFlashSwingUntil = 0;
+            moveDir = this.followPath(dt);
+          } else {
+            const directBlocked = g.world?.raycast && g.world.raycast(p.pos.x, p.pos.y + 32, p.pos.z, ldx / ld, 0, ldz / ld, Math.min(ld, 180));
+            if (directBlocked) {
+              this.setGoal(this.lastSeen.pos.clone(), 'duelPush_' + ((this.lastSeen.pos.x >> 6) | 0) + '_' + ((this.lastSeen.pos.z >> 6) | 0));
+              moveDir = this.followPath(dt);
+            } else {
+              moveDir = (this._mv || (this._mv = new THREE.Vector3())).set(ldx / ld, 0, ldz / ld);
+            }
+          }
+        } else {
+          // 架住拐角死等对方再拉出来
+          moveDir = null;
+          if (iq.coverIQ >= 0.55) {
+            this.jiggleT -= dt;
+            if (this.jiggleT <= 0) { this.jiggle = Math.random() < 0.72 ? 0 : (Math.random() < 0.5 ? -1 : 1); this.jiggleT = 0.28 + Math.random() * 0.45; }
+            if (this.jiggle) {
+              const dSign = this._safeStrafeDir(this.jiggle);
+              moveDir = (this._holdJig || (this._holdJig = new THREE.Vector3())).set(Math.cos(p.yaw) * dSign, 0, -Math.sin(p.yaw) * dSign);
+              this.walkMode = true;
+            }
+          }
+        }
+      } else {
+        moveDir = this.followPath(dt);
+      }
+
+      // ---------- 智能爆头线预瞄（压制刚缩回掩体的敌人 > 声源 > 报点补枪位 > 危险热点 > 前方转角切角预瞄）----------
+      const eye = p.eyePos(_a);
       let look = null;
+      let allowSteepDrop = false;
       const callout = g.teamAI[p.team]?.plan?.callout;
-      if (this.lastSeen && g.time < this.suppressUntil) {
-        look = this.lastSeen.pos;
+      if (this.lastSeen && (g.time < this.suppressUntil || inDuel)) {
+        const ly = Number.isFinite(this.lastSeen.eyeY) ? this.lastSeen.eyeY : this._headY(this.lastSeen.pos.x, this.lastSeen.pos.z, this.lastSeen.pos.y);
+        look = _b.set(this.lastSeen.pos.x, ly, this.lastSeen.pos.z);
+        allowSteepDrop = true;
       } else if (this.lookAt && g.time < this.lookUntil) {
         look = this.lookAt;
+        allowSteepDrop = true;
       } else if (callout && g.time - callout.t < 3.2 && p.pos.distanceTo(callout.pos) < 1200) {
-        look = _b.set(callout.pos.x, callout.pos.y + 56, callout.pos.z);
+        look = _b.set(callout.pos.x, this._headY(callout.pos.x, callout.pos.z, callout.pos.y), callout.pos.z);
+        allowSteepDrop = true;
       } else if (this.atGoal && this.goalLook) {
         // CT 架点双角度轮巡 + 轻微晃身（绝不再像木桩一样呆站被偷背身）
         this.scanT -= dt;
@@ -663,16 +892,16 @@ export class BotBrain {
             this.walkMode = true;
           }
         }
-      } else if (moveDir && (this.dangerLook || g.time >= (this.dangerCheckAt || 0))) {
+      } else if (moveDir) {
         if (g.time >= (this.dangerCheckAt || 0)) {
           this.dangerCheckAt = g.time + 0.4;
           const dl = g.botLearner?.getNearbyDangerLook(g.map?.id, p.pos, p.team, p.forward(_pFwd), this.diff);
           if (dl) {
-            const eye = p.eyePos(_a);
-            const dx = dl.x - eye.x, dy = dl.y - eye.y, dz = dl.z - eye.z;
+            const dyHead = this._headY(dl.x, dl.z, dl.footY ?? p.pos.y);
+            const dx = dl.x - eye.x, dy = dyHead - eye.y, dz = dl.z - eye.z;
             const d = Math.hypot(dx, dy, dz) || 1;
             if (!g.world.raycast(eye.x, eye.y, eye.z, dx / d, dy / d, dz / d, d)) {
-              this.dangerLook = (this.dangerLook || new THREE.Vector3()).set(dl.x, dl.y, dl.z);
+              this.dangerLook = (this.dangerLook || new THREE.Vector3()).set(dl.x, dyHead, dl.z);
             } else {
               this.dangerLook = null;
             }
@@ -680,30 +909,41 @@ export class BotBrain {
             this.dangerLook = null;
           }
         }
-        if (this.dangerLook) look = this.dangerLook;
-        else if (this.routeLook) {
-          const dLook = Math.hypot(this.routeLook.x - p.pos.x, this.routeLook.z - p.pos.z);
-          if (dLook < 1100 && dLook > 80) look = this.routeLook;
+        if (this.dangerLook) {
+          look = this.dangerLook;
+        } else {
+          // 切角预瞄（slicing the pie）：扫描前方路径最远可见拐角，锁死爆头线
+          const preAim = this._computePathPreAim(eye);
+          if (preAim) {
+            look = preAim;
+          } else if (this.routeLook) {
+            const dLook = Math.hypot(this.routeLook.x - eye.x, this.routeLook.z - eye.z);
+            if (dLook < 1100 && dLook > 110) look = this.routeLook;
+          }
         }
-      } else if (this.routeLook && moveDir) {
-        // 推进途中视线预瞄前方爆头线转角，而不是低头看脚下路点
-        const dLook = Math.hypot(this.routeLook.x - p.pos.x, this.routeLook.z - p.pos.z);
-        if (dLook < 1100 && dLook > 80) look = this.routeLook;
       }
 
       if (look) {
-        const eye = p.eyePos(_a);
-        this.desiredYaw = Math.atan2(-(look.x - eye.x), -(look.z - eye.z));
-        this.desiredPitch = Math.atan2(look.y - eye.y, Math.hypot(look.x - eye.x, look.z - eye.z));
+        const hDist = Math.hypot(look.x - eye.x, look.z - eye.z);
+        if (hDist > 24) this.desiredYaw = Math.atan2(-(look.x - eye.x), -(look.z - eye.z));
+        if (hDist > 90) {
+          const rawPitch = Math.atan2(look.y - eye.y, hDist);
+          const minP = (allowSteepDrop && (eye.y - look.y) > 48 && hDist > 180) ? -0.44 : -0.14;
+          this.desiredPitch = Math.max(minP, Math.min(0.28, rawPitch));
+        } else {
+          this.desiredPitch = 0;
+        }
       } else if (moveDir) {
         this.desiredYaw = Math.atan2(-moveDir.x, -moveDir.z);
-        this.desiredPitch *= 0.88;
+        const aheadY = this._headY(p.pos.x + moveDir.x * 180, p.pos.z + moveDir.z * 180, p.pos.y);
+        const slopePitch = Math.atan2(aheadY - eye.y, 180);
+        this.desiredPitch = Math.max(-0.14, Math.min(0.24, slopePitch));
       }
 
       // 安全时机换弹（刚交火压制期内若弹匣还有 >=4 发则架枪不急着换弹防反拉）
       const it = p.activeItem(), w = p.activeWeapon();
       if (it && w && w.mag && it.reserve > 0) {
-        const safe = g.time >= this.suppressUntil && g.time >= this.hurtUntil;
+        const safe = g.time >= this.suppressUntil && g.time >= this.hurtUntil && !inDuel;
         if (it.mag === 0 || (safe && it.mag < w.mag * 0.55)) cmd.reload = true;
       }
     }
@@ -717,17 +957,32 @@ export class BotBrain {
       this.desiredPitch = Math.atan2(b.y - eye.y, Math.hypot(b.x - eye.x, b.z - eye.z));
     }
     if (this.throwing) {
-      moveDir = null;
-      this.desiredYaw = this.throwing.yaw; this.desiredPitch = this.throwing.pitch;
-      const btn = this.throwing.underhand ? 'attack2' : 'attack';
-      if (p.slot === 'grenade' && g.time >= p.drawUntil) {
-        if (!p.pinPulled) cmd[btn] = true;
-        else if (Math.abs(angDiff(p.yaw, this.throwing.yaw)) < 0.04 && Math.abs(p.pitch - this.throwing.pitch) < 0.04) {
-          cmd.attack = false; cmd.attack2 = false; this.throwing.done = true;
-        } else cmd[btn] = true;
-      }
-      if (this.throwing.done || g.time > this.throwing.until || (this.target && p.pos.distanceTo(this.target.pos) < 350)) {
+      // 任何距离见到敌人或受击：立刻中断丢雷切回主武器反打！
+      if (this.target || g.time < this.hurtUntil) {
         this.throwing = null;
+        p.pinPulled = false;
+        const back = p.inv?.primary && (p.inv.primary.mag > 0 || p.inv.primary.reserve > 0) ? 'primary' : p.inv?.secondary ? 'secondary' : 'knife';
+        if (p.slot === 'grenade') switchSlot(g, p, back);
+      } else {
+        moveDir = null;
+        this.desiredYaw = this.throwing.yaw; this.desiredPitch = this.throwing.pitch;
+        const btn = this.throwing.underhand ? 'attack2' : 'attack';
+        if (p.slot === 'grenade' && g.time >= p.drawUntil) {
+          if (!p.pinPulled) cmd[btn] = true;
+          else if (Math.abs(angDiff(p.yaw, this.throwing.yaw)) < 0.04 && Math.abs(p.pitch - this.throwing.pitch) < 0.04) {
+            cmd.attack = false; cmd.attack2 = false; this.throwing.done = true;
+          } else cmd[btn] = true;
+        }
+        if (this.throwing.done || g.time > this.throwing.until) {
+          const threw = this.throwing;
+          this.throwing = null;
+          if (threw.done && threw.id === 'flashbang' && this._iq().utilityIQ >= 0.45) {
+            // 真人级 闪光弹 → 立即拉出清点 (Pop-Flash Swing)
+            this.postFlashSwingUntil = g.time + 2.3;
+            this.duelUntil = Math.max(this.duelUntil, g.time + 2.5);
+            this.duelMode = 'repeek';
+          }
+        }
       }
     }
 
@@ -1010,10 +1265,22 @@ export class BotBrain {
           this.combatStyle = 'adadPeek';
         }
         this.combatStyleUntil = g.time + 1.4 + Math.random() * 1.1;
-        this.peekPhase = 'strafe';
-        this.peekPhaseT = this.combatStyle === 'jigglePeek' ? (0.13 + Math.random() * 0.07)
-          : this.combatStyle === 'wideSwing' ? (0.32 + Math.random() * 0.20)
-          : (0.16 + Math.random() * 0.12);
+        const contactDist = p.pos.distanceTo(best.pos);
+        const wContact = p.activeWeapon();
+        const isSmgOrPistolC = !!(wContact && (wContact.slot === 'secondary' || wContact.id === 'mp9' || wContact.id === 'mac10'));
+        const iqC = this._iq();
+        if (!isSmgOrPistolC && contactDist > 260 && (this.skill.counterStrafe || iqC.crosshairIQ >= 0.45)) {
+          // 步枪/狙击遇敌首帧立刻急停开枪，绝不盲目横跑拉散弹道
+          this.peekPhase = 'brake';
+          this.peekPhaseT = 0.14 + Math.random() * 0.08;
+        } else {
+          this.peekPhase = 'strafe';
+          this.peekPhaseT = this.combatStyle === 'jigglePeek' ? (0.13 + Math.random() * 0.07)
+            : this.combatStyle === 'wideSwing' ? (0.32 + Math.random() * 0.20)
+            : (0.16 + Math.random() * 0.12);
+        }
+        this.duelUntil = g.time + 2.6;
+        this.duelMode = 'hold';
         this.crouchFight = false;
         this.crouchUntil = 0;
         // 预瞄缩短反应比例按难度分级（简单不享预瞄加速，困难以上明显更快）
@@ -1028,16 +1295,45 @@ export class BotBrain {
       } else if (best.inv?.c4) {
         g.teamAI[p.team]?.report(best.pos, best, 'spot');
       }
-      if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), t: 0 };
-      // 预测敌人缩回掩体方向 0.15s，使压制预瞄点刚好卡在掩体边缘
-      this.lastSeen.pos.set(best.pos.x + best.vel.x * 0.14, best.pos.y + 56, best.pos.z + best.vel.z * 0.14);
+      if (!this.lastSeen) this.lastSeen = { pos: new THREE.Vector3(), eyeY: 0, t: 0 };
+      // 存储敌人脚底坐标 + 独立头线高度 eyeY，避免双倍 +56 抬头看天
+      this.lastSeen.pos.set(best.pos.x + best.vel.x * 0.14, best.pos.y, best.pos.z + best.vel.z * 0.14);
+      this.lastSeen.eyeY = best.pos.y + Math.min(63, Math.max(40, (best.height || 72) * 0.87));
       this.lastSeen.t = g.time;
       this.suppressUntil = g.time + 2.2;
+      this.duelUntil = Math.max(this.duelUntil, g.time + 2.2);
       (best.spottedBy || (best.spottedBy = {}))[p.team] = g.time + 1.4;
     } else if (this.target) {
+      const iq = this._iq();
       this.target = null;
-      // 敌人刚缩回掩体且手上有手雷/燃烧瓶时，概率丢道具清掩体
-      if (!this.nadeDone && this.lastSeen && Math.random() < 0.45 * (this.skill.utilityProb ?? 0.6)) this.tryUtility('flush');
+      this.duelUntil = g.time + (1.3 + iq.tradeIQ * 1.3);
+      const it = p.activeItem();
+      const w = p.activeWeapon();
+      const needSafe = p.health <= 40 || (it && w && w.mag && it.mag <= 3);
+      const fightingAlly = g.players.some(q => q !== p && q.alive && q.team === p.team &&
+        ((q.brain?.target && q.brain.target.alive) || (!q.isBot && g.time - (q.lastShot || -10) < 0.9)) &&
+        p.pos.distanceTo(q.pos) < 850);
+      if (needSafe && this.lastSeen) {
+        const cov = this._findNearbyCover(this.lastSeen.pos, this.lastSeen.eyeY);
+        if (cov) {
+          this.coverPos = cov;
+          this.coverUntil = g.time + 1.4;
+          this.duelMode = 'cover';
+        } else {
+          this.duelMode = 'hold';
+        }
+      } else if (g.time >= this.nextNadeAt && this.lastSeen && Math.random() < (0.30 + iq.utilityIQ * 0.45) * (this.skill.utilityProb ?? 0.6)) {
+        const threw = this.tryUtility('flush');
+        this.duelMode = threw ? 'flush' : 'hold';
+      } else if (g.map?.mode === 'aim') {
+        this.duelMode = Math.random() < 0.55 ? 'repeek' : 'hold';
+      } else if (fightingAlly && iq.tradeIQ >= 0.45) {
+        this.duelMode = 'trade';
+      } else if (p.team === 'CT' || w?.scoped) {
+        this.duelMode = Math.random() < 0.75 ? 'hold' : 'repeek';
+      } else {
+        this.duelMode = Math.random() < 0.55 ? 'repeek' : 'hold';
+      }
     }
   }
 
@@ -1076,16 +1372,19 @@ export class BotBrain {
         if (!this.postSpot || this.postSpot.site !== site) {
           const list = site === 'A' ? SPOTS.postA : SPOTS.postB;
           const s = list[(p.id + this.packRank) % list.length];
+          const lk = map.cellCenter(...s.look); lk.y = this._headY(lk.x, lk.z, lk.y);
+          const al = s.alt ? map.cellCenter(...s.alt) : null;
+          if (al) al.y = this._headY(al.x, al.z, al.y);
           this.postSpot = {
             site,
             pos: jitterCell(map, s.c, 0.8),
-            look: map.cellCenter(...s.look).setY(map.cellCenter(...s.look).y + 56),
-            alt: s.alt ? map.cellCenter(...s.alt).setY(map.cellCenter(...s.alt).y + 56) : null,
+            look: lk,
+            alt: al,
           };
         }
         // 听到拆包声时主动拉出打拆包者！
         if (bomb.defuser && p.pos.distanceTo(bomb.pos) < 1100) {
-          this.setGoal(bomb.pos.clone(), 'peekDefuser', bomb.pos.clone().setY(bomb.pos.y + 45));
+          this.setGoal(bomb.pos.clone(), 'peekDefuser', bomb.pos.clone().setY(bomb.pos.y + 42));
           return;
         }
         this.setGoal(this.postSpot.pos, 'post_' + site, this.postSpot.look, this.postSpot.alt);
@@ -1102,8 +1401,12 @@ export class BotBrain {
         plan.executing = true;
         const enemyTarget = fightingAlly.brain?.target;
         if (enemyTarget && !this.target) {
-          this.lookAt = enemyTarget.pos.clone().setY(enemyTarget.pos.y + 58);
+          this.lookAt = enemyTarget.pos.clone().setY(this._headY(enemyTarget.pos.x, enemyTarget.pos.z, enemyTarget.pos.y));
           this.lookUntil = g.time + 1.5;
+          if (this._iq().tradeIQ >= 0.5) {
+            this.duelMode = 'trade';
+            this.duelUntil = Math.max(this.duelUntil, g.time + 1.5);
+          }
         }
       }
 
@@ -1148,12 +1451,17 @@ export class BotBrain {
       // 7) 抱团集结 → 同步投掷进点烟闪 → 集体突破清点
       if (!plan.executing) {
         this.setGoal(jitterCell(map, rt.rally, 1.8), 'rally_' + this.route);
-        if (this.atGoal && !this.nadeDone) this.tryUtility('exec');
+        if (this.atGoal && !this.execNadeDone && g.time >= this.nextNadeAt) this.tryUtility('exec');
         return;
       }
 
-    // 同步投掷破点烟/闪（频率按难度分级）
-      if (!this.nadeDone && this.stage <= 1 && Math.random() < 0.55 * (this.skill.utilityProb ?? 0.6)) {
+      // 静步控声（non-rush 靠近敌人报点 <680u 时悄然静步摸近抓侧身）
+      if (!plan.rush && !this.target && g.time >= this.hurtUntil && g.roundClock > 25 && this._iq().stealthIQ >= 0.45 && plan.callout && g.time - plan.callout.t < 6 && p.pos.distanceTo(plan.callout.pos) < 680) {
+        this.walkMode = true;
+      }
+
+      // 同步投掷破点烟/闪（物理校验 + 冷却，单回合可投多颗有用道具）
+      if (!this.execNadeDone && g.time >= this.nextNadeAt && this.stage <= 1 && Math.random() < 0.55 * (this.skill.utilityProb ?? 0.6)) {
         this.tryUtility('exec');
       }
 
@@ -1171,7 +1479,11 @@ export class BotBrain {
         const isUpper = !!wp[2];
         const pt = map.cellCenter(wp[0], wp[1], isUpper);
         const lk = rt.looks?.[this.stage];
-        if (lk) this.routeLook = map.cellCenter(lk[0], lk[1]).setY(pt.y + 58);
+        if (lk) {
+          const lkPos = map.cellCenter(lk[0], lk[1], isUpper);
+          lkPos.y = this._headY(lkPos.x, lkPos.z, lkPos.y);
+          this.routeLook = lkPos;
+        }
         this.setGoal(pt, `rt_${this.route}_${this.stage}`, null, null, isUpper);
         if (Math.hypot(p.pos.x - pt.x, p.pos.z - pt.z) < 155 && Math.abs(p.pos.y - pt.y) < 42) this.stage++;
       } else {
@@ -1225,9 +1537,10 @@ export class BotBrain {
         // 掩护拆包队友：站在包点掩体侧架住 T 守包常见方向，不跟拆包队友叠罗汉
         const guardList = bomb.site === 'A' ? SPOTS.holdA : SPOTS.holdB;
         const gs = guardList[p.id % guardList.length];
-        this.setGoal(jitterCell(map, gs.c, 0.9), 'guardDefuse_' + bomb.site,
-          map.cellCenter(...gs.look).setY(map.cellCenter(...gs.look).y + 56),
-          gs.alt ? map.cellCenter(...gs.alt).setY(map.cellCenter(...gs.alt).y + 56) : null);
+        const gLk = map.cellCenter(...gs.look); gLk.y = this._headY(gLk.x, gLk.z, gLk.y);
+        const gAl = gs.alt ? map.cellCenter(...gs.alt) : null;
+        if (gAl) gAl.y = this._headY(gAl.x, gAl.z, gAl.y);
+        this.setGoal(jitterCell(map, gs.c, 0.9), 'guardDefuse_' + bomb.site, gLk, gAl);
       }
       return;
     }
@@ -1240,7 +1553,7 @@ export class BotBrain {
         const dir = _b.copy(bomb.pos).setY(bomb.pos.y + 15).sub(eye);
         const len = dir.length() || 1; dir.divideScalar(len);
         if (!g.world.raycast(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, len)) {
-          this.setGoal(p.pos.clone(), 'campDroppedC4', bomb.pos.clone().setY(bomb.pos.y + 36));
+          this.setGoal(p.pos.clone(), 'campDroppedC4', bomb.pos.clone().setY(this._headY(bomb.pos.x, bomb.pos.z, bomb.pos.y)));
           return;
         }
       }
@@ -1255,11 +1568,12 @@ export class BotBrain {
       if (canRotate) {
         const list = plan.alert.site === 'A' ? SPOTS.holdA : SPOTS.holdB;
         const s = list[p.id % list.length];
-        const lookP = map.cellCenter(...s.look); lookP.y += 58;
-        const altP = s.alt ? map.cellCenter(...s.alt) : null; if (altP) altP.y += 58;
+        const lookP = map.cellCenter(...s.look); lookP.y = this._headY(lookP.x, lookP.z, lookP.y);
+        const altP = s.alt ? map.cellCenter(...s.alt) : null;
+        if (altP) altP.y = this._headY(altP.x, altP.z, altP.y);
         this.setGoal(jitterCell(map, s.c, 0.9), 'rotate_' + plan.alert.site, lookP, altP);
-        // 回防接近交火区最后 650 单位且时间充裕时可静步摸近抓侧身
-        if (plan.alert.pos && p.pos.distanceTo(plan.alert.pos) < 620 && g.roundClock > 35 && !plan.alert.urgent) {
+        // 回防接近交火区最后 680 单位且时间充裕时静步摸近抓侧身
+        if (plan.alert.pos && p.pos.distanceTo(plan.alert.pos) < 680 && g.roundClock > 25 && !plan.alert.urgent && this._iq().stealthIQ >= 0.45 && !this.target && g.time >= this.hurtUntil) {
           this.walkMode = true;
         }
         return;
@@ -1270,12 +1584,12 @@ export class BotBrain {
     if (this.hold) {
       if (!this.holdPos) {
         this.holdPos = jitterCell(map, this.hold.c, 0.75);
-        this.holdLook = map.cellCenter(...this.hold.look); this.holdLook.y += 58;
+        this.holdLook = map.cellCenter(...this.hold.look); this.holdLook.y = this._headY(this.holdLook.x, this.holdLook.z, this.holdLook.y);
         this.holdAlt = this.hold.alt ? map.cellCenter(...this.hold.alt) : null;
-        if (this.holdAlt) this.holdAlt.y += 58;
+        if (this.holdAlt) this.holdAlt.y = this._headY(this.holdAlt.x, this.holdAlt.z, this.holdAlt.y);
       }
       this.setGoal(this.holdPos, 'hold_' + this.role, this.holdLook, this.holdAlt);
-      if (this.atGoal && !this.nadeDone && (this.lastSeenRecent() || (this.lookAt && g.time < this.lookUntil))) {
+      if (this.atGoal && g.time >= this.nextNadeAt && (this.lastSeenRecent() || (this.lookAt && g.time < this.lookUntil))) {
         const earlyUrg = g.botLearner?.getEarlyUtilityUrgency?.(g.map?.id, this.diff) || 0;
         const uProb = this.skill.utilityProb ?? 0.65;
         if (earlyUrg > 0.55 || ((this.lastSeenRecent() || Math.random() < 0.65) && Math.random() < uProb)) this.tryUtility('hold');
@@ -1291,11 +1605,12 @@ export class BotBrain {
 
     if (this.lastSeen && g.time - this.lastSeen.t < 4.5) {
       const lp = this.lastSeen.pos.clone();
-      this.setGoal(lp, 'aimChase_' + (lp.x >> 6) + '_' + (lp.z >> 6), lp.clone().setY(lp.y + 56));
+      const ly = Number.isFinite(this.lastSeen.eyeY) ? this.lastSeen.eyeY : this._headY(lp.x, lp.z, lp.y);
+      this.setGoal(lp, 'aimChase_' + (lp.x >> 6) + '_' + (lp.z >> 6), lp.clone().setY(ly));
       return;
     }
     if (call && g.time - call.t < 5 && call.pos) {
-      this.setGoal(call.pos.clone(), 'aimCall_' + (call.pos.x >> 6) + '_' + (call.pos.z >> 6), call.pos.clone().setY(call.pos.y + 56));
+      this.setGoal(call.pos.clone(), 'aimCall_' + (call.pos.x >> 6) + '_' + (call.pos.z >> 6), call.pos.clone().setY(this._headY(call.pos.x, call.pos.z, call.pos.y)));
       return;
     }
     if (!this.aimSpot || g.time >= (this.aimRotateAt || 0)) {
@@ -1303,27 +1618,33 @@ export class BotBrain {
       const next = choices[Math.floor(Math.random() * choices.length)] || spots[0];
       this.aimSpot = next;
       this.aimPos = jitterCell(map, next.c, 0.45);
-      this.aimLook = map.cellCenter(...next.look).setY(58);
-      this.aimAlt = next.alt ? map.cellCenter(...next.alt).setY(58) : null;
+      const al = map.cellCenter(...next.look); al.y = this._headY(al.x, al.z, al.y);
+      const aa = next.alt ? map.cellCenter(...next.alt) : null;
+      if (aa) aa.y = this._headY(aa.x, aa.z, aa.y);
+      this.aimLook = al;
+      this.aimAlt = aa;
       this.aimRotateAt = g.time + 3.2 + Math.random() * 2.6;
     }
     if (!this.aimPos) {
       this.aimPos = jitterCell(map, this.aimSpot.c, 0.45);
-      this.aimLook = map.cellCenter(...this.aimSpot.look).setY(58);
-      this.aimAlt = this.aimSpot.alt ? map.cellCenter(...this.aimSpot.alt).setY(58) : null;
+      const al = map.cellCenter(...this.aimSpot.look); al.y = this._headY(al.x, al.z, al.y);
+      const aa = this.aimSpot.alt ? map.cellCenter(...this.aimSpot.alt) : null;
+      if (aa) aa.y = this._headY(aa.x, aa.z, aa.y);
+      this.aimLook = al;
+      this.aimAlt = aa;
     }
     this.setGoal(this.aimPos, `aim_${p.team}_${this.aimSpot.c[0]}_${this.aimSpot.c[1]}`, this.aimLook, this.aimAlt);
   }
 
-  // 战术道具投掷（进点封烟/爆闪、清掩体手雷/火、CT 拖延燃烧弹/闪光）
+  // 战术道具投掷（全物理弹道模拟校验 + 防撞墙/防闪队友/防重复封烟 + 单回合冷却多颗使用）
   tryUtility(kind) {
     const g = this.game, p = this.p, map = g.map;
-    if (this.throwing || !p.inv.grenades.length) return;
+    if (this.throwing || !p.inv.grenades.length || g.time < this.nextNadeAt || this.target || g.time < this.hurtUntil) return false;
     let target = null, prefer = null;
 
     if (kind === 'exec') {
       const rt = SPOTS.routes[this.route];
-      if (!rt) return;
+      if (!rt) return false;
       if (p.inv.grenades.includes('smokegrenade') && rt.smoke) {
         target = map.cellCenter(rt.smoke[0], rt.smoke[1]);
         prefer = ['smokegrenade'];
@@ -1338,26 +1659,30 @@ export class BotBrain {
       target = (this.lastSeen && g.time - this.lastSeen.t < 4) ? this.lastSeen.pos.clone() : this.lookAt?.clone();
       prefer = ['incgrenade', 'molotov', 'smokegrenade', 'hegrenade', 'flashbang'];
     }
-    if (!target || !prefer) return;
+    if (!target || !prefer) return false;
     const d = p.pos.distanceTo(target);
-    if (d < 220 || d > 1850) return;
+    if (d < 220 || d > 1850) return false;
 
-    // 避免机器人把高爆/燃烧道具直接砸向队友脚下造成误伤
-    const allyNearTarget = g.players.some(q => q !== p && q.alive && q.team === p.team && q.pos.distanceToSquared(target) < 210 * 210);
-    const id = prefer.find(x => {
-      if (!p.inv.grenades.includes(x)) return false;
-      if (allyNearTarget && (x === 'hegrenade' || x === 'molotov' || x === 'incgrenade')) return false;
+    const dupSmoke = !!g.grenades?.smokes?.some(s => s.pos && s.pos.distanceTo(target) < 190);
+    const dupFire = !!g.grenades?.fires?.some(f => f.pos && f.pos.distanceTo(target) < 170);
+    const eye = p.eyePos(new THREE.Vector3());
+
+    for (const id of prefer) {
+      if (!p.inv.grenades.includes(id)) continue;
+      if (id === 'smokegrenade' && dupSmoke) continue;
+      if ((id === 'molotov' || id === 'incgrenade') && dupFire) continue;
+      const plan = planSmartThrow(g.world, eye, target, id, g.players, p);
+      if (!plan) continue;
+      const gi = p.inv.grenades.indexOf(id);
+      p.inv.grenades.splice(gi, 1); p.inv.grenades.unshift(id);
+      if (p.slot === 'grenade') p.slot = 'knife';
+      switchSlot(g, p, 'grenade');
+      this.throwing = { yaw: plan.yaw, pitch: plan.pitch, underhand: false, id, until: g.time + 2.2 };
+      this.nextNadeAt = g.time + 4.5;
+      if (kind === 'exec') this.execNadeDone = true;
       return true;
-    });
-    if (!id) return;
-    const sol = solveThrow(p.eyePos(new THREE.Vector3()), target);
-    if (!sol) return;
-    const gi = p.inv.grenades.indexOf(id);
-    p.inv.grenades.splice(gi, 1); p.inv.grenades.unshift(id);
-    if (p.slot === 'grenade') p.slot = 'knife';
-    switchSlot(g, p, 'grenade');
-    this.throwing = { yaw: sol.yaw, pitch: sol.pitch, underhand: false, until: g.time + 2.6 };
-    this.nadeDone = true;
+    }
+    return false;
   }
 }
 
@@ -1387,6 +1712,130 @@ function solveThrow(from, to) {
   const pitchDeg = (ang / DEG - 10) * 90 / 80;
   if (!Number.isFinite(pitchDeg) || pitchDeg > 82 || pitchDeg < -82) return null;
   return { yaw: Math.atan2(-dx, -dz), pitch: pitchDeg * DEG };
+}
+
+// 1:1 复刻 src/grenades.js 投掷物物理弹道，供机器人投掷前预判穿窗/反弹/防自爆
+export function simulateGrenadeArc(world, eye, yaw, pitch, id, strength = 1) {
+  const GRAV = 320, ELASTIC = 0.45;
+  const pitchDeg = pitch / DEG;
+  const tp = (10 + pitchDeg * (80 / 90)) * DEG;
+  const speed = 675 * (0.3 + 0.7 * strength);
+  const dx0 = -Math.sin(yaw) * Math.cos(tp);
+  const dy0 = Math.sin(tp);
+  const dz0 = -Math.cos(yaw) * Math.cos(tp);
+
+  const h0 = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, dx0, dy0, dz0, 18) : null;
+  const off0 = h0 ? Math.max(0, h0.t - 4) : 16;
+  let px = eye.x + dx0 * off0;
+  let py = eye.y + dy0 * off0 - (strength < 0.5 ? 12 : 0);
+  let pz = eye.z + dz0 * off0;
+  let vx = dx0 * speed, vy = dy0 * speed, vz = dz0 * speed;
+
+  const dt = 0.08;
+  const maxT = (id === 'hegrenade' || id === 'flashbang') ? 1.6 : (id === 'molotov' || id === 'incgrenade') ? 2.0 : 2.8;
+  let firstHitDist = h0 ? h0.t : Infinity;
+  let bounces = h0 ? 1 : 0;
+  let t = 0;
+
+  while (t < maxT) {
+    t += dt;
+    vy -= GRAV * dt;
+    const sp = Math.hypot(vx, vy, vz);
+    if (sp < 0.01) continue;
+    const dx = vx / sp, dy = vy / sp, dz = vz / sp;
+    const move = sp * dt;
+    const hit = world?.raycast ? world.raycast(px, py, pz, dx, dy, dz, move + 2) : null;
+    if (hit && hit.t <= move + 2) {
+      const adv = Math.max(0, hit.t - 2);
+      px += dx * adv; py += dy * adv; pz += dz * adv;
+      if (firstHitDist === Infinity) {
+        firstHitDist = Math.hypot(px - eye.x, py - eye.y, pz - eye.z);
+      }
+      bounces++;
+      if ((id === 'molotov' || id === 'incgrenade') && hit.ny > 0.7) break;
+      const vn = vx * hit.nx + vy * hit.ny + vz * hit.nz;
+      vx = (vx - 2 * vn * hit.nx) * ELASTIC;
+      vy = (vy - 2 * vn * hit.ny) * ELASTIC;
+      vz = (vz - 2 * vn * hit.nz) * ELASTIC;
+      if (hit.ny > 0.7) { vx *= 0.8; vz *= 0.8; }
+      if (id === 'smokegrenade' && hit.ny > 0.7 && Math.hypot(vx, vy, vz) < 35) break;
+    } else {
+      px += dx * move; py += dy * move; pz += dz * move;
+    }
+  }
+  return { endPos: new THREE.Vector3(px, py, pz), firstHitDist, bounces, t };
+}
+
+export function planSmartThrow(world, eye, target, id, players = [], thrower = null) {
+  if (!target || !eye) return null;
+  const aimTarget = target.clone();
+  if (id === 'flashbang') aimTarget.y += 135;      // 空中高爆闪光弹 (pop-flash)
+  else if (id === 'hegrenade') aimTarget.y += 28;
+  else aimTarget.y += 8;
+
+  const sol0 = solveThrow(eye, aimTarget);
+  const yaw0 = sol0 ? sol0.yaw : Math.atan2(-(aimTarget.x - eye.x), -(aimTarget.z - eye.z));
+  const pitch0 = sol0 ? sol0.pitch : 0.25;
+
+  const candidates = [
+    { yaw: yaw0, pitch: pitch0 },
+    { yaw: yaw0, pitch: Math.min(1.25, pitch0 + 9 * DEG) },
+    { yaw: yaw0, pitch: Math.min(1.32, pitch0 + 18 * DEG) },
+  ];
+  if (id === 'flashbang' || id === 'hegrenade' || id === 'smokegrenade') {
+    candidates.push({ yaw: yaw0 - 15 * DEG, pitch: Math.min(1.25, pitch0 + 4 * DEG) });
+    candidates.push({ yaw: yaw0 + 15 * DEG, pitch: Math.min(1.25, pitch0 + 4 * DEG) });
+  }
+
+  const maxErr = id === 'flashbang' ? 300 : 240;
+  let best = null, bestScore = Infinity;
+  const allyEye = new THREE.Vector3();
+  const allyFwd = new THREE.Vector3();
+
+  for (const c of candidates) {
+    if (!Number.isFinite(c.yaw) || !Number.isFinite(c.pitch)) continue;
+    const sim = simulateGrenadeArc(world, eye, c.yaw, c.pitch, id, 1);
+    // 禁止贴脸撞墙/撞天花板/炸自己
+    if (sim.firstHitDist < 110) continue;
+    if (sim.endPos.distanceTo(eye) < 200) continue;
+
+    // 友军安全检查：绝不炸伤/烧伤/白到自家队友
+    let hitsAlly = false;
+    if (thrower && Array.isArray(players)) {
+      for (const q of players) {
+        if (!q || !q.alive || q === thrower || q.team !== thrower.team) continue;
+        if (id === 'hegrenade' || id === 'molotov' || id === 'incgrenade') {
+          if (q.pos.distanceTo(sim.endPos) < 215) { hitsAlly = true; break; }
+        } else if (id === 'flashbang') {
+          const qe = typeof q.eyePos === 'function' ? q.eyePos(allyEye) : allyEye.set(q.pos.x, q.pos.y + 62, q.pos.z);
+          const fd = qe.distanceTo(sim.endPos);
+          if (fd < 480) {
+            const qf = typeof q.forward === 'function' ? q.forward(allyFwd) : allyFwd.set(-Math.sin(q.yaw || 0), 0, -Math.cos(q.yaw || 0));
+            const fx = (sim.endPos.x - qe.x) / (fd || 1);
+            const fy = (sim.endPos.y - qe.y) / (fd || 1);
+            const fz = (sim.endPos.z - qe.z) / (fd || 1);
+            if (qf.x * fx + qf.y * fy + qf.z * fz > 0.35) {
+              if (!world?.raycast || !world.raycast(qe.x, qe.y, qe.z, fx, fy, fz, fd)) {
+                hitsAlly = true; break;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (hitsAlly) continue;
+
+    const err = id === 'flashbang'
+      ? sim.endPos.distanceTo(aimTarget)
+      : (Math.hypot(sim.endPos.x - aimTarget.x, sim.endPos.z - aimTarget.z) + Math.abs(sim.endPos.y - aimTarget.y) * 0.5);
+    if (err > maxErr) continue;
+    const score = err + sim.bounces * 30;
+    if (score < bestScore) {
+      bestScore = score;
+      best = { yaw: c.yaw, pitch: c.pitch, underhand: false, id, endPos: sim.endPos };
+    }
+  }
+  return best;
 }
 
 // ---------------- 机器人经济购买策略 ----------------

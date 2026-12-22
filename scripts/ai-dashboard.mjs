@@ -16,7 +16,10 @@ import {
   DIFF_CAPS,
   COMBAT_STYLES,
   COMBAT_STYLE_LABELS,
+  TACTICAL_IQ_KEYS,
+  TACTICAL_IQ_LABELS,
 } from '../src/bot_learner.js';
+import { GameMap } from '../src/map.js';
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.AI_DASHBOARD_PORT || 5179);
@@ -53,6 +56,59 @@ const memStorage = (() => {
   };
 })();
 
+const _mapCache = new Map();
+const _walkCache = new Map();
+
+function getSimMap(mapId) {
+  const mid = MAP_LIST.includes(mapId) ? mapId : 'sandline';
+  if (!_mapCache.has(mid)) _mapCache.set(mid, new GameMap(mid));
+  return _mapCache.get(mid);
+}
+
+function getWalkablePoints(mapId) {
+  const mid = MAP_LIST.includes(mapId) ? mapId : 'sandline';
+  if (_walkCache.has(mid)) return _walkCache.get(mid);
+  const map = getSimMap(mid);
+  const pts = [];
+  for (let z = 0; z < map.H; z++) {
+    for (let x = 0; x < map.W; x++) {
+      if (mid !== 'redline' && (z >= 54 || z <= 5)) continue;
+      if (mid === 'redline' && (z < 9 || z > 30 || x < 6 || x > 33)) continue;
+      if (!map.walkable(x, z)) continue;
+      const wx = (x + 0.5) * 64;
+      const wz = (z + 0.5) * 64;
+      pts.push({ x: wx, y: map.groundAt(wx, wz), z: wz });
+      if (map.bridge?.[map.idx(x, z)]) {
+        pts.push({ x: wx, y: map.bridgeH ?? 64, z: wz });
+      }
+    }
+  }
+  _walkCache.set(mid, pts);
+  return pts;
+}
+
+function sanitizeHotspotElevations(learner) {
+  let repaired = 0;
+  for (const mapId of MAP_LIST) {
+    const m = learner.maps[mapId];
+    if (!m || !Array.isArray(m.hotspots) || !m.hotspots.length) continue;
+    const map = getSimMap(mapId);
+    for (const h of m.hotspots) {
+      if (!Number.isFinite(h.x) || !Number.isFinite(h.z)) continue;
+      const [cx, cz] = map.cellOf(h.x, h.z);
+      if (!map.inside(cx, cz)) continue;
+      const onBridge = map.bridge?.[map.idx(cx, cz)] && Number(h.y) > 20;
+      if (onBridge) continue;
+      const gy = map.groundAt(h.x, h.z);
+      if (!Number.isFinite(h.y) || Math.abs(h.y - gy) > 28) {
+        h.y = gy;
+        repaired++;
+      }
+    }
+  }
+  return repaired;
+}
+
 function loadLearnerFromDisk() {
   memStorage.removeItem('defusal-bot-brain-v1');
   const learner = new BotLearner({ storage: memStorage });
@@ -67,6 +123,11 @@ function loadLearnerFromDisk() {
       if (raw.trim()) {
         const parsed = JSON.parse(raw);
         learner.importState(parsed);
+        const repaired = sanitizeHotspotElevations(learner);
+        if (repaired > 0) {
+          saveLearnerToDisk(learner);
+          console.log(`[DEFUSAL AI 后台] 已自动修复 ${repaired} 处历史热点高程 (消除瞄地数据)`);
+        }
       }
     }
   } catch { }
@@ -118,6 +179,8 @@ function buildPayload() {
     rounds: totalRounds,
     selfPlayDuels: totalDuels,
     combatStyles: { ...(learner.combat?.combatStyles || { adadPeek: 1, crouchCommit: 1, jigglePeek: 1, wideSwing: 1 }) },
+    iqRaw: { ...(learner.combat?.iq || {}) },
+    tacticalIQ: Object.fromEntries(DIFFICULTY_ORDER.map(d => [d, learner.getTacticalIQ('sandline', d)])),
     profile: { ...(learner.combat?.profile || { crouchRate: 0.2, peekSpeed: 0.4, samples: 0 }) },
     diffs: Object.fromEntries(DIFFICULTY_ORDER.map(d => [d, learner.getStats('sandline', d)])),
   };
@@ -139,6 +202,7 @@ function buildPayload() {
         uncapped: !!DIFF_CAPS[d].uncapped,
       })),
       combatStyles: COMBAT_STYLES.map(k => ({ key: k, label: COMBAT_STYLE_LABELS[k] })),
+      tacticalIQ: TACTICAL_IQ_KEYS.map(k => ({ key: k, label: TACTICAL_IQ_LABELS[k] })),
       tTacticLabels: T_TACTIC_LABELS,
       ctFormLabels: CT_FORM_LABELS,
     },
@@ -206,7 +270,8 @@ function runOfflineSimulation(mapId, difficulty, rounds) {
   const mid = MAP_LIST.includes(mapId) ? mapId : 'sandline';
   const dk = DIFFICULTY_ORDER.includes(difficulty) ? difficulty : 'expert';
   const n = Math.max(1, Math.min(50, Math.floor(Number(rounds) || 20)));
-  const ws = MAP_META[mid].worldSize;
+  const map = getSimMap(mid);
+  const walkPts = getWalkablePoints(mid);
   const ctFormKeys = Object.keys(CT_FORM_LABELS);
   const tTacKeys = Object.keys(T_TACTIC_LABELS);
   const spotsA = mid === 'redline'
@@ -216,29 +281,30 @@ function runOfflineSimulation(mapId, difficulty, rounds) {
     ? ['aim_T_19_27', 'aim_T_12_26', 'aim_T_27_26']
     : ['T_0_A_long', 'T_1_A_short', 'T_3_B_rush', 'T_4_Mid_to_B'];
 
-  const randCoord = (isRed) => isRed
-    ? { x: (7 + Math.random() * 26) * 64, y: 0, z: (10 + Math.random() * 19) * 64 }
-    : { x: (8 + Math.random() * 56) * 64, y: 0, z: (8 + Math.random() * 44) * 64 };
+  const sampleWalkable = () => {
+    const pt = walkPts[Math.floor(Math.random() * walkPts.length)];
+    return pt ? { x: pt.x, y: pt.y, z: pt.z } : { x: 2048, y: map.groundAt(2048, 2048), z: 2048 };
+  };
 
   for (let i = 0; i < n; i++) {
+    const iq = learner.getTacticalIQ(mid, dk);
     const tStyle = learner.pickCombatStyle(mid, { id: 'ak47' }, 650, dk);
     const ctStyle = learner.pickCombatStyle(mid, { id: 'm4a4' }, 650, dk);
     const tTac = tTacKeys[Math.floor(Math.random() * tTacKeys.length)];
     const ctForm = ctFormKeys[Math.floor(Math.random() * ctFormKeys.length)];
     const tBot = {
       id: 101, isBot: true, team: 'T',
-      pos: randCoord(mid === 'redline'),
-      brain: { spotKey: spotsT[Math.floor(Math.random() * spotsT.length)], combatStyle: tStyle },
+      pos: sampleWalkable(),
+      brain: { spotKey: spotsT[Math.floor(Math.random() * spotsT.length)], combatStyle: tStyle, duelMode: 'hold', walkMode: false, coverUntil: 0, lastKillAt: 0, postFlashSwingUntil: 0 },
     };
     const ctBot = {
       id: 202, isBot: true, team: 'CT',
-      pos: randCoord(mid === 'redline'),
-      brain: { spotKey: spotsA[Math.floor(Math.random() * spotsA.length)], combatStyle: ctStyle },
+      pos: sampleWalkable(),
+      brain: { spotKey: spotsA[Math.floor(Math.random() * spotsA.length)], combatStyle: ctStyle, duelMode: 'hold', walkMode: false, coverUntil: 0, lastKillAt: 0, postFlashSwingUntil: 0 },
     };
     const duels = mid === 'redline' ? 1 : (2 + Math.floor(Math.random() * 3));
     let tKills = 0, ctKills = 0;
     for (let d = 0; d < duels; d++) {
-      // Slightly favor stronger learned styles to simulate genuine self-play pressure
       const stW = learner.combat?.combatStyles || {};
       const wt = Number(stW[tStyle]) || 1;
       const wc = Number(stW[ctStyle]) || 1;
@@ -246,9 +312,17 @@ function runOfflineSimulation(mapId, difficulty, rounds) {
       const tWonDuel = Math.random() < pT;
       const attacker = tWonDuel ? tBot : ctBot;
       const victim = tWonDuel ? ctBot : tBot;
-      attacker.pos = randCoord(mid === 'redline');
-      if (attacker.pos.x > ws - 64) attacker.pos.x = ws - 128;
-      learner.recordKill({ mapId: mid, attacker, victim, roundElapsed: 12 + Math.random() * 35 });
+      attacker.pos = sampleWalkable();
+      const hs = Math.random() < (0.28 + iq.crosshairIQ * 0.45);
+      const isUtil = mid !== 'redline' && Math.random() < (0.08 + iq.utilityIQ * 0.16);
+      const weaponId = isUtil ? (Math.random() < 0.6 ? 'hegrenade' : 'molotov') : (tWonDuel ? 'ak47' : 'm4a4');
+      attacker.brain.walkMode = Math.random() < iq.stealthIQ * 0.35;
+      attacker.brain.coverUntil = Math.random() < iq.coverIQ * 0.5 ? 1 : 0;
+      attacker.brain.duelMode = Math.random() < iq.tradeIQ * 0.45 ? 'trade' : 'hold';
+      attacker.brain.postFlashSwingUntil = (mid !== 'redline' && Math.random() < iq.utilityIQ * 0.35) ? 1 : 0;
+      if (isUtil) victim.flashedBy = { p: attacker, t: 0 };
+      else delete victim.flashedBy;
+      learner.recordKill({ mapId: mid, attacker, victim, roundElapsed: 12 + Math.random() * 35, map, weaponId, headshot: hs });
       if (tWonDuel) tKills++; else ctKills++;
     }
     const winner = tKills >= ctKills ? 'T' : 'CT';
@@ -366,9 +440,13 @@ const DASHBOARD_HTML = `<!doctype html>
   <div class="grid2">
     <div class="card"><h2>CS2 对枪技巧权重 <small>全图互通 · 越高越常用</small></h2><div id="styles-box"></div></div>
     <div class="card">
-      <h2>全局玩家对枪习惯画像 <small>红线与沙城共同校准</small></h2>
-      <div style="font-size:13px;line-height:1.85;color:var(--text)" id="global-profile-box"></div>
+      <h2>真人战术操作进化 (5 大行为 IQ) <small id="iq-diff-lbl">当前难度: 专家</small></h2>
+      <div id="iq-box"></div>
     </div>
+  </div>
+  <div class="card" style="margin-bottom:14px">
+    <h2>全局玩家对枪习惯画像 <small>红线与沙城共同校准</small></h2>
+    <div style="font-size:13px;line-height:1.85;color:var(--text)" id="global-profile-box"></div>
   </div>
 
   <div class="section-hd" style="border-top:1px solid var(--border);padding-top:16px">
@@ -515,6 +593,15 @@ function render(data) {
   }).join('');
 
   renderBars(document.getElementById('styles-box'), data.meta.combatStyles.map(s => ({ label: s.label, val: cb.combatStyles[s.key] ?? 1 })), '');
+  const selDiff = document.getElementById('sim-diff').value || 'expert';
+  const selDiffObj = data.meta.difficulties.find(x => x.key === selDiff);
+  document.getElementById('iq-diff-lbl').textContent = '当前难度: ' + (selDiffObj ? selDiffObj.label : selDiff) + ' (全图互通)';
+  const iqVals = (cb.tacticalIQ && cb.tacticalIQ[selDiff]) || {};
+  const iqMeta = data.meta.tacticalIQ || [];
+  document.getElementById('iq-box').innerHTML = iqMeta.map(it => {
+    const pct = Math.max(0, Math.min(100, Math.round((Number(iqVals[it.key]) || 0) * 100)));
+    return '<div class="wrow"><div class="wh"><span>' + it.label + '</span><b>' + pct + '%</b></div><div class="bar hot"><b style="width:' + Math.max(4, pct) + '%"></b></div></div>';
+  }).join('');
   const gpr = cb.profile || {};
   document.getElementById('global-profile-box').innerHTML =
     '<div>采集对枪样本：<b>' + (gpr.samples || 0) + '</b> 次（沙城与红线实时共用）</div>' +
@@ -566,6 +653,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === b));
   if (lastData) render(lastData);
 });
+document.getElementById('sim-diff').onchange = () => { if (lastData) render(lastData); };
 document.getElementById('btn-refresh').onclick = () => refresh().then(() => toast('已刷新最新数据'));
 document.getElementById('btn-sim').onclick = async () => {
   const difficulty = document.getElementById('sim-diff').value;
