@@ -17,6 +17,30 @@ const _shotEye = new THREE.Vector3(), _shotFwd = new THREE.Vector3(), _shotMuz =
 const _bombLedGeo = new THREE.SphereGeometry(0.6, 6, 6);
 const _bombLedMat = new THREE.MeshBasicMaterial({ color: 0xff2020 });
 const _visState = { pos: null, yaw: 0, pitch: 0, speed: 0, duck: 0, onGround: true, alive: true, fireKick: 0, flinch: 0 };
+const _visPos = new THREE.Vector3();
+
+// C1 三次 Hermite 样条插值（带单调性/急停防过冲钳位，使 40~60Hz 网络快照在 120Hz 下零折线顿挫）
+export function evalHermiteAxis(p0, v0, p1, v1, span, u) {
+  const delta = p1 - p0;
+  let m0 = v0 * span;
+  let m1 = v1 * span;
+  const absD = Math.abs(delta);
+  if (absD < 0.5) {
+    m0 *= 0.25; m1 *= 0.25;
+  } else {
+    const lim = absD * 2.2 + 2.0;
+    if (Math.abs(m0) > lim) m0 = Math.sign(m0) * lim;
+    if (Math.abs(m1) > lim) m1 = Math.sign(m1) * lim;
+    if (m0 * delta < 0) m0 *= 0.35;
+    if (m1 * delta < 0) m1 *= 0.35;
+  }
+  const u2 = u * u, u3 = u2 * u;
+  const h00 = 2 * u3 - 3 * u2 + 1;
+  const h10 = u3 - 2 * u2 + u;
+  const h01 = -2 * u3 + 3 * u2;
+  const h11 = u3 - u2;
+  return h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1;
+}
 const _lockedCmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
 const LAG_BUF_CAP = 44;
 
@@ -424,13 +448,26 @@ export class Game {
             const fits0 = this.world.hullFits(cmd.px, cmd.py, cmd.pz, MOVE.halfWidth, nh);
             const fits1 = !fits0 && this.world.hullFits(cmd.px, cmd.py + 0.5, cmd.pz, MOVE.halfWidth, nh);
             if (hD <= maxH && vD <= maxV && (fits0 || fits1)) {
-              p.pos.set(cmd.px, fits0 ? cmd.py : cmd.py + 0.5, cmd.pz);
+              const ox = p.pos.x, oy = p.pos.y, oz = p.pos.z;
+              const ny = fits0 ? cmd.py : cmd.py + 0.5;
+              p.pos.set(cmd.px, ny, cmd.pz);
               p.vel.set(cmd.vx, cmd.vy, cmd.vz);
               p.duck = nd; p.height = nh; p.eye = MOVE.standEye + (MOVE.duckEye - MOVE.standEye) * nd;
               p.onGround = cmd.gn;
               p._lastClientPosT = this.time;
               p._clientAuthHold = 0;
               p._forceReconcile = false;
+              // 房主端仅平滑渲染模型（权威 p.pos / 判定箱 / 延迟补偿 100% 即时精确，零作弊零拖影）
+              const sx = ox - p.pos.x, sy = oy - p.pos.y, sz = oz - p.pos.z;
+              const sd2 = sx * sx + sy * sy + sz * sz;
+              if (sd2 < 48 * 48 && sd2 > 0.01) {
+                const ve = p._hostVisErr || (p._hostVisErr = { x: 0, y: 0, z: 0 });
+                ve.x += sx; ve.y += sy; ve.z += sz;
+                const mag = Math.hypot(ve.x, ve.y, ve.z);
+                if (mag > 42) { const sc = 42 / mag; ve.x *= sc; ve.y *= sc; ve.z *= sc; }
+              } else if (p._hostVisErr) {
+                p._hostVisErr.x = p._hostVisErr.y = p._hostVisErr.z = 0;
+              }
             } else {
               playerMove(p, mc, dt, this.world, this.players);
               p._lastClientPosT = this.time;
@@ -538,7 +575,7 @@ export class Game {
       const jitMul = isRelay ? 1.80 : 1.95;
       const boost = net._extrapBoost || 0;
       const targetInterp = Math.max(minInterp, Math.min(0.095, net._snapInterval * baseMul + jitEst * jitMul + boost));
-      const maxStep = (targetInterp > net.interpDelay ? 0.14 : 0.035) * dt;
+      const maxStep = (targetInterp > net.interpDelay ? 0.065 : 0.022) * dt;
       net.interpDelay += Math.max(-maxStep, Math.min(maxStep, targetInterp - net.interpDelay));
     } else {
       this.time += dt;
@@ -609,7 +646,18 @@ export class Game {
             if (p._visErr) { p._visErr.x = p._visErr.y = p._visErr.z = 0; }
             p._wasExtrap = false;
           } else {
-            const ix = a.x + dx * t, iy = a.y + dy * t, iz = a.z + dz * t;
+            let ix, iy, iz;
+            if (span > 0.004 && span <= 0.12) {
+              ix = evalHermiteAxis(a.x, a.vx, b.x, b.vx, span, t);
+              iy = evalHermiteAxis(a.y, a.vy, b.y, b.vy, span, t);
+              iz = evalHermiteAxis(a.z, a.vz, b.z, b.vz, span, t);
+              if (a.gnd && b.gnd && this.map?.groundAt) {
+                const gy = this.map.groundAt(ix, iz);
+                if (iy < gy) iy = gy;
+              }
+            } else {
+              ix = a.x + dx * t; iy = a.y + dy * t; iz = a.z + dz * t;
+            }
             const ve = p._visErr || (p._visErr = { x: 0, y: 0, z: 0 });
             if (p._wasExtrap) {
               const jx = p._prevX - ix, jy = p._prevY - iy, jz = p._prevZ - iz;
@@ -826,10 +874,23 @@ export class Game {
     this.effects.bloodWall(this.world, dt);
     const fp = this.fpPlayer();
     const vs = _visState;
+    const isHost = this.netRole === 'host';
+    const kHostVis = Math.exp(-dt * 26);
     for (const p of this.players) {
       if (!p.model || p.team === 'SPEC') continue;
       p.model.root.visible = !p.alive || p !== fp;
-      vs.pos = p.pos; vs.yaw = p.yaw; vs.pitch = p.pitch;
+      if (isHost && p.isRemote && p.alive && p._hostVisErr) {
+        const ve = p._hostVisErr;
+        ve.x *= kHostVis; ve.y *= kHostVis; ve.z *= kHostVis;
+        if (Math.abs(ve.x) < 0.02) ve.x = 0;
+        if (Math.abs(ve.y) < 0.02) ve.y = 0;
+        if (Math.abs(ve.z) < 0.02) ve.z = 0;
+        _visPos.set(p.pos.x + ve.x, p.pos.y + ve.y, p.pos.z + ve.z);
+        vs.pos = _visPos;
+      } else {
+        vs.pos = p.pos;
+      }
+      vs.yaw = p.yaw; vs.pitch = p.pitch;
       vs.speed = p.speed2D(); vs.duck = p.duck; vs.onGround = p.onGround;
       vs.alive = p.alive; vs.fireKick = p.fireKick; vs.flinch = p.flinchT || 0;
       p.model.update(dt, vs);

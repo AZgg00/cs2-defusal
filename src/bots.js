@@ -13,6 +13,10 @@ import { headPos } from './characters.js';
 const DEG = Math.PI / 180;
 const _a = new THREE.Vector3(), _b = new THREE.Vector3();
 const _pEye = new THREE.Vector3(), _pFwd = new THREE.Vector3(), _pHead = new THREE.Vector3(), _pChest = new THREE.Vector3(), _pDir = new THREE.Vector3();
+const _rcOut = { t: 0, box: null, nx: 0, ny: 0, nz: 0 };
+const _rcOut2 = { t: 0, box: null, nx: 0, ny: 0, nz: 0 };
+const rayBlocked = (world, ox, oy, oz, dx, dy, dz, maxT) =>
+  world ? (world.raycastAny ? world.raycastAny(ox, oy, oz, dx, dy, dz, maxT) : !!world.raycast(ox, oy, oz, dx, dy, dz, maxT)) : false;
 
 // 新版沙城（Dust2 / 沙漠灰立体结构）关键战术点位
 const SPOTS = {
@@ -507,7 +511,7 @@ export class BotBrain {
         // 不能穿墙进掩体
         const vx = cx - p.pos.x, vz = cz - p.pos.z;
         const vl = Math.hypot(vx, vz) || 1;
-        if (g.world.raycast(p.pos.x, p.pos.y + 32, p.pos.z, vx / vl, 0, vz / vl, vl)) continue;
+        if (rayBlocked(g.world, p.pos.x, p.pos.y + 32, p.pos.z, vx / vl, 0, vz / vl, vl)) continue;
         // 避开燃烧弹区域
         let inFire = false;
         for (let fi = 0; fi < fires.length; fi++) {
@@ -518,7 +522,7 @@ export class BotBrain {
         // 必须真正遮断威胁者的视线
         const ex = threatPos.x - cx, ey = tEyeY - (candY + 62), ez = threatPos.z - cz;
         const el = Math.hypot(ex, ey, ez) || 1;
-        if (!g.world.raycast(cx, candY + 62, cz, ex / el, ey / el, ez / el, el)) continue;
+        if (!rayBlocked(g.world, cx, candY + 62, cz, ex / el, ey / el, ez / el, el)) continue;
         // 偏好近距侧向/微退掩体
         const perpPref = Math.abs(Math.abs(rel) - Math.PI * 0.5) * 40;
         const score = r + perpPref + (lenT < 260 && Math.abs(rel) > Math.PI * 0.65 ? -20 : 0);
@@ -949,7 +953,7 @@ export class BotBrain {
             this.postFlashSwingUntil = 0;
             moveDir = this.followPath(dt);
           } else {
-            const directBlocked = g.world?.raycast && g.world.raycast(p.pos.x, p.pos.y + 32, p.pos.z, ldx / ld, 0, ldz / ld, Math.min(ld, 180));
+            const directBlocked = rayBlocked(g.world, p.pos.x, p.pos.y + 32, p.pos.z, ldx / ld, 0, ldz / ld, Math.min(ld, 180));
             if (directBlocked) {
               this.setGoal(this.lastSeen.pos.clone(), 'duelPush_' + ((this.lastSeen.pos.x >> 6) | 0) + '_' + ((this.lastSeen.pos.z >> 6) | 0));
               moveDir = this.followPath(dt);
@@ -1184,8 +1188,8 @@ export class BotBrain {
           cmd.side = this._unstickDir;
         }
         // 仅当前方齐腰受阻且头顶空旷，或长时间卡住触发单次 0.25s 短跳脉冲，杜绝卡门原地无限蹦
-        const lowStepHit = g.world.raycast(p.pos.x, p.pos.y + 18, p.pos.z, moveDir.x, 0, moveDir.z, 38)
-          && !g.world.raycast(p.pos.x, p.pos.y + 62, p.pos.z, moveDir.x, 0, moveDir.z, 40);
+        const lowStepHit = rayBlocked(g.world, p.pos.x, p.pos.y + 18, p.pos.z, moveDir.x, 0, moveDir.z, 38)
+          && !rayBlocked(g.world, p.pos.x, p.pos.y + 62, p.pos.z, moveDir.x, 0, moveDir.z, 40);
         if ((lowStepHit && this.stuckT > 0.25 && g.time >= this._hopUntil) ||
             (this.stuckT > 0.9 && this.stuckT < 1.15 && g.time >= this._hopUntil)) {
           this._hopUntil = g.time + 0.65;
@@ -1244,7 +1248,7 @@ export class BotBrain {
       return this._safeStrafeOut;
     }
     const rx = Math.cos(p.yaw) * dirSign, rz = -Math.sin(p.yaw) * dirSign;
-    const res = g.world?.raycast(p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 42) ? -dirSign : dirSign;
+    const res = rayBlocked(g.world, p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 42) ? -dirSign : dirSign;
     this._safeStrafeIn = dirSign;
     this._safeStrafeOut = res;
     this._safeStrafeAt = g.time + 0.10;
@@ -1254,9 +1258,10 @@ export class BotBrain {
   _pickOpenSide(dir) {
     const g = this.game, p = this.p;
     const rx = -dir.z, rz = dir.x;
-    const hL = g.world.raycast(p.pos.x, p.pos.y + 30, p.pos.z, -rx, 0, -rz, 64);
-    const hR = g.world.raycast(p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 64);
-    const dL = hL ? hL.t : 64, dR = hR ? hR.t : 64;
+    const hL = g.world.raycast(p.pos.x, p.pos.y + 30, p.pos.z, -rx, 0, -rz, 64, null, _rcOut);
+    const dL = hL ? hL.t : 64;
+    const hR = g.world.raycast(p.pos.x, p.pos.y + 30, p.pos.z, rx, 0, rz, 64, null, _rcOut2);
+    const dR = hR ? hR.t : 64;
     if (Math.abs(dR - dL) > 6) return dR > dL ? 1 : -1;
     return ((p.id || 0) & 1) ? 1 : -1;
   }
@@ -1265,18 +1270,19 @@ export class BotBrain {
     const g = this.game, p = this.p;
     const oy = p.pos.y + 30;
     const dx = moveDir.x, dz = moveDir.z;
-    const cHit = g.world.raycast(p.pos.x, oy, p.pos.z, dx, 0, dz, 36);
+    const cHit = g.world.raycast(p.pos.x, oy, p.pos.z, dx, 0, dz, 36, null, _rcOut);
+    const cT = cHit ? cHit.t : -1;
     if (!cHit && this.stuckT < 0.2) return;
     const cosA = 0.848, sinA = 0.53; // ~32°
     const lx = dx * cosA + dz * sinA, lz = -dx * sinA + dz * cosA;
     const rx = dx * cosA - dz * sinA, rz = dx * sinA + dz * cosA;
-    const lHit = g.world.raycast(p.pos.x, oy, p.pos.z, lx, 0, lz, 48);
-    const rHit = g.world.raycast(p.pos.x, oy, p.pos.z, rx, 0, rz, 48);
+    const lHit = g.world.raycast(p.pos.x, oy, p.pos.z, lx, 0, lz, 48, null, _rcOut);
     const dL = lHit ? lHit.t : 48;
+    const rHit = g.world.raycast(p.pos.x, oy, p.pos.z, rx, 0, rz, 48, null, _rcOut);
     const dR = rHit ? rHit.t : 48;
-    if (!lHit && !rHit && !cHit) return;
+    if (!lHit && !rHit && cT < 0) return;
     const side = Math.abs(dR - dL) > 4 ? (dR > dL ? 1 : -1) : this._unstickDir;
-    const weight = cHit ? Math.max(0.55, 1 - cHit.t / 36) : 0.45;
+    const weight = cT >= 0 ? Math.max(0.55, 1 - cT / 36) : 0.45;
     // 垂直于 moveDir 的左右方向
     const px = -dz * side, pz = dx * side;
     const nx = dx + px * weight * 1.4, nz = dz + pz * weight * 1.4;
@@ -1397,12 +1403,12 @@ export class BotBrain {
           if (cached && nowT - cached.t < 0.06) {
             wallBlocked = cached.blk;
           } else {
-            wallBlocked = !!g.world.raycast(eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d);
+            wallBlocked = rayBlocked(g.world, eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d);
             if (cached) { cached.t = nowT; cached.blk = wallBlocked; }
             else losCache.set(pairKey, { t: nowT, blk: wallBlocked });
           }
         } else {
-          wallBlocked = !!g.world.raycast(eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d);
+          wallBlocked = rayBlocked(g.world, eye.x, eye.y, eye.z, _pDir.x, _pDir.y, _pDir.z, d);
         }
         if (wallBlocked) continue;
         if (g.smokeBlocks(eye, tp)) continue;
@@ -1740,7 +1746,7 @@ export class BotBrain {
         const eye = p.eyePos(_a);
         const dir = _b.copy(bomb.pos).setY(bomb.pos.y + 15).sub(eye);
         const len = dir.length() || 1; dir.divideScalar(len);
-        if (!g.world.raycast(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, len)) {
+        if (!rayBlocked(g.world, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, len)) {
           this.setGoal(p.pos.clone(), 'campDroppedC4', bomb.pos.clone().setY(this._headY(bomb.pos.x, bomb.pos.z, bomb.pos.y)));
           return;
         }
@@ -1903,7 +1909,7 @@ export function findVisibleCornerEdge(world, eye, targetPos, targetHeadY, opts =
 
   const d3x = dx, d3y = ty - eye.y, d3z = dz;
   const d3 = Math.hypot(d3x, d3y, d3z) || 1;
-  const hit = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, d3x / d3, d3y / d3, d3z / d3, d3) : null;
+  const hit = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, d3x / d3, d3y / d3, d3z / d3, d3, null, _rcOut) : null;
   if (!hit) {
     if (moveDir && !allowBehind && (dx * moveDir.x + dz * moveDir.z) / hDist < 0.05) return null;
     return new THREE.Vector3(targetPos.x, ty, targetPos.z);
@@ -1918,7 +1924,7 @@ export function findVisibleCornerEdge(world, eye, targetPos, targetHeadY, opts =
   const offsets = [8, -8, 16, -16, 25, -25, 35, -35, 46, -46, 58, -58];
   const opensPastWall = (ang, offDeg) => {
     const rx = -Math.sin(ang), rz = -Math.cos(ang);
-    const rh = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, rx, 0, rz, scanLen) : null;
+    const rh = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, rx, 0, rz, scanLen, null, _rcOut2) : null;
     const distAt = rh ? rh.t : scanLen;
     let planeDist = hit.t / Math.max(0.35, Math.cos(offDeg * DEG));
     if (hasWallNormal) {
@@ -1982,7 +1988,7 @@ export function simulateGrenadeArc(world, eye, yaw, pitch, id, strength = 1) {
   const dy0 = Math.sin(tp);
   const dz0 = -Math.cos(yaw) * Math.cos(tp);
 
-  const h0 = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, dx0, dy0, dz0, 18) : null;
+  const h0 = world?.raycast ? world.raycast(eye.x, eye.y, eye.z, dx0, dy0, dz0, 18, null, _rcOut) : null;
   const off0 = h0 ? Math.max(0, h0.t - 4) : 16;
   let px = eye.x + dx0 * off0;
   let py = eye.y + dy0 * off0 - (strength < 0.5 ? 12 : 0);
@@ -2002,7 +2008,7 @@ export function simulateGrenadeArc(world, eye, yaw, pitch, id, strength = 1) {
     if (sp < 0.01) continue;
     const dx = vx / sp, dy = vy / sp, dz = vz / sp;
     const move = sp * dt;
-    const hit = world?.raycast ? world.raycast(px, py, pz, dx, dy, dz, move + 2) : null;
+    const hit = world?.raycast ? world.raycast(px, py, pz, dx, dy, dz, move + 2, null, _rcOut) : null;
     if (hit && hit.t <= move + 2) {
       const adv = Math.max(0, hit.t - 2);
       px += dx * adv; py += dy * adv; pz += dz * adv;
@@ -2073,7 +2079,7 @@ export function planSmartThrow(world, eye, target, id, players = [], thrower = n
             const fy = (sim.endPos.y - qe.y) / (fd || 1);
             const fz = (sim.endPos.z - qe.z) / (fd || 1);
             if (qf.x * fx + qf.y * fy + qf.z * fz > 0.35) {
-              if (!world?.raycast || !world.raycast(qe.x, qe.y, qe.z, fx, fy, fz, fd)) {
+              if (!rayBlocked(world, qe.x, qe.y, qe.z, fx, fy, fz, fd)) {
                 hitsAlly = true; break;
               }
             }

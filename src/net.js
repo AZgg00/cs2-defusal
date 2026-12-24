@@ -1182,6 +1182,13 @@ export class MultiplayerManager {
     this._snapInterval = 1 / 60;
     this._snapJitter = 0.005;
     this._snapJitterPeak = 0.008;
+    this._jitRing = new Float32Array(8);
+    this._jitHead = 0;
+    this._jitCount = 0;
+    this._jitTmp = new Float32Array(8);
+    this._snapBombRow = ['', 0, 0, 0, '', 0, 0];
+    this._snapPkt = { t: 's', v: 2, q: 0, tm: 0, rnd: 1, ph: 'live', frz: 0, pt: 0, rc: 0, b: this._snapBombRow, p: [] };
+    this._idleRemoteCmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
     this._extrapBoost = 0;
     this._extrapRate = 0;
     this.extrapPct = 0;
@@ -3116,6 +3123,9 @@ export class MultiplayerManager {
     this._snapInterval = 1 / 60;
     this._snapJitter = 0.005;
     this._snapJitterPeak = 0.008;
+    this._jitHead = 0;
+    this._jitCount = 0;
+    this._jitRing.fill(0);
     this._extrapBoost = 0;
     this._extrapRate = 0;
     this.extrapPct = 0;
@@ -3440,11 +3450,13 @@ export class MultiplayerManager {
     this._metaDirty = true;
   }
 
-  // ---------------- Host 端：消费客机输入与离散动作 ----------------
+  // ---------------- Host 端：消费客机输入与离散动作（零分配对象复用） ----------------
   consumeRemoteCmd(p) {
     const st = this.remoteInputs.get(p.peerId);
     if (!st || !st.pkt) {
-      return { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: p.yaw, pitch: p.pitch, attack: false, attack2: false, reload: false, use: false };
+      const idle = this._idleRemoteCmd;
+      idle.yaw = p.yaw; idle.pitch = p.pitch;
+      return idle;
     }
     const m = st.pkt;
     const freshPos = !!(st.lastSeq && st.lastSeq !== p._lastConsumedSeq);
@@ -3465,27 +3477,32 @@ export class MultiplayerManager {
       jump = true;
       st.jPulse--;
     }
-    return {
-      forward: m.f || 0,
-      side: m.s || 0,
-      jump,
-      duck: !!m.d,
-      walk: !!m.w,
-      yaw: typeof m.yaw === 'number' ? m.yaw : p.yaw,
-      pitch: typeof m.pitch === 'number' ? m.pitch : p.pitch,
-      attack,
-      attack2,
-      reload: !!m.r,
-      use: !!m.u,
-      hasPos: typeof m.px === 'number' && typeof m.py === 'number' && typeof m.pz === 'number',
-      freshPos,
-      px: m.px, py: m.py, pz: m.pz,
-      vx: m.vx || 0, vy: m.vy || 0, vz: m.vz || 0,
-      dk: typeof m.dk === 'number' ? m.dk : (m.d ? 1 : 0),
-      gn: m.gn !== undefined ? !!m.gn : true,
-      rnd: m.rnd,
-      spn: m.spn,
-    };
+    const out = st.cmdOut || (st.cmdOut = {
+      forward: 0, side: 0, jump: false, duck: false, walk: false,
+      yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false,
+      hasPos: false, freshPos: false, px: 0, py: 0, pz: 0, vx: 0, vy: 0, vz: 0,
+      dk: 0, gn: true, rnd: 0, spn: 0,
+    });
+    out.forward = m.f || 0;
+    out.side = m.s || 0;
+    out.jump = jump;
+    out.duck = !!m.d;
+    out.walk = !!m.w;
+    out.yaw = typeof m.yaw === 'number' ? m.yaw : p.yaw;
+    out.pitch = typeof m.pitch === 'number' ? m.pitch : p.pitch;
+    out.attack = attack;
+    out.attack2 = attack2;
+    out.reload = !!m.r;
+    out.use = !!m.u;
+    out.hasPos = typeof m.px === 'number' && typeof m.py === 'number' && typeof m.pz === 'number';
+    out.freshPos = freshPos;
+    out.px = m.px; out.py = m.py; out.pz = m.pz;
+    out.vx = m.vx || 0; out.vy = m.vy || 0; out.vz = m.vz || 0;
+    out.dk = typeof m.dk === 'number' ? m.dk : (m.d ? 1 : 0);
+    out.gn = m.gn !== undefined ? !!m.gn : true;
+    out.rnd = m.rnd;
+    out.spn = m.spn;
+    return out;
   }
 
   _handleRemoteActionOnHost(peerId, act) {
@@ -3603,52 +3620,66 @@ export class MultiplayerManager {
     }, false);
   }
 
-  // 紧凑 v2 单 MTU (<1000B 满编 5v5) 无阻塞 UDP 快照
+  // 紧凑 v2 单 MTU (<1000B 满编 5v5) 无阻塞 UDP 快照（复用包对象与行数组降 GC）
   _broadcastFastSnapshot() {
     const g = this.game;
-    const pArr = g.players.map(p => {
+    const pArr = this._snapPkt.p;
+    pArr.length = 0;
+    const players = g.players;
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
       const slotIdx = Math.max(0, SLOT_LIST.indexOf(p.slot || 'secondary'));
       const forceRec = p._forceReconcile ? 1024 : 0;
       if (p._forceReconcile) p._forceReconcile = false;
       const spnBits = ((p._spawnSeq || 0) & 15) << 12;
       const flg = (p.alive ? 1 : 0) | (p.helmet ? 2 : 0) | (p.defuser ? 4 : 0) | (p.onGround ? 8 : 0) | (p.inv.c4 ? 16 : 0) | ((slotIdx & 7) << 5) | (((p.zoom || 0) & 3) << 8) | forceRec | 2048 | spnBits;
       const ack = p.isRemote ? (p._ackedCmdSeq || 0) : 0;
-      if (!p.alive) return [p.id, flg, 0, p.money, ack];
+      if (!p.alive) {
+        const dr = p._snapDeadRow || (p._snapDeadRow = [0, 0, 0, 0, 0]);
+        dr[0] = p.id; dr[1] = flg; dr[2] = 0; dr[3] = p.money; dr[4] = ack;
+        pArr.push(dr);
+        continue;
+      }
       const priIdx = p.inv.primary ? (WEAP_IDX.get(p.inv.primary.id) || 0) : 0;
       const secIdx = p.inv.secondary ? (WEAP_IDX.get(p.inv.secondary.id) || 0) : 0;
       const rel = p.reloadUntil > g.time ? Math.round((p.reloadUntil - g.time) * 100) / 100 : 0;
       const fls = p.flashUntil > g.time ? Math.round((p.flashUntil - g.time) * 100) / 100 : 0;
       const fld = fls > 0 ? Math.round((p.flashDur || 0) * 100) / 100 : 0;
       const pt = Math.round(p.plantT * 100) / 100, dt2 = Math.round(p.defuseT * 100) / 100;
-      const row = [
-        p.id, flg, p.health, p.armor, p.money,
-        Math.round(p.pos.x * 10) / 10, Math.round(p.pos.y * 10) / 10, Math.round(p.pos.z * 10) / 10,
-        Math.round(p.vel.x), Math.round(p.vel.y), Math.round(p.vel.z),
-        Math.round(p.yaw * 1000) / 1000, Math.round(p.pitch * 1000) / 1000, Math.round(p.duck * 100) / 100,
-        priIdx, p.inv.primary ? p.inv.primary.mag : 0, p.inv.primary ? p.inv.primary.reserve : 0,
-        secIdx, p.inv.secondary ? p.inv.secondary.mag : 0, p.inv.secondary ? p.inv.secondary.reserve : 0,
-        ack,
-      ];
-      if (pt || dt2 || rel || fls) row.push(pt, dt2, rel, fls, fld);
-      return row;
-    });
+      const row = p._snapRow || (p._snapRow = new Array(21));
+      row[0] = p.id; row[1] = flg; row[2] = p.health; row[3] = p.armor; row[4] = p.money;
+      row[5] = Math.round(p.pos.x * 10) / 10; row[6] = Math.round(p.pos.y * 10) / 10; row[7] = Math.round(p.pos.z * 10) / 10;
+      row[8] = Math.round(p.vel.x); row[9] = Math.round(p.vel.y); row[10] = Math.round(p.vel.z);
+      row[11] = Math.round(p.yaw * 1000) / 1000; row[12] = Math.round(p.pitch * 1000) / 1000; row[13] = Math.round(p.duck * 100) / 100;
+      row[14] = priIdx; row[15] = p.inv.primary ? p.inv.primary.mag : 0; row[16] = p.inv.primary ? p.inv.primary.reserve : 0;
+      row[17] = secIdx; row[18] = p.inv.secondary ? p.inv.secondary.mag : 0; row[19] = p.inv.secondary ? p.inv.secondary.reserve : 0;
+      row[20] = ack;
+      if (pt || dt2 || rel || fls) {
+        row.length = 26;
+        row[21] = pt; row[22] = dt2; row[23] = rel; row[24] = fls; row[25] = fld;
+      } else {
+        row.length = 21;
+      }
+      pArr.push(row);
+    }
     const b = g.bomb;
-    const bomb = [b.state, Math.round(b.pos.x * 10) / 10, Math.round(b.pos.y * 10) / 10, Math.round(b.pos.z * 10) / 10, b.site || '', Math.round(b.timer * 100) / 100, b.carrier?.id || 0];
-    const pkt = {
-      t: 's',
-      v: 2,
-      q: ++this._snapSeq,
-      tm: Math.round(g.time * 1000) / 1000,
-      rnd: g.round,
-      ph: g.phase,
-      frz: g.freeze ? 1 : 0,
-      pt: Math.round(g.phaseT * 100) / 100,
-      rc: Math.round(g.roundClock * 100) / 100,
-      b: bomb,
-      p: pArr,
-    };
+    const bomb = this._snapBombRow;
+    bomb[0] = b.state;
+    bomb[1] = Math.round(b.pos.x * 10) / 10; bomb[2] = Math.round(b.pos.y * 10) / 10; bomb[3] = Math.round(b.pos.z * 10) / 10;
+    bomb[4] = b.site || ''; bomb[5] = Math.round(b.timer * 100) / 100; bomb[6] = b.carrier?.id || 0;
+    const pkt = this._snapPkt;
+    pkt.q = ++this._snapSeq;
+    pkt.tm = Math.round(g.time * 1000) / 1000;
+    pkt.rnd = g.round;
+    pkt.ph = g.phase;
+    pkt.frz = g.freeze ? 1 : 0;
+    pkt.pt = Math.round(g.phaseT * 100) / 100;
+    pkt.rc = Math.round(g.roundClock * 100) / 100;
+    pkt.b = bomb;
     if (g.grenades.list.length) {
       pkt.fly = g.grenades.list.map((n, idx) => [idx + '_' + n.id, n.id, Math.round(n.pos.x * 10) / 10, Math.round(n.pos.y * 10) / 10, Math.round(n.pos.z * 10) / 10]);
+    } else if ('fly' in pkt) {
+      delete pkt.fly;
     }
 
     this.send(pkt, true); // preferUdp = true!
@@ -3802,6 +3833,10 @@ export class MultiplayerManager {
     // 非对称时钟滤波 + 到达抖动估计（绝不硬覆盖 g.time，消除网络抖动导致的时钟倒跳与开火预测卡顿）
     const nowSec = nowMs * 0.001;
     const srvT = s.tm;
+    if (roundChanged) {
+      this._jitHead = 0;
+      this._jitCount = 0;
+    }
     if (this._lastSnapRecvMs > 0 && !roundChanged && srvT > this._lastSnapSrvT) {
       const realGap = Math.max(0.002, Math.min(0.25, (nowMs - this._lastSnapRecvMs) * 0.001));
       const srvGap = srvT - this._lastSnapSrvT;
@@ -3810,8 +3845,19 @@ export class MultiplayerManager {
         this.snapHz = this._snapInterval > 0.002 ? Math.round(1 / this._snapInterval) : 0;
         const jit = Math.abs(realGap - srvGap);
         this._snapJitter = this._snapJitter * 0.86 + jit * 0.14;
-        if (jit > this._snapJitterPeak) this._snapJitterPeak = this._snapJitterPeak * 0.5 + jit * 0.5;
-        else this._snapJitterPeak = this._snapJitterPeak * 0.975 + jit * 0.025;
+        // 抗毛刺截尾抖动峰：滑窗 8 帧取次大值，过滤孤立单包 Wi-Fi 尖峰，连续 2 包抖动则快速响应
+        this._jitRing[this._jitHead] = jit;
+        this._jitHead = (this._jitHead + 1) & 7;
+        if (this._jitCount < 8) this._jitCount++;
+        let max1 = 0, max2 = 0;
+        for (let ji = 0; ji < this._jitCount; ji++) {
+          const v = this._jitRing[ji];
+          if (v > max1) { max2 = max1; max1 = v; }
+          else if (v > max2) { max2 = v; }
+        }
+        const trimmed = this._jitCount >= 4 ? max2 : max1;
+        if (trimmed > this._snapJitterPeak) this._snapJitterPeak = this._snapJitterPeak * 0.65 + trimmed * 0.35;
+        else this._snapJitterPeak = this._snapJitterPeak * 0.975 + trimmed * 0.025;
       }
     }
     this._lastSnapRecvMs = nowMs;

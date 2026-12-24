@@ -61,12 +61,14 @@ export class World {
     return out;
   }
 
-  // 射线检测：2D 网格 DDA 步进 + 预计算方向倒数 + 命中墙壁即刻提前终止
-  raycast(ox, oy, oz, dx, dy, dz, maxT, ignore = null) {
+  // 射线检测：2D 网格 DDA 步进 + Y 轴早剪 + 预计算方向倒数 + 可选复用 out 零分配输出
+  raycast(ox, oy, oz, dx, dy, dz, maxT, ignore = null, out = null) {
     const c = this.cell;
     let cx = Math.floor(ox / c), cz = Math.floor(oz / c);
-    const ex = ox + dx * maxT, ez = oz + dz * maxT;
+    const ex = ox + dx * maxT, ey = oy + dy * maxT, ez = oz + dz * maxT;
     const endCx = Math.floor(ex / c), endCz = Math.floor(ez / c);
+    const rMinY = oy < ey ? oy : ey;
+    const rMaxY = oy > ey ? oy : ey;
     const ix = Math.abs(dx) < 1e-9 ? 0 : 1 / dx;
     const iy = Math.abs(dy) < 1e-9 ? 0 : 1 / dy;
     const iz = Math.abs(dz) < 1e-9 ? 0 : 1 / dz;
@@ -86,12 +88,15 @@ export class World {
             if (b.stamp === s) continue;
             b.stamp = s;
             if (b === ignore || b.noRay) continue;
+            if (b.max[1] < rMinY || b.min[1] > rMaxY) continue;
             const r = rayBoxInv(ox, oy, oz, ix, iy, iz, b.min, b.max, best);
             if (r !== null && r.t < best) { best = r.t; hit = b; nx = r.nx; ny = r.ny; nz = r.nz; }
           }
         }
       }
-      return hit ? { t: best, box: hit, nx, ny, nz } : null;
+      if (!hit) return null;
+      if (out) { out.t = best; out.box = hit; out.nx = nx; out.ny = ny; out.nz = nz; return out; }
+      return { t: best, box: hit, nx, ny, nz };
     }
 
     // 长距离射线：Amanatides & Woo 2D DDA 沿射线穿过的格子精确步进
@@ -114,6 +119,7 @@ export class World {
           if (b.stamp === s) continue;
           b.stamp = s;
           if (b === ignore || b.noRay) continue;
+          if (b.max[1] < rMinY || b.min[1] > rMaxY) continue;
           const r = rayBoxInv(ox, oy, oz, ix, iy, iz, b.min, b.max, best);
           if (r !== null && r.t < best) { best = r.t; hit = b; nx = r.nx; ny = r.ny; nz = r.nz; }
         }
@@ -125,7 +131,72 @@ export class World {
         tEnter = tMaxZ; tMaxZ += tDeltaZ; cz += stepZ;
       }
     }
-    return hit ? { t: best, box: hit, nx, ny, nz } : null;
+    if (!hit) return null;
+    if (out) { out.t = best; out.box = hit; out.nx = nx; out.ny = ny; out.nz = nz; return out; }
+    return { t: best, box: hit, nx, ny, nz };
+  }
+
+  // 纯遮挡测试：命中任意盒子立即早退，零对象分配（供视线、AI 感知、头顶标识等高频判定）
+  raycastAny(ox, oy, oz, dx, dy, dz, maxT, ignore = null) {
+    const c = this.cell;
+    let cx = Math.floor(ox / c), cz = Math.floor(oz / c);
+    const ex = ox + dx * maxT, ey = oy + dy * maxT, ez = oz + dz * maxT;
+    const endCx = Math.floor(ex / c), endCz = Math.floor(ez / c);
+    const rMinY = oy < ey ? oy : ey;
+    const rMaxY = oy > ey ? oy : ey;
+    const ix = Math.abs(dx) < 1e-9 ? 0 : 1 / dx;
+    const iy = Math.abs(dy) < 1e-9 ? 0 : 1 / dy;
+    const iz = Math.abs(dz) < 1e-9 ? 0 : 1 / dz;
+    const s = ++this.stamp;
+
+    if (Math.abs(endCx - cx) <= 1 && Math.abs(endCz - cz) <= 1) {
+      const x0 = Math.min(cx, endCx), x1 = Math.max(cx, endCx);
+      const z0 = Math.min(cz, endCz), z1 = Math.max(cz, endCz);
+      for (let x = x0; x <= x1; x++) {
+        for (let z = z0; z <= z1; z++) {
+          const arr = this._getCell(x, z);
+          if (!arr) continue;
+          for (let i = 0; i < arr.length; i++) {
+            const b = arr[i];
+            if (b.stamp === s) continue;
+            b.stamp = s;
+            if (b === ignore || b.noRay) continue;
+            if (b.max[1] < rMinY || b.min[1] > rMaxY) continue;
+            const r = rayBoxInv(ox, oy, oz, ix, iy, iz, b.min, b.max, maxT);
+            if (r !== null && r.t < maxT) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    const stepX = dx > 1e-9 ? 1 : dx < -1e-9 ? -1 : 0;
+    const stepZ = dz > 1e-9 ? 1 : dz < -1e-9 ? -1 : 0;
+    const tDeltaX = stepX !== 0 ? Math.abs(c * ix) : Infinity;
+    const tDeltaZ = stepZ !== 0 ? Math.abs(c * iz) : Infinity;
+    let tMaxX = stepX > 0 ? ((cx + 1) * c - ox) * ix : stepX < 0 ? (cx * c - ox) * ix : Infinity;
+    let tMaxZ = stepZ > 0 ? ((cz + 1) * c - oz) * iz : stepZ < 0 ? (cz * c - oz) * iz : Infinity;
+    const rawSteps = Math.abs(endCx - cx) + Math.abs(endCz - cz) + 3;
+    const maxSteps = Number.isFinite(rawSteps) ? Math.min(256, rawSteps) : 0;
+
+    for (let step = 0; step < maxSteps; step++) {
+      const arr = this._getCell(cx, cz);
+      if (arr) {
+        for (let i = 0; i < arr.length; i++) {
+          const b = arr[i];
+          if (b.stamp === s) continue;
+          b.stamp = s;
+          if (b === ignore || b.noRay) continue;
+          if (b.max[1] < rMinY || b.min[1] > rMaxY) continue;
+          const r = rayBoxInv(ox, oy, oz, ix, iy, iz, b.min, b.max, maxT);
+          if (r !== null && r.t < maxT) return true;
+        }
+      }
+      if (cx === endCx && cz === endCz) break;
+      if (tMaxX < tMaxZ) { tMaxX += tDeltaX; cx += stepX; }
+      else { tMaxZ += tDeltaZ; cz += stepZ; }
+    }
+    return false;
   }
 
   // 胶囊近似为 AABB 的扫掠检测（扫掠包围盒早剪 + 预计算倒数 + Minkowski 展开）

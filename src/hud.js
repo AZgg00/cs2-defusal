@@ -534,9 +534,9 @@ export class HUD {
     let gap = s.gap + 4;
     if (s.dynamic && view.spread) gap += Math.min(40, Math.round(view.spread * 260 * 2) / 2);
     if (c === this.el?.crossCtx?.canvas) {
-      const ck = `${show ? 1 : 0}|${sniper ? 1 : 0}|${gap}|${s.color}|${s.size}|${s.thickness}|${s.outline ? 1 : 0}|${s.dot ? 1 : 0}|${s.tStyle ? 1 : 0}`;
-      if (this._crossKey === ck) return;
-      this._crossKey = ck;
+      const chFlags = (s.outline ? 1 : 0) | (s.dot ? 2 : 0) | (s.tStyle ? 4 : 0) | (show ? 8 : 0) | (sniper ? 16 : 0);
+      if (this._ckFlags === chFlags && this._ckGap === gap && this._ckColor === s.color && this._ckSize === s.size && this._ckThick === th) return;
+      this._ckFlags = chFlags; this._ckGap = gap; this._ckColor = s.color; this._ckSize = s.size; this._ckThick = th;
     }
     const ctx = c === this.el?.crossCtx?.canvas ? this.el.crossCtx : c.getContext('2d');
     ctx.clearRect(0, 0, c.width, c.height);

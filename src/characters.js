@@ -259,7 +259,7 @@ export class ClassicCharacterModel {
       this.body.rotation.x = -e * Math.PI / 2 * this.deathDir;
       this.body.position.y = -e * 3;
       this.body.position.z = e * 6 * this.deathDir;
-      this.legs.forEach((l, i) => { l.hip.rotation.x = e * 0.3 * (i ? 1 : -1); l.knee.rotation.x = e * 0.5; });
+      for (let i = 0; i < 2; i++) { const l = this.legs[i]; l.hip.rotation.x = e * 0.3 * (i ? 1 : -1); l.knee.rotation.x = e * 0.5; }
       this.armR.rotation.x = -e * 2.4; this.armL.rotation.x = -e * 2.0;
       this.neck.rotation.x = e * 0.4;
       return;
@@ -275,16 +275,17 @@ export class ClassicCharacterModel {
     const swing = moving ? Math.sin(this.walkPhase) * Math.min(1, sp / 200) * 0.7 : 0;
     const duck = s.duck;
     const thighA = duck * 1.15, kneeA = duck * 2.0;
-    this.legs.forEach((l, i) => {
+    for (let i = 0; i < 2; i++) {
+      const l = this.legs[i];
       const sgn = i ? 1 : -1;
       l.hip.rotation.x = -thighA + swing * sgn * (1 - duck * 0.6);
       l.knee.rotation.x = kneeA + Math.max(0, -swing * sgn) * 0.8;
       l.hip.position.y = 36 - duck * 18;
-    });
+    }
     this.torso.position.y = 36 - duck * 18;
     const fl = s.flinch || 0;
     this.torso.rotation.x = duck * 0.18 - fl * 0.22;
-    if (!s.onGround) { this.legs.forEach(l => { l.hip.rotation.x -= 0.4; l.knee.rotation.x += 0.7; }); }
+    if (!s.onGround) { for (let i = 0; i < 2; i++) { const l = this.legs[i]; l.hip.rotation.x -= 0.4; l.knee.rotation.x += 0.7; } }
     const pitch = s.pitch;
     this.armR.rotation.x = -1.25 - pitch * 0.9; this.armR.rotation.z = 0.15;
     this.foreR.rotation.x = -0.25;
@@ -711,7 +712,7 @@ export class RealisticCharacterModel {
       this.body.position.y = -e * 3.2;
       this.body.position.z = e * 6.5 * this.deathDir;
       this.torso.rotation.set(e * 0.15, -0.18 * (1 - e), 0);
-      this.legs.forEach((l, i) => { l.hip.rotation.x = e * 0.35 * (i ? 1 : -1); l.knee.rotation.x = e * 0.58; });
+      for (let i = 0; i < 2; i++) { const l = this.legs[i]; l.hip.rotation.x = e * 0.35 * (i ? 1 : -1); l.knee.rotation.x = e * 0.58; }
       this.armR.rotation.set(-e * 2.2, 0, 0.35 * e);
       this.armL.rotation.set(-e * 1.9, 0, -0.35 * e);
       this.neck.rotation.set(e * 0.42, 0, 0);
@@ -735,7 +736,8 @@ export class RealisticCharacterModel {
 
     // 真实人类跑步/蹲伏步态：支撑腿微屈缓冲、迈步腿自然提膝、骨盆上下起伏
     const thighA = 0.05 + duck * 1.12, kneeA = 0.10 + duck * 1.95;
-    this.legs.forEach((l, i) => {
+    for (let i = 0; i < 2; i++) {
+      const l = this.legs[i];
       const sgn = i ? 1 : -1;
       const stepSin = Math.sin(ph + (i ? 0 : Math.PI));
       const lift = moving ? Math.max(0, -Math.cos(ph + (i ? 0 : Math.PI))) * runAmt * 0.92 : 0;
@@ -743,7 +745,7 @@ export class RealisticCharacterModel {
       l.hip.rotation.z = sgn * (0.025 + duck * 0.04);
       l.knee.rotation.x = kneeA + lift;
       l.hip.position.y = 35.5 - duck * 17.8 + bounce;
-    });
+    }
 
     // 真实战术侧身抵肩姿态（Bladed Stance）：胸廓微侧 14°、头部反向回正贴腮瞄准、呼吸微动
     const bladeYaw = this.isKnife ? -0.34 : -0.24;
@@ -754,7 +756,7 @@ export class RealisticCharacterModel {
     this.torso.rotation.z = swing * 0.035;
 
     if (!s.onGround) {
-      this.legs.forEach((l, i) => { l.hip.rotation.x -= 0.42 + (i ? 0.1 : -0.1); l.knee.rotation.x += 0.78; });
+      for (let i = 0; i < 2; i++) { const l = this.legs[i]; l.hip.rotation.x -= 0.42 + (i ? 0.1 : -0.1); l.knee.rotation.x += 0.78; }
     }
 
     const pitch = s.pitch;

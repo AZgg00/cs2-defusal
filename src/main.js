@@ -2605,7 +2605,7 @@ function updateAllyMarkers(dt) {
     } else if (doLos) {
       const dx = p.pos.x - _amEye.x, dy = p.pos.y + p.eye - _amEye.y, dz = p.pos.z - _amEye.z;
       const dl = Math.hypot(dx, dy, dz) || 1;
-      el._los = !world.raycast(_amEye.x, _amEye.y, _amEye.z, dx / dl, dy / dl, dz / dl, dl) && !game.smokeBlocks(_amEye, _sTp.set(p.pos.x, p.pos.y + p.eye, p.pos.z));
+      el._los = !world.raycastAny(_amEye.x, _amEye.y, _amEye.z, dx / dl, dy / dl, dz / dl, dl) && !game.smokeBlocks(_amEye, _sTp.set(p.pos.x, p.pos.y + p.eye, p.pos.z));
     }
     const cls = `ally-mk ${p.team.toLowerCase()}${xrayOn ? ' named xray' : (el._los && dist < 2200 ? ' named' : '')}${p.inv.c4 ? ' c4' : ''}`;
     if (cls !== el._cls) { el._cls = cls; el.className = cls; }
@@ -2818,7 +2818,7 @@ function updateSpotting(dt) {
     if (dist < 1e-3) continue;
     _sDir.divideScalar(dist);
     if (_sDir.dot(_sFwd) < 0.5) continue;
-    if (world.raycast(_sEye.x, _sEye.y, _sEye.z, _sDir.x, _sDir.y, _sDir.z, dist)) continue;
+    if (world.raycastAny(_sEye.x, _sEye.y, _sEye.z, _sDir.x, _sDir.y, _sDir.z, dist)) continue;
     if (game.smokeBlocks(_sEye, _sTp)) continue;
     (p.spottedBy || (p.spottedBy = {}))[me.team] = game.time + 1.2;
   }
@@ -2830,6 +2830,7 @@ let avgWorkMs = 1.5, avgFrameMs = 8.33, lastShadowAt = 0, rafPeakHz = 0;
 let lastRenderStepAt = performance.now(), lastSimStepAt = performance.now();
 const FRAME_RING_CAP = 180;
 const frameMsRing = new Float32Array(FRAME_RING_CAP);
+const frameMsSortBuf = new Float32Array(FRAME_RING_CAP);
 let frameMsHead = 0, frameMsCount = 0, lastCurFps = 0, lastP95FrameMs = 8.3, lastHitchRatePct = 0;
 let lastPlayAvgFrameMs = 0, lastPlayWorkMs = 0, lastPlayPresentHz = 0;
 const vsyncDtState = { err: 0 };
@@ -2841,15 +2842,15 @@ function computeFrameStats() {
     ? Math.max(60, rafPeakHz || rafNativeHz || 60)
     : Math.max(60, isNativeApp() ? nativeMaxHz : (rafNativeHz || 60));
   if (frameMsCount < 5) return { p95FrameMs: lastPlayAvgFrameMs || avgFrameMs, hitchRatePct: 0, refHz };
-  const arr = [];
-  for (let i = 0; i < frameMsCount; i++) arr.push(frameMsRing[i]);
-  arr.sort((a, b) => a - b);
-  const p95 = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.95))];
+  const view = frameMsSortBuf.subarray(0, frameMsCount);
+  view.set(frameMsRing.subarray(0, frameMsCount));
+  view.sort();
+  const p95 = view[Math.min(frameMsCount - 1, Math.floor(frameMsCount * 0.95))];
   const budgetMs = 1000 / Math.min(120, refHz);
   const hitchTh = refHz >= 88 ? Math.max(14.5, budgetMs * 1.72) : Math.max(28, budgetMs * 1.75);
   let hitches = 0;
-  for (let i = 0; i < arr.length; i++) if (arr[i] >= hitchTh) hitches++;
-  return { p95FrameMs: +p95.toFixed(1), hitchRatePct: +((hitches / arr.length) * 100).toFixed(1), refHz };
+  for (let i = 0; i < frameMsCount; i++) if (view[i] >= hitchTh) hitches++;
+  return { p95FrameMs: +p95.toFixed(1), hitchRatePct: +((hitches / frameMsCount) * 100).toFixed(1), refHz };
 }
 
 function getLagDiagnosis() {
