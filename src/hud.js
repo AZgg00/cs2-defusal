@@ -533,6 +533,7 @@ export class HUD {
     const sniper = !!(w && w.scoped && target.zoom === 0 && !s.sniperCross);
     let gap = s.gap + 4;
     if (s.dynamic && view.spread) gap += Math.min(40, Math.round(view.spread * 260 * 2) / 2);
+    const len = s.size * 2, th = s.thickness;
     if (c === this.el?.crossCtx?.canvas) {
       const chFlags = (s.outline ? 1 : 0) | (s.dot ? 2 : 0) | (s.tStyle ? 4 : 0) | (show ? 8 : 0) | (sniper ? 16 : 0);
       if (this._ckFlags === chFlags && this._ckGap === gap && this._ckColor === s.color && this._ckSize === s.size && this._ckThick === th) return;
@@ -542,7 +543,6 @@ export class HUD {
     ctx.clearRect(0, 0, c.width, c.height);
     if (!show) return;
     if (sniper) { ctx.fillStyle = s.color; ctx.fillRect(39, 39, 2, 2); return; }
-    const len = s.size * 2, th = s.thickness;
     const cx = 40, cy = 40;
     const rect = (x, y, ww, hh) => {
       if (s.outline) { ctx.fillStyle = 'rgba(0,0,0,0.9)'; ctx.fillRect(x - 1, y - 1, ww + 2, hh + 2); }

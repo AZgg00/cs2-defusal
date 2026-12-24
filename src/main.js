@@ -3146,10 +3146,13 @@ function startRafProbe() {
   rafProbeId = requestAnimationFrame(probe);
 }
 
+let _renderErrorCount = 0, _lastRenderError = '';
 function safeRenderStep(now) {
   try {
     renderStep(now);
   } catch (err) {
+    _renderErrorCount++;
+    _lastRenderError = String(err?.message || err);
     console.error('[DEFUSAL] renderStep error:', err);
   }
 }
@@ -3397,6 +3400,7 @@ window.__perf = () => {
     geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
     snapHz: netMgr.snapHz || 0, interpMs: Math.round((netMgr.interpDelay || 0) * 1000), extrapPct: netMgr.extrapPct || 0,
     hasNativeBridge: Boolean(window.__nativeHost?.netBridge?.directTurnPort),
+    renderErrors: _renderErrorCount, lastRenderError: _lastRenderError,
     diagCode: diag.code, diagTitle: diag.title,
   };
 };
