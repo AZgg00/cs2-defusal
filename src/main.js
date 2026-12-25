@@ -1145,16 +1145,21 @@ function teamMenu() {
     const entryCards = isAim
       ? `<div class="team-card ct" data-t="RAND" style="flex:1.6"><h3>⚔️ 随机分边 · 立即开始 1v1</h3><p>自动随机分配红蓝出生边 · 不换边<br>无经济系统 · 每回合按已选武器池对称发枪</p></div>
          <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观人机对枪演练<br>第一 / 第三人称与自由视角</p></div>`
-      : `<div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
-         <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
-         <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>`;
+      : mapId === 'mirage'
+        ? `<div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>售票亭 · VIP 窗口 · 跳台 · 超市<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
+           <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>A二楼 / A坡 / B二楼 / 下水道 / B小过街<br>多路夹击安放 C4 · 默认 Glock-18</p></div>
+           <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>`
+        : `<div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
+           <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
+           <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>`;
     const m = showMenu(`
       <div class="panel" style="width:min(820px,94vw)">
         <div class="panel-head"><h2>单机 / 自定义人机比赛</h2><button type="button" class="btn btn-back-top" id="b-back-top">← 返回</button></div>
-        <div class="sub">${isAim ? '地图：红线 (aim_redline) · CS2 1v1 对称爆头掩体 / 无经济 / 不换边 / 随机分边' : '地图：沙城（A门 · A大坑 · A包斜坡 · A小高架桥 + 警家在桥下）'} · 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
+        <div class="sub">地图：${MAPS[mapId]?.name || mapId} · ${MAPS[mapId]?.desc || ''} · 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
         <div class="row" style="margin-top:12px"><label>选择地图</label><div class="seg" id="smap">
-          <button type="button" data-map="sandline" class="${mapId === 'sandline' ? 'on' : ''}">🏜 沙城 (Dust2 爆破)</button>
-          <button type="button" data-map="redline" class="${mapId === 'redline' ? 'on' : ''}">🔴 红线 (1v1 单挑)</button>
+          <button type="button" data-map="sandline" class="${mapId === 'sandline' ? 'on' : ''}">🏜 沙城 (Dust2)</button>
+          <button type="button" data-map="mirage" class="${mapId === 'mirage' ? 'on' : ''}">🕌 荒漠迷城 (Mirage)</button>
+          <button type="button" data-map="redline" class="${mapId === 'redline' ? 'on' : ''}">🔴 红线 (1v1)</button>
         </div></div>
         <div class="mp-modes" style="margin-top:12px">
           ${[
@@ -1729,7 +1734,8 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
             <h3><span>1. 对战模式与人机编队</span><small style="color:#aaa;font-weight:500">${isHost ? '你是房主，可自由配置' : '等待房主配置或直接选边'}</small></h3>
             <div class="row" style="margin:0 0 10px"><label style="width:72px">对战地图</label>
               <div class="seg" id="mp-map">
-                <button type="button" data-map="sandline" class="${(cfg.mapId || 'sandline') === 'sandline' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🏜 沙城 (爆破)</button>
+                <button type="button" data-map="sandline" class="${(cfg.mapId || 'sandline') === 'sandline' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🏜 沙城</button>
+                <button type="button" data-map="mirage" class="${cfg.mapId === 'mirage' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🕌 迷城 (Mirage)</button>
                 <button type="button" data-map="redline" class="${cfg.mapId === 'redline' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🔴 红线 (1v1)</button>
               </div>
             </div>
@@ -1860,7 +1866,7 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
     m.querySelectorAll('#mp-map button').forEach(b => b.onclick = () => {
       const next = b.dataset.map;
       if (next === 'redline') netMgr.setConfig({ mapId: 'redline', mode: '1v1', winRounds: settings.aimWinRounds || 9, aimWeapons: normalizeAimWeapons(settings.aimWeapons) });
-      else netMgr.setConfig({ mapId: 'sandline' });
+      else netMgr.setConfig({ mapId: next });
     });
     m.querySelectorAll('.mp-mode').forEach(b => b.onclick = () => netMgr.setConfig({ mode: b.dataset.mm }));
     m.querySelectorAll('.mp-tjoin').forEach(b => b.onclick = () => netMgr.setTeam(b.dataset.jt));

@@ -11,11 +11,13 @@
 // ======================================================================
 import * as THREE from 'three';
 import { getMaterials, siteDecal, grimeDecal, posterDecal } from './textures.js';
+import { defineMirage, buildMirage, renderMirageRadar } from './map_mirage.js';
 
 export const C = 64;
 export const W = 72, H = 72;
 export const MAPS = {
   sandline: { id: 'sandline', name: '沙城 (Dust2)', short: '沙城', mode: 'defusal', W: 72, H: 72, desc: '经典三路立体爆破图 · A门/大坑/A小桥/暗道/后花园/B2/B1' },
+  mirage: { id: 'mirage', name: '荒漠迷城 (Mirage)', short: '迷城', mode: 'defusal', W: 72, H: 72, desc: 'CS2 经典竞技神图 · A二楼/跳台/VIP窗口/B小过街/下水道/超市/B二楼' },
   redline: { id: 'redline', name: '红线 (aim_redline)', short: '红线', mode: 'aim', W: 40, H: 40, desc: 'CS2 经典 1v1 对枪地图 · 对称爆头掩体/红线中轴/双侧通道' },
 };
 const SOLID = 0, FLOOR = 1;
@@ -105,7 +107,7 @@ class Batch {
       const mat = M[k];
       if (mat && !mat.vertexColors && !mat.isLineBasicMaterial) { mat.vertexColors = true; mat.needsUpdate = true; }
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = !['dark', 'lamp', 'sand', 'floorDark', 'arenaFloor', 'redPaint'].includes(k);
+      mesh.castShadow = !['dark', 'lamp', 'sand', 'floorDark', 'arenaFloor', 'redPaint', 'mirageTile', 'mirageCarpet'].includes(k);
       mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false;
       scene.add(mesh);
@@ -125,8 +127,13 @@ export class GameMap {
     this.rampId = new Int16Array(N).fill(-1);
     this.blocked = new Uint8Array(N);
     this.ceil = new Float32Array(N);
-    this.bridge = new Uint8Array(N); // 1 = 上层为 A 小高架桥 (y=+64)，下层为警家桥洞 (y=-48)
+    this.bridge = new Uint8Array(N); // 1 = 上层为高架桥/二楼阳台，下层为桥洞/下水道/二楼下
     this.bridgeH = 64;
+    this.bridgeHGrid = new Float32Array(N).fill(-9999);
+    this.bridgeAxis = new Uint8Array(N); // 0=任意方向, 1=仅南北向(Sandline A小), 2=仅东西向(Mirage B小过街)
+    this.bridgeDrop = new Uint8Array(N); // 1=允许从上层单向跳落至下层(<=96u)
+    this.bridgeAreaUpper = new Array(N).fill('');
+    this.bridgeAreaLower = new Array(N).fill('');
     this.zone = new Array(N).fill('');
     this.ramps = []; this.areas = []; this.crates = []; this.props = [];
     this.doorObstacles = [];
@@ -134,6 +141,7 @@ export class GameMap {
     this.siteAreas = { A: [], B: [] };
     this.group = null;
     if (this.id === 'redline') this.defineRedline();
+    else if (this.id === 'mirage') defineMirage(this);
     else this.defineSandline();
     this._areaGrid = new Array(N).fill('');
     for (let z = 0; z < this.H; z++) for (let x = 0; x < this.W; x++) {
@@ -305,7 +313,14 @@ export class GameMap {
     // 楼梯顶转角大平台（4×4 格）
     this.carve(43, 25, 46, 28, 64, 'short');
     // 拐口 #2（再左转/北）：直上加宽 4 格（256u）A 小高架桥（下层警家桥洞 y=-64，上层桥面 y=+64）
-    for (let z = 19; z <= 24; z++) for (let x = 43; x <= 46; x++) this.bridge[this.idx(x, z)] = 1;
+    for (let z = 19; z <= 24; z++) for (let x = 43; x <= 46; x++) {
+      const bi = this.idx(x, z);
+      this.bridge[bi] = 1;
+      this.bridgeHGrid[bi] = 64;
+      this.bridgeAxis[bi] = 1;
+      this.bridgeAreaUpper[bi] = 'A 小道';
+      this.bridgeAreaLower[bi] = '警家 (CT)';
+    }
     this.carve(43, 14, 49, 18, 64, 'short');                 // 加宽 A 小高台走廊（深 5 格，东接 A 包点）
 
     // ================ 5. 中门斜缝 (y=-64) + CT 中路 + 警家（在 A 小正下方 y=-64）+ 警家斜坡 ================
@@ -435,9 +450,17 @@ export class GameMap {
     this.doorObstacles.push({ mn: [...this.suicideCover.mn], mx: [...this.suicideCover.mx], isCover: true });
   }
 
+  bridgeTop(i) {
+    const h = this.bridgeHGrid[i];
+    return h > -9000 ? h : this.bridgeH;
+  }
+  isUpperBridgeY(i, py) {
+    if (!this.bridge[i] || py === null || py === undefined) return false;
+    return py > (this.floorH[i] + this.bridgeTop(i)) * 0.5;
+  }
   cellCenter(x, z, upper = false) {
     const i = this.idx(x, z);
-    const y = (upper && this.bridge[i]) ? this.bridgeH : this.floorH[i];
+    const y = (upper && this.bridge[i]) ? this.bridgeTop(i) : this.floorH[i];
     return new THREE.Vector3((x + 0.5) * C, y, (z + 0.5) * C);
   }
   cellOf(px, pz) { return [Math.floor(px / C), Math.floor(pz / C)]; }
@@ -446,7 +469,11 @@ export class GameMap {
     const x = Math.floor(px / C), z = Math.floor(pz / C);
     if (x < 0 || z < 0 || x >= this.W || z >= this.H) return '';
     const i = z * this.W + x;
-    if (this.bridge[i]) return (py !== null && py > 20) ? 'A 小道' : '警家 (CT)';
+    if (this.bridge[i]) {
+      return this.isUpperBridgeY(i, py)
+        ? (this.bridgeAreaUpper[i] || 'A 小道')
+        : (this.bridgeAreaLower[i] || this._areaGrid[i] || '警家 (CT)');
+    }
     return this._areaGrid[i];
   }
   siteOfArea(name) { for (const k of ['A', 'B']) if (this.siteAreas[k]?.includes(name)) return k; return null; }
@@ -487,6 +514,12 @@ export class GameMap {
     this.group = new THREE.Group();
     if (this.id === 'redline') {
       this.buildRedline(B, world, M, rng(20261220));
+      B.build(this.group, M);
+      scene.add(this.group);
+      return;
+    }
+    if (this.id === 'mirage') {
+      buildMirage(this, B, world, M, rng(20261225), greedy, hash, smoothstep, frondGeometry);
       B.build(this.group, M);
       scene.add(this.group);
       return;
@@ -1264,21 +1297,34 @@ export class GameMap {
   }
 
   nodeEdgeH(x, z, layer, ex, ez) {
-    if (layer === 1) return this.bridgeH;
+    if (layer === 1) return this.bridgeTop(this.idx(x, z));
     return this.groundAt(ex, ez);
   }
 
   canStepNode(ax, az, al, bx, bz, bl) {
     if (!this.nodeWalkable(ax, az, al) || !this.nodeWalkable(bx, bz, bl)) return false;
-    // A 小高架桥东西两侧有挡墙/女墙，仅南北端与地面层衔接
-    if (al === 1 && bl === 0 && ax !== bx) return false;
-    if (al === 0 && bl === 1 && ax !== bx) return false;
-    if (al === 1 && bl === 1) return true;
-    if (al === 0 && bl === 0) return this.canStep(ax, az, bx, bz);
-    const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
-    const ha = this.nodeEdgeH(ax, az, al, ex - (bx - ax) * 0.5, ez - (bz - az) * 0.5);
-    const hb = this.nodeEdgeH(bx, bz, bl, ex + (bx - ax) * 0.5, ez + (bz - az) * 0.5);
-    return Math.abs(ha - hb) <= 18;
+    const ia = this.idx(ax, az), ib = this.idx(bx, bz);
+    if (al === 1 && bl === 0) {
+      const axis = this.bridgeAxis[ia];
+      if (axis === 1 && ax !== bx) return false;
+      if (axis === 2 && az !== bz) return false;
+      const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
+      const ha = this.bridgeTop(ia);
+      const hb = this.groundAt(ex + (bx - ax) * 0.5, ez + (bz - az) * 0.5);
+      const dh = hb - ha;
+      return dh <= 18 && dh >= (this.bridgeDrop[ia] ? -96 : -18);
+    }
+    if (al === 0 && bl === 1) {
+      const axis = this.bridgeAxis[ib];
+      if (axis === 1 && ax !== bx) return false;
+      if (axis === 2 && az !== bz) return false;
+      const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
+      const ha = this.groundAt(ex - (bx - ax) * 0.5, ez - (bz - az) * 0.5);
+      const hb = this.bridgeTop(ib);
+      return Math.abs(hb - ha) <= 18;
+    }
+    if (al === 1 && bl === 1) return Math.abs(this.bridgeTop(ia) - this.bridgeTop(ib)) <= 18;
+    return this.canStep(ax, az, bx, bz);
   }
 
   buildNavGraph() {
@@ -1308,7 +1354,7 @@ export class GameMap {
               const ok2 = this.canStepNode(x, z, cl, x, z + dz, cl) || (this.bridge[(z + dz) * mw + x] && this.canStepNode(x, z, cl, x, z + dz, nl));
               if (!ok1 || !ok2) continue;
             }
-            const pen = nl === 1 ? ((nx === 43 || nx === 46) ? 0.45 : 0) : wpCache[ni0];
+            const pen = nl === 1 ? ((this.id === 'sandline' && (nx === 43 || nx === 46)) ? 0.45 : 0.1) : wpCache[ni0];
             nbrs.push(nl * N + ni0);
             costs.push(cost + pen);
           }
@@ -1328,8 +1374,8 @@ export class GameMap {
     let bx = Math.floor(gx / C), bz = Math.floor(gz / C);
     if (!this.walkable(bx, bz)) { const n = this.nearestWalkable(bx, bz); if (!n) return null; bx = n[0]; bz = n[1]; }
     if (!this.walkable(ax, az)) { const n = this.nearestWalkable(ax, az); if (!n) return null; ax = n[0]; az = n[1]; }
-    const startLayer = (this.bridge[az * mw + ax] && sy !== null && sy > 20) ? 1 : 0;
-    const goalLayer = (this.bridge[bz * mw + bx] && gy !== null && gy > 20) ? 1 : 0;
+    const startLayer = this.isUpperBridgeY(az * mw + ax, sy) ? 1 : 0;
+    const goalLayer = this.isUpperBridgeY(bz * mw + bx, gy) ? 1 : 0;
 
     // 邮票式 O(访问节点数) 初始化，替代每次清零 10,368 元素的 fill()
     const g = this._g || (this._g = new Float32Array(N2));
@@ -1490,6 +1536,7 @@ export class GameMap {
     const mw = this.W, mh = this.H;
     const c = document.createElement('canvas'); c.width = mw * px; c.height = mh * px;
     const ctx = c.getContext('2d');
+    if (this.id === 'mirage') return renderMirageRadar(this, px);
     if (this.id === 'redline') {
       for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
         const i = this.idx(x, z);

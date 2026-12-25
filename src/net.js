@@ -2998,7 +2998,7 @@ export class MultiplayerManager {
       if (typeof patch.startMoney === 'number') c.startMoney = patch.startMoney;
       if (typeof patch.winRounds === 'number') c.winRounds = Math.max(1, Math.min(50, Math.floor(patch.winRounds)));
       if (Array.isArray(patch.aimWeapons)) c.aimWeapons = normalizeAimWeapons(patch.aimWeapons);
-      if (patch.mapId === 'sandline' || patch.mapId === 'redline') c.mapId = patch.mapId;
+      if (patch.mapId === 'sandline' || patch.mapId === 'mirage' || patch.mapId === 'redline') c.mapId = patch.mapId;
       this._syncP2PHostRoom(true);
       return;
     }

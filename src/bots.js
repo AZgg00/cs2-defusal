@@ -18,77 +18,147 @@ const _rcOut2 = { t: 0, box: null, nx: 0, ny: 0, nz: 0 };
 const rayBlocked = (world, ox, oy, oz, dx, dy, dz, maxT) =>
   world ? (world.raycastAny ? world.raycastAny(ox, oy, oz, dx, dy, dz, maxT) : !!world.raycast(ox, oy, oz, dx, dy, dz, maxT)) : false;
 
-// 新版沙城（Dust2 / 沙漠灰立体结构）关键战术点位
-const SPOTS = {
-  holdA: [
-    { c: [58, 12], look: [65, 28], alt: [46, 16] },   // A 平台箱后架 A 大道 + 轮巡 A 小
-    { c: [52, 8], look: [46, 16], alt: [66, 13] },    // A 包后点架 A 小走廊 + A 包斜坡
-    { c: [67, 6], look: [65, 34], alt: [48, 16] },    // 鹅位沙袋后远架 A 大与大坑
-    { c: [62, 21], look: [58, 37], alt: [66, 44] },   // A 大十字路口/车位前顶架 A 门蓝箱
-    { c: [51, 17], look: [46, 16], alt: [56, 21] },   // A 平台南侧架 A 小与下方警家
-  ],
-  holdB: [
-    { c: [7, 7], look: [9, 25], alt: [20, 18] },      // B 后平台沙袋架 B通口
-    { c: [16, 14], look: [9, 25], alt: [21, 18] },    // B 包点右侧交叉火力架 B通
-    { c: [6, 16], look: [9, 25], alt: [20, 11] },     // B 左死角反架 B通 + 狗洞
-    { c: [18, 9], look: [9, 25], alt: [21, 18] },     // B 狗洞内侧架 B通与 B 门
-  ],
-  holdMid: [
-    { c: [30, 20], look: [33, 42], alt: [38, 36] },   // CT 中路中门后架中路与 A 小栈道
-    { c: [34, 22], look: [33, 48], alt: [29, 29] },   // 中门缝直架中路/暗道与 B1 口
-  ],
-  // T 抱团进攻路线（含集结点、推进路点 [x,z,upperBridge]、预瞄角、封烟点、爆闪点）
-  routes: {
-    A_long: {
-      site: 'A',
-      rally: [56, 47],
-      next: [[57, 42], [57, 39], [64, 34], [65, 22], [66, 12], [58, 10]],
-      looks: [[57, 39], [57, 36], [65, 20], [55, 21], [56, 10], [45, 16]],
-      smoke: [57, 21], // 封警家斜坡过点烟
-      flash: [64, 25], // A 大高闪清车位/平台
+// 新版沙城（Dust2）与荒漠迷城（Mirage）关键战术点位
+const MAP_SPOTS = {
+  sandline: {
+    saveSpot: [46, 21],
+    holdA: [
+      { c: [58, 12], look: [65, 28], alt: [46, 16] },   // A 平台箱后架 A 大道 + 轮巡 A 小
+      { c: [52, 8], look: [46, 16], alt: [66, 13] },    // A 包后点架 A 小走廊 + A 包斜坡
+      { c: [67, 6], look: [65, 34], alt: [48, 16] },    // 鹅位沙袋后远架 A 大与大坑
+      { c: [62, 21], look: [58, 37], alt: [66, 44] },   // A 大十字路口/车位前顶架 A 门蓝箱
+      { c: [51, 17], look: [46, 16], alt: [56, 21] },   // A 平台南侧架 A 小与下方警家
+    ],
+    holdB: [
+      { c: [7, 7], look: [9, 25], alt: [20, 18] },      // B 后平台沙袋架 B通口
+      { c: [16, 14], look: [9, 25], alt: [21, 18] },    // B 包点右侧交叉火力架 B通
+      { c: [6, 16], look: [9, 25], alt: [20, 11] },     // B 左死角反架 B通 + 狗洞
+      { c: [18, 9], look: [9, 25], alt: [21, 18] },     // B 狗洞内侧架 B通与 B 门
+    ],
+    holdMid: [
+      { c: [30, 20], look: [33, 42], alt: [38, 36] },   // CT 中路中门后架中路与 A 小栈道
+      { c: [34, 22], look: [33, 48], alt: [29, 29] },   // 中门缝直架中路/暗道与 B1 口
+    ],
+    routes: {
+      A_long: {
+        site: 'A',
+        rally: [56, 47],
+        next: [[57, 42], [57, 39], [64, 34], [65, 22], [66, 12], [58, 10]],
+        looks: [[57, 39], [57, 36], [65, 20], [55, 21], [56, 10], [45, 16]],
+        smoke: [57, 21],
+        flash: [64, 25],
+      },
+      A_short: {
+        site: 'A',
+        rally: [38, 43],
+        next: [[38, 27], [44, 27], [44, 21, true], [46, 16], [53, 12]],
+        looks: [[38, 27], [44, 26], [46, 16], [56, 10], [65, 8]],
+        smoke: [60, 14],
+        flash: [53, 11],
+      },
+      B_rush: {
+        site: 'B',
+        rally: [18, 51],
+        next: [[18, 42], [10, 35], [9, 25], [11, 14]],
+        looks: [[15, 39], [9, 25], [8, 8], [20, 18]],
+        smoke: [20, 18],
+        flash: [11, 16],
+      },
+      Mid_to_B: {
+        site: 'B',
+        rally: [18, 41],
+        next: [[18, 30], [27, 29], [33, 28], [33, 25], [33, 22], [20, 18], [14, 14]],
+        looks: [[24, 29], [33, 25], [33, 22], [24, 19], [12, 12], [8, 8], [8, 8]],
+        smoke: [43, 21],
+        flash: [20, 18],
+      },
     },
-    A_short: {
-      site: 'A',
-      rally: [38, 43],
-      next: [[38, 27], [44, 27], [44, 21, true], [46, 16], [53, 12]],
-      looks: [[38, 27], [44, 26], [46, 16], [56, 10], [65, 8]],
-      smoke: [60, 14], // 封 A 平台边烟
-      flash: [53, 11], // A 小爆闪清包点
-    },
-    B_rush: {
-      site: 'B',
-      rally: [18, 51], // 后花园集结
-      next: [[18, 42], [10, 35], [9, 25], [11, 14]], // 后花园 → B2 → B通 → B 包点
-      looks: [[15, 39], [9, 25], [8, 8], [20, 18]],
-      smoke: [20, 18], // 封 B 门回防烟
-      flash: [11, 16], // B通出洞闪
-    },
-    Mid_to_B: {
-      site: 'B',
-      rally: [18, 41], // B2 集结转 B1 夹击
-      next: [[18, 30], [27, 29], [33, 28], [33, 25], [33, 22], [20, 18], [14, 14]], // B2 → B1 → 低中路 → 中门 → B门 → B包点
-      looks: [[24, 29], [33, 25], [33, 22], [24, 19], [12, 12], [8, 8], [8, 8]],
-      smoke: [43, 21], // 封警家桥洞中门过点烟
-      flash: [20, 18], // B 门闪光突破
-    },
+    plantA: [[53, 11], [57, 11], [52, 8], [60, 12]],
+    plantB: [[11, 13], [8, 10], [12, 9], [15, 15]],
+    postA: [
+      { c: [66, 47], look: [64, 14], alt: [59, 37] },
+      { c: [46, 16], look: [54, 11], alt: [44, 21] },
+      { c: [66, 6], look: [54, 17], alt: [47, 16] },
+      { c: [52, 17], look: [56, 21], alt: [46, 16] },
+    ],
+    postB: [
+      { c: [6, 6], look: [20, 18], alt: [20, 11] },
+      { c: [9, 25], look: [20, 18], alt: [13, 12] },
+      { c: [17, 20], look: [20, 18], alt: [20, 11] },
+      { c: [6, 19], look: [20, 11], alt: [12, 11] },
+    ],
   },
-  // C4 安全下包点（靠近掩体后侧，绝不在空旷处裸下包）
-  plantA: [[53, 11], [57, 11], [52, 8], [60, 12]],
-  plantB: [[11, 13], [8, 10], [12, 9], [15, 15]],
-  // 下包后交叉火力守包位
-  postA: [
-    { c: [66, 47], look: [64, 14], alt: [59, 37] },   // A 大坑远架包点（经典大坑守包）
-    { c: [46, 16], look: [54, 11], alt: [44, 21] },   // A 小走廊架包点兼断 A 小
-    { c: [66, 6], look: [54, 17], alt: [47, 16] },    // 鹅位架警家与 A 小
-    { c: [52, 17], look: [56, 21], alt: [46, 16] },   // A 平台悬崖俯架下方警家回防
-  ],
-  postB: [
-    { c: [6, 6], look: [20, 18], alt: [20, 11] },     // B 后平台架 B 门与狗洞
-    { c: [9, 25], look: [20, 18], alt: [13, 12] },    // B通口藏身断拆包
-    { c: [17, 20], look: [20, 18], alt: [20, 11] },   // B 门内侧卡近点
-    { c: [6, 19], look: [20, 11], alt: [12, 11] },    // 废车旁架狗洞与包点
-  ],
+  mirage: {
+    saveSpot: [16, 50],
+    holdA: [
+      { c: [35, 45], look: [49, 49], alt: [43, 58] },   // 跳台 (Stairs) 架 A 坡 + A 二楼
+      { c: [29, 43], look: [48, 49], alt: [43, 58] },   // 丛林 (Jungle) 架 A 坡与二楼
+      { c: [26, 54], look: [47, 49], alt: [42, 58] },   // 售票亭侧架 A 坡与 A 包点
+      { c: [39, 45], look: [48, 49], alt: [43, 58] },   // 三明治阴点架 A 坡与二楼
+      { c: [31, 54], look: [47, 49], alt: [43, 58] },   // 默认箱后交叉火力
+    ],
+    holdB: [
+      { c: [10, 17], look: [12, 10], alt: [18, 10] },   // B 包点白车后架 B 二楼阳台与窗
+      { c: [18, 15], look: [12, 10], alt: [25, 23] },   // B 拱门内侧交叉架 B 二楼与 B 小
+      { c: [12, 19], look: [17, 10], alt: [11, 10] },   // B 南缘架 B 二楼窗
+      { c: [16, 26], look: [21, 18], alt: [14, 15] },   // 超市侧门架 B 小拱门与包点
+    ],
+    holdMid: [
+      { c: [26, 31], look: [46, 31], alt: [39, 23] },   // VIP 窗口直架中路匪口
+      { c: [31, 23], look: [46, 23], alt: [44, 30] },   // B 小西段架 B 小东坡与中路
+    ],
+    routes: {
+      A_long: {
+        site: 'A',
+        rally: [58, 48],
+        next: [[53, 49], [48, 49], [44, 49], [37, 51]],
+        looks: [[48, 49], [39, 45], [35, 45], [29, 43]],
+        smoke: [35, 45],
+        flash: [45, 49],
+      },
+      A_short: {
+        site: 'A',
+        rally: [58, 52],
+        next: [[59, 57], [58, 61], [48, 61], [44, 58], [41, 58, true], [36, 53]],
+        looks: [[59, 61], [45, 61], [41, 58], [35, 45], [29, 43], [24, 51]],
+        smoke: [29, 44],
+        flash: [41, 56],
+      },
+      B_rush: {
+        site: 'B',
+        rally: [49, 13],
+        next: [[45, 8], [32, 8], [18, 8], [12, 10], [12, 15]],
+        looks: [[35, 8], [18, 8], [16, 15], [14, 18], [21, 20]],
+        smoke: [14, 23],
+        flash: [14, 13],
+      },
+      Mid_to_B: {
+        site: 'B',
+        rally: [49, 31],
+        next: [[44, 23], [35, 23, true], [26, 23], [22, 19], [15, 19]],
+        looks: [[38, 23], [26, 23], [26, 31], [15, 19], [11, 14]],
+        smoke: [26, 31],
+        flash: [22, 18],
+      },
+    },
+    plantA: [[36, 51], [35, 53], [31, 51], [32, 54]],
+    plantB: [[13, 14], [15, 14], [12, 18], [16, 18]],
+    postA: [
+      { c: [49, 49], look: [35, 52], alt: [26, 52] },
+      { c: [44, 58], look: [35, 52], alt: [35, 45] },
+      { c: [38, 45], look: [35, 52], alt: [25, 52] },
+      { c: [31, 56], look: [25, 52], alt: [45, 49] },
+    ],
+    postB: [
+      { c: [17, 8], look: [14, 16], alt: [21, 18] },
+      { c: [8, 14], look: [15, 16], alt: [21, 18] },
+      { c: [18, 19], look: [13, 15], alt: [21, 25] },
+      { c: [13, 19], look: [20, 25], alt: [21, 18] },
+    ],
+  },
 };
+const SPOTS = MAP_SPOTS.sandline;
+const spotsOf = (m) => MAP_SPOTS[m?.id] || MAP_SPOTS.sandline;
 
 // 红线 (aim_redline) 1v1 / 多人对枪对称掩体点位（40×40 网格，配合全高出生盾、丰富前排头皮位、清空的中场）
 const REDLINE_SPOTS = {
@@ -216,17 +286,18 @@ export class TeamAI {
         : { formation: 'c212', roleOrder: bots.length <= 2 ? shuffle(['A', 'B']) : bots.length === 3 ? ['A', 'B', 'mid'] : ['A', 'B', 'mid', 'A', 'B'] };
       this.plan = { alert: null, defuserId: -1, callout: null, formation: formPick.formation };
       const roleOrder = formPick.roleOrder;
-      const usedA = learner ? learner.pickWeightedSpot(mapId, 'holdA', SPOTS.holdA, diff, this.recentHoldSpots.A).reverse() : shuffle([...SPOTS.holdA]).map((spot, idx) => ({ spot, key: `holdA_${idx}` }));
-      const usedB = learner ? learner.pickWeightedSpot(mapId, 'holdB', SPOTS.holdB, diff, this.recentHoldSpots.B).reverse() : shuffle([...SPOTS.holdB]).map((spot, idx) => ({ spot, key: `holdB_${idx}` }));
-      const usedM = learner ? learner.pickWeightedSpot(mapId, 'holdMid', SPOTS.holdMid, diff, this.recentHoldSpots.mid).reverse() : shuffle([...SPOTS.holdMid]).map((spot, idx) => ({ spot, key: `holdMid_${idx}` }));
+      const sp = spotsOf(g.map);
+      const usedA = learner ? learner.pickWeightedSpot(mapId, 'holdA', sp.holdA, diff, this.recentHoldSpots.A).reverse() : shuffle([...sp.holdA]).map((spot, idx) => ({ spot, key: `holdA_${idx}` }));
+      const usedB = learner ? learner.pickWeightedSpot(mapId, 'holdB', sp.holdB, diff, this.recentHoldSpots.B).reverse() : shuffle([...sp.holdB]).map((spot, idx) => ({ spot, key: `holdB_${idx}` }));
+      const usedM = learner ? learner.pickWeightedSpot(mapId, 'holdMid', sp.holdMid, diff, this.recentHoldSpots.mid).reverse() : shuffle([...sp.holdMid]).map((spot, idx) => ({ spot, key: `holdMid_${idx}` }));
       const nextRecent = { A: [], B: [], mid: [] };
       shuffle([...bots]).forEach((p, i) => {
         if (!p.brain) return;
         const role = roleOrder[i % roleOrder.length];
         p.brain.role = role;
-        const picked = role === 'A' ? (usedA.pop() || { spot: SPOTS.holdA[0], key: 'holdA_0' })
-          : role === 'B' ? (usedB.pop() || { spot: SPOTS.holdB[0], key: 'holdB_0' })
-          : (usedM.pop() || { spot: SPOTS.holdMid[0], key: 'holdMid_0' });
+        const picked = role === 'A' ? (usedA.pop() || { spot: sp.holdA[0], key: 'holdA_0' })
+          : role === 'B' ? (usedB.pop() || { spot: sp.holdB[0], key: 'holdB_0' })
+          : (usedM.pop() || { spot: sp.holdMid[0], key: 'holdMid_0' });
         p.brain.hold = picked.spot;
         p.brain.spotKey = picked.key;
         if (nextRecent[role]) nextRecent[role].push(picked.key);
@@ -259,23 +330,32 @@ export class TeamAI {
       this._hMovedAt = g.time;
     }
     const [cx, cz] = g.map.cellOf(h.pos.x, h.pos.z);
+    const isMirage = g.map?.id === 'mirage';
+    const inTSpawn = isMirage ? (cx >= 57 && cz >= 25 && cz <= 42) : (cz >= 54);
     // 真人挂机、停在匪家或 3 秒未移动时，人机 100% 独立执行战术
-    if (cz >= 54 || g.time - (this._hMovedAt || 0) > 3) {
+    if (inTSpawn || g.time - (this._hMovedAt || 0) > 3) {
       this.plan.leader = null;
       return;
     }
-    if (cz < 24 || g.time - (h.lastShot || -10) < 1.5) this.plan.executing = true;
-    if (cz >= 50) return;
+    if ((isMirage ? (cx <= 42 && cz >= 47) || (cx <= 20 && cz <= 22) : cz < 24) || g.time - (h.lastShot || -10) < 1.5) this.plan.executing = true;
+    if (!isMirage && cz >= 50) return;
 
     let hRoute = null;
-    if (cx >= 49) hRoute = 'A_long';
-    else if (cx >= 37 && cx <= 46 && cz <= 47) hRoute = 'A_short';
-    else if (cx <= 23 && cz >= 34) hRoute = 'B_rush';
-    else if (cx >= 16 && cx <= 30 && cz >= 29 && cz <= 37) hRoute = 'Mid_to_B';
-    else if (cx >= 31 && cx <= 36 && cz <= 50) hRoute = h.pos.x > 34 * 64 ? 'A_short' : 'Mid_to_B';
+    if (isMirage) {
+      if (cz >= 55 && cx >= 43) hRoute = 'A_short';
+      else if (cz >= 45 && cx >= 43) hRoute = 'A_long';
+      else if (cz <= 15) hRoute = 'B_rush';
+      else if (cx >= 24 && cx <= 52 && cz >= 22 && cz <= 36) hRoute = 'Mid_to_B';
+    } else {
+      if (cx >= 49) hRoute = 'A_long';
+      else if (cx >= 37 && cx <= 46 && cz <= 47) hRoute = 'A_short';
+      else if (cx <= 23 && cz >= 34) hRoute = 'B_rush';
+      else if (cx >= 16 && cx <= 30 && cz >= 29 && cz <= 37) hRoute = 'Mid_to_B';
+      else if (cx >= 31 && cx <= 36 && cz <= 50) hRoute = h.pos.x > 34 * 64 ? 'A_short' : 'Mid_to_B';
+    }
     if (!hRoute) return;
 
-    const newSite = SPOTS.routes[hRoute].site;
+    const newSite = spotsOf(g.map).routes[hRoute].site;
     const bots = g.players.filter(p => p.team === 'T' && p.isBot && p.alive && !p.inv.c4);
     if (!bots.length) return;
     bots.sort((a, b) => a.pos.distanceTo(h.pos) - b.pos.distanceTo(h.pos));
@@ -298,7 +378,8 @@ export class TeamAI {
     const g = this.game, m = g.map;
     if (!this.plan || !enemyPos) return;
     const area = m.areaName(enemyPos.x, enemyPos.z, enemyPos.y);
-    const site = m.siteOfArea(area) || (area === '中路' || area === '中门' || area === 'CT 中路' || area === '暗道' ? 'mid' : null);
+    const midAreas = ['中路', '中门', 'CT 中路', '暗道', '中路匪口', 'VIP 窗口', '连接', '下水道', '椅子位', '梯子房'];
+    const site = m.siteOfArea(area) || (midAreas.includes(area) ? 'mid' : null);
     const hasC4 = !!(enemy && enemy.inv?.c4);
     this.plan.callout = { pos: enemyPos.clone(), t: g.time, site, hasC4, kind };
 
@@ -318,7 +399,7 @@ export class TeamAI {
     } else if (this.team === 'T' && m?.mode !== 'aim' && this.plan.contacts && this.plan.deathsAt) {
       const effSite = (site === 'A' || site === 'B')
         ? site
-        : (victim?.brain?.route ? SPOTS.routes[victim.brain.route]?.site : site);
+        : (victim?.brain?.route ? spotsOf(m).routes[victim.brain.route]?.site : site);
       if (effSite === 'A' || effSite === 'B' || effSite === 'mid') {
         const eid = enemy?.id || Math.round(g.time * 10);
         this.plan.contacts[effSite].add(eid);
@@ -362,12 +443,18 @@ export class TeamAI {
     eligible.forEach((bot, idx) => {
       const [cx, cz] = m.cellOf(bot.pos.x, bot.pos.z);
       let newRoute;
-      if (newSite === 'B') {
+      if (m.id === 'mirage') {
+        if (newSite === 'B') {
+          newRoute = (cz >= 22 && cz <= 38 && cx >= 24 && cx <= 52) ? 'Mid_to_B' : (idx % 2 === 0 ? 'B_rush' : 'Mid_to_B');
+        } else {
+          newRoute = (cz >= 52 && cx >= 43) ? 'A_short' : (idx % 2 === 0 ? 'A_long' : 'A_short');
+        }
+      } else if (newSite === 'B') {
         newRoute = (cx >= 26 && cx <= 46 && cz < 46) ? 'Mid_to_B' : (idx % 2 === 0 ? 'B_rush' : 'Mid_to_B');
       } else {
         newRoute = (cx >= 24 && cz < 46) ? 'A_short' : (idx % 2 === 0 ? 'A_short' : 'A_long');
       }
-      const rt = SPOTS.routes[newRoute];
+      const rt = spotsOf(m).routes[newRoute];
       let bestStage = 0;
       let bestD = Infinity;
       if (rt?.next?.length) {
@@ -464,7 +551,7 @@ export class BotBrain {
       const [cx, cz] = map.cellOf(x, z);
       if (map.inside(cx, cz)) {
         const idx = map.idx(cx, cz);
-        if (map.bridge?.[idx] && (hintY ?? this.p.pos.y) > 20) return (map.bridgeH ?? 64) + 63;
+        if (map.bridge?.[idx] && map.isUpperBridgeY?.(idx, hintY ?? this.p.pos.y)) return map.bridgeTop(idx) + 63;
         return map.groundAt(x, z) + 63;
       }
     }
@@ -1226,7 +1313,7 @@ export class BotBrain {
           if (this._failCount >= 2) {
             this._failCount = 0;
             // 若当前推进路段反复受阻，主动切向下一个路点或刷新目标点防止死循环
-            const rt = SPOTS.routes[this.route];
+            const rt = spotsOf(g.map).routes[this.route];
             if (p.team === 'T' && rt && this.stage + 1 < (rt.next?.length || 0)) this.stage++;
             this.siteSpot = null;
             this.path = null; this.repathAt = 0;
@@ -1560,7 +1647,7 @@ export class BotBrain {
       if (bomb.state === 'planted') {
         const site = bomb.site;
         if (!this.postSpot || this.postSpot.site !== site) {
-          const list = site === 'A' ? SPOTS.postA : SPOTS.postB;
+          const list = site === 'A' ? spotsOf(map).postA : spotsOf(map).postB;
           const s = list[(p.id + this.packRank) % list.length];
           const lk = map.cellCenter(...s.look); lk.y = this._headY(lk.x, lk.z, lk.y);
           const al = s.alt ? map.cellCenter(...s.alt) : null;
@@ -1605,7 +1692,8 @@ export class BotBrain {
       }
 
       // 4) 推进时机控制：全员在集结点会合或时间到达即同步投掷闪烟集体冲锋！
-      const rt = SPOTS.routes[this.route] || SPOTS.routes.A_long;
+      const sp = spotsOf(map);
+      const rt = sp.routes[this.route] || sp.routes.A_long;
       if (!plan.executing) {
         const sameLaneBots = g.players.filter(q => q.alive && q.team === 'T' && q.isBot && q.brain?.route === this.route);
         const rallyPt = map.cellCenter(rt.rally[0], rt.rally[1]);
@@ -1617,7 +1705,7 @@ export class BotBrain {
 
       // 5) 携带 C4 者：二线跟进，不抢第一枪位；进包点且周围安全时立即找箱后下包
       const siteKey = rt.site || plan.site;
-      const plantList = siteKey === 'A' ? SPOTS.plantA : SPOTS.plantB;
+      const plantList = siteKey === 'A' ? sp.plantA : sp.plantB;
       if (p.inv.c4) {
         if (!this.plantSpot) {
           const pc = plantList[p.id % plantList.length];
@@ -1708,7 +1796,8 @@ export class BotBrain {
 
       // 绝对来不及且无钳子距离过远：战术保枪
       if (timeLeft < need - 0.8 && d > 550 && aliveCTs.filter(q => q.alive).length <= 2) {
-        this.setGoal(map.cellCenter(46, 21), 'saveGun');
+        const sv = spotsOf(map).saveSpot || [46, 21];
+        this.setGoal(map.cellCenter(sv[0], sv[1]), 'saveGun');
         return;
       }
 
@@ -1729,7 +1818,7 @@ export class BotBrain {
         if (d < 58 && !closeThreat) this.action = 'defuse';
       } else {
         // 掩护拆包队友：站在包点掩体侧架住 T 守包常见方向，不跟拆包队友叠罗汉
-        const guardList = bomb.site === 'A' ? SPOTS.holdA : SPOTS.holdB;
+        const guardList = bomb.site === 'A' ? spotsOf(map).holdA : spotsOf(map).holdB;
         const gs = guardList[p.id % guardList.length];
         const gLk = map.cellCenter(...gs.look); gLk.y = this._headY(gLk.x, gLk.z, gLk.y);
         const gAl = gs.alt ? map.cellCenter(...gs.alt) : null;
@@ -1760,7 +1849,7 @@ export class BotBrain {
       const sameRoleMates = g.players.filter(q => q !== p && q.alive && q.team === 'CT' && q.isBot && q.brain?.role === this.role);
       const canRotate = plan.alert.urgent || this.role === 'mid' || sameRoleMates.length >= 1;
       if (canRotate) {
-        const list = plan.alert.site === 'A' ? SPOTS.holdA : SPOTS.holdB;
+        const list = plan.alert.site === 'A' ? spotsOf(map).holdA : spotsOf(map).holdB;
         const s = list[p.id % list.length];
         const lookP = map.cellCenter(...s.look); lookP.y = this._headY(lookP.x, lookP.z, lookP.y);
         const altP = s.alt ? map.cellCenter(...s.alt) : null;
@@ -1837,7 +1926,7 @@ export class BotBrain {
     let target = null, prefer = null;
 
     if (kind === 'exec') {
-      const rt = SPOTS.routes[this.route];
+      const rt = spotsOf(map).routes[this.route];
       if (!rt) return false;
       if (p.inv.grenades.includes('smokegrenade') && rt.smoke) {
         target = map.cellCenter(rt.smoke[0], rt.smoke[1]);

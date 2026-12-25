@@ -27,9 +27,10 @@ const BRAIN_PATH = process.env.BOT_BRAIN_PATH
   ? path.resolve(process.env.BOT_BRAIN_PATH)
   : path.join(os.homedir(), 'Library', 'Application Support', 'com.defusal.tactical', 'bot-brain.json');
 
-const MAP_LIST = ['sandline', 'redline'];
+const MAP_LIST = ['sandline', 'mirage', 'redline'];
 const MAP_META = {
   sandline: { label: '沙城 Sandline', worldSize: 72 * 64 },
+  mirage: { label: '荒漠迷城 Mirage', worldSize: 72 * 64 },
   redline: { label: '红线 Redline', worldSize: 40 * 64 },
 };
 const T_TACTIC_LABELS = {
@@ -72,14 +73,15 @@ function getWalkablePoints(mapId) {
   const pts = [];
   for (let z = 0; z < map.H; z++) {
     for (let x = 0; x < map.W; x++) {
-      if (mid !== 'redline' && (z >= 54 || z <= 5)) continue;
+      if (mid === 'sandline' && (z >= 54 || z <= 5)) continue;
+      if (mid === 'mirage' && ((x >= 57 && z >= 25 && z <= 42) || (x <= 21 && z >= 44 && z <= 56))) continue;
       if (mid === 'redline' && (z < 9 || z > 30 || x < 6 || x > 33)) continue;
       if (!map.walkable(x, z)) continue;
       const wx = (x + 0.5) * 64;
       const wz = (z + 0.5) * 64;
       pts.push({ x: wx, y: map.groundAt(wx, wz), z: wz });
       if (map.bridge?.[map.idx(x, z)]) {
-        pts.push({ x: wx, y: map.bridgeH ?? 64, z: wz });
+        pts.push({ x: wx, y: map.bridgeTop ? map.bridgeTop(map.idx(x, z)) : (map.bridgeH ?? 64), z: wz });
       }
     }
   }
@@ -97,7 +99,8 @@ function sanitizeHotspotElevations(learner) {
       if (!Number.isFinite(h.x) || !Number.isFinite(h.z)) continue;
       const [cx, cz] = map.cellOf(h.x, h.z);
       if (!map.inside(cx, cz)) continue;
-      const onBridge = map.bridge?.[map.idx(cx, cz)] && Number(h.y) > 20;
+      const idx = map.idx(cx, cz);
+      const onBridge = map.bridge?.[idx] && (map.isUpperBridgeY ? map.isUpperBridgeY(idx, Number(h.y)) : Number(h.y) > 20);
       if (onBridge) continue;
       const gy = map.groundAt(h.x, h.z);
       if (!Number.isFinite(h.y) || Math.abs(h.y - gy) > 28) {
@@ -453,6 +456,7 @@ const DASHBOARD_HTML = `<!doctype html>
     <h3>🗺 分图空间与战术记忆 <span class="pill gold">坐标与爆破战术独立</span></h3>
     <div class="tabs" style="margin-bottom:0">
       <button class="tab on" data-map="sandline">🏜 沙城 (Sandline)</button>
+      <button class="tab" data-map="mirage">🕌 荒漠迷城 (Mirage)</button>
       <button class="tab" data-map="redline">🔴 红线 (Redline 1v1)</button>
     </div>
   </div>
@@ -577,7 +581,7 @@ function render(data) {
     (data.exists ? '数据文件已连接 (v3 混合大脑)' : '等待首次对局同步') + ' · ' + data.brainPath + ' · 上次同步: ' + fmtTime(data.updatedAt);
 
   document.getElementById('kpis').innerHTML = [
-    ['总训练回合 (全图互通)', cb.rounds, '沙城 ' + data.summary.sandline.rounds + ' · 红线 ' + data.summary.redline.rounds],
+    ['总训练回合 (全图互通)', cb.rounds, '沙城 ' + (data.summary.sandline?.rounds || 0) + ' · 迷城 ' + (data.summary.mirage?.rounds || 0) + ' · 红线 ' + (data.summary.redline?.rounds || 0)],
     ['全局互练对枪 (互通)', cb.selfPlayDuels, '当前图 ' + ms.selfPlayDuels + ' 次'],
     ['当前图近期胜率', stDef.recentWinRate + '%', '最近 12 局非互练样本'],
     ['防退化回滚次数', data.totalGuards, '当前图 ' + ms.guardTriggers + ' 次'],
@@ -640,7 +644,7 @@ function render(data) {
     const typeTag = r.selfPlay ? '<span class="tag sp">互练</span>' : '<span class="tag win">真人局</span>';
     const winTag = r.winner === 'CT' ? '<span class="tag ct">' + (r.mapId === 'redline' ? '蓝方' : 'CT') + '</span>' : '<span class="tag t">' + (r.mapId === 'redline' ? '红方' : 'T') + '</span>';
     const botTag = r.selfPlay ? '互练' : (r.botWon ? '<span class="tag win">胜</span>' : '<span class="tag lose">负</span>');
-    return '<tr><td>' + fmtTime(r.ts) + '</td><td>' + (r.mapId === 'redline' ? '红线' : '沙城') + '</td><td>' + (diffMap[r.difficulty] || r.difficulty) + '</td><td>' + typeTag + '</td><td>' + winTag + '</td><td>' + botTag + '</td><td>' + (styleMap[r.topStyle] || r.topStyle) + '</td><td>Lv.' + r.level + '</td><td>' + r.winRate + '%</td></tr>';
+    return '<tr><td>' + fmtTime(r.ts) + '</td><td>' + (r.mapId === 'redline' ? '红线' : r.mapId === 'mirage' ? '迷城' : '沙城') + '</td><td>' + (diffMap[r.difficulty] || r.difficulty) + '</td><td>' + typeTag + '</td><td>' + winTag + '</td><td>' + botTag + '</td><td>' + (styleMap[r.topStyle] || r.topStyle) + '</td><td>Lv.' + r.level + '</td><td>' + r.winRate + '%</td></tr>';
   }).join('') : '<tr><td colspan="9" style="color:#687387;text-align:center;padding:18px">暂无进化记录，进入游戏打一局或点右上角「离线模拟互练」即可实时显示</td></tr>';
 }
 async function refresh() {

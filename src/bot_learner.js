@@ -539,12 +539,18 @@ export class BotLearner {
       const area = map.areaName(x, z, 0);
       const site = map.siteOfArea?.(area);
       if (site === 'A' || site === 'B') return site;
-      if (area === '中路' || area === '中门' || area === 'CT 中路' || area === '暗道' || area === 'A 小' || area === 'B1') {
+      if (['中路', '中门', 'CT 中路', '暗道', 'A 小', 'B1', '中路匪口', 'VIP 窗口', '连接', '下水道', '椅子位', '梯子房'].includes(area)) {
         return area === 'A 小' ? 'A' : 'mid';
       }
     }
     const cx = Math.floor(x / 64);
     const cz = Math.floor(z / 64);
+    if (mapId === 'mirage') {
+      if ((cx >= 57 && cz >= 25 && cz <= 42) || (cx <= 21 && cz >= 44 && cz <= 56)) return null;
+      if (cz >= 44) return 'A';
+      if (cz <= 22) return 'B';
+      return 'mid';
+    }
     if (cz >= 54 || cz <= 3) return null;
     if (cx >= 43) return 'A';
     if (cx <= 22) return 'B';
@@ -563,6 +569,13 @@ export class BotLearner {
     const [cx, cz] = (map && typeof map.cellOf === 'function')
       ? map.cellOf(pos.x, pos.z)
       : [Math.floor(pos.x / 64), Math.floor(pos.z / 64)];
+    if (mapId === 'mirage') {
+      if ((cx >= 57 && cz >= 25 && cz <= 42) || (cx <= 21 && cz >= 44 && cz <= 56)) return null;
+      if (cz >= 55 && cx >= 43) return 'A_short';
+      if (cz >= 45 && cx >= 35) return 'A_long';
+      if (cz <= 18) return 'B_rush';
+      return 'Mid_to_B';
+    }
     if (cz <= 3 || cz >= 54) return null;
     if (cx >= 49) return 'A_long';
     if (cx >= 37 && cx <= 48 && cz <= 47) return 'A_short';
@@ -849,7 +862,9 @@ export class BotLearner {
     if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
     const cx = Math.floor(pos.x / 64);
     const cz = Math.floor(pos.z / 64);
-    const inSpawn = mapId !== 'redline' && (cz >= 54 || cz <= 5);
+    const inSpawn = mapId === 'mirage'
+      ? ((cx >= 57 && cz >= 25 && cz <= 42) || (cx <= 21 && cz >= 44 && cz <= 56))
+      : (mapId !== 'redline' && (cz >= 54 || cz <= 5));
     if (inSpawn) return;
     const gx = cx >> 1, gz = cz >> 1;
     let slot = m.hotspots.find(h => h.gx === gx && h.gz === gz && h.team === team);

@@ -869,10 +869,12 @@ export function getMaterials() {
   });
   const baseSandstone = sandstone(1, [0.96, 0.96, 0.96], 512);
   const basePlaster = plaster(3, [0.96, 0.96, 0.96], 512);
+  const basePaving = paving(5, [0.96, 0.96, 0.96]);
   const baseConcrete = concrete(6, 256);
   const baseCorr = corrugated(9, [0.92, 0.92, 0.92], 256);
   const basePlanks = planks(11, [0.92, 0.92, 0.92], 512, 4, true);
   const baseBeam = planks(15, [0.92, 0.92, 0.92], 256, 1, false);
+  const baseFabric = fabric(19, [0.96, 0.96, 0.96]);
   const ns95 = () => new THREE.Vector2(0.95, 0.95);
   cache = {
     sandstone: std(baseSandstone, { color: 0xd8b888, normalScale: ns95() }),
@@ -880,7 +882,7 @@ export function getMaterials() {
     sandstoneLight: std(baseSandstone, { color: 0xe3cba0 }),
     plaster: std(basePlaster, { color: 0xe4d7bc }),
     plasterWarm: std(basePlaster, { color: 0xdeb98e }),
-    floor: std(paving(5, [0.76, 0.69, 0.58]), { normalScale: ns95() }),
+    floor: std(basePaving, { color: 0xc2b094, normalScale: ns95() }),
     floorDark: std(baseConcrete, { color: 0xb0a898 }),
     sand: std(sand(7, 256)),
     crate: std(crate(8), { normalScale: ns95(), roughness: 1.0 }),
@@ -898,12 +900,21 @@ export function getMaterials() {
     bark: new THREE.MeshStandardMaterial({ ...baseBeam, color: 0x6a523b, roughness: 1 }),
     barrel: new THREE.MeshStandardMaterial({ ...baseCorr, color: 0x7a3822, metalness: 0.45, roughness: 0.9 }),
     barrel2: new THREE.MeshStandardMaterial({ ...baseCorr, color: 0x3c583c, metalness: 0.45, roughness: 0.9 }),
-    sandbag: new THREE.MeshStandardMaterial({ ...fabric(19, [0.62, 0.55, 0.40]), roughness: 1 }),
+    sandbag: new THREE.MeshStandardMaterial({ ...baseFabric, color: 0x9e8c66, roughness: 1 }),
     arenaWall: std(basePlaster, { color: 0xc6cbd2 }),
     arenaWallDark: std(baseSandstone, { color: 0x7a7f88 }),
     arenaFloor: std(baseConcrete, { color: 0x8e939b }),
     redPaint: new THREE.MeshStandardMaterial({ color: 0xc92424, roughness: 0.58, metalness: 0.12, vertexColors: true }),
     redCrate: std(baseCorr, { color: 0x454a52, metalness: 0.42, roughness: 0.88 }),
+    // Mirage 摩洛哥暖阳材质（复用已有程序化贴图，零额外生成与显存开销）
+    mirageTile: std(basePaving, { color: 0xe2d6be, normalScale: ns95() }),
+    mirageCarpet: new THREE.MeshStandardMaterial({ ...baseFabric, color: 0x962c25, roughness: 0.96, vertexColors: true }),
+    miragePlasterCream: std(basePlaster, { color: 0xeee3ce }),
+    miragePlasterWarm: std(basePlaster, { color: 0xdea178 }),
+    mirageTerracotta: std(baseSandstone, { color: 0xc97f56 }),
+    mirageStone: std(baseSandstone, { color: 0xdec7a0, normalScale: ns95() }),
+    mirageTeal: std(basePlanks, { color: 0x2e6472, roughness: 0.85, normalScale: ns95() }),
+    mirageVan: std(baseConcrete, { color: 0xe6e2d8, roughness: 0.55, metalness: 0.16 }),
   };
   return cache;
 }
