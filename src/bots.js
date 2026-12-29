@@ -158,7 +158,7 @@ const MAP_SPOTS = {
   },
 };
 const SPOTS = MAP_SPOTS.sandline;
-const spotsOf = (m) => MAP_SPOTS[m?.id] || MAP_SPOTS.sandline;
+const spotsOf = (m) => m?.botSpots || MAP_SPOTS[m?.id] || MAP_SPOTS.sandline;
 
 // 红线 (aim_redline) 1v1 / 多人对枪对称掩体点位（40×40 网格，配合全高出生盾、丰富前排头皮位、清空的中场）
 const REDLINE_SPOTS = {
@@ -330,18 +330,28 @@ export class TeamAI {
       this._hMovedAt = g.time;
     }
     const [cx, cz] = g.map.cellOf(h.pos.x, h.pos.z);
-    const isMirage = g.map?.id === 'mirage';
-    const inTSpawn = isMirage ? (cx >= 57 && cz >= 25 && cz <= 42) : (cz >= 54);
+    const rawCo = g.map.rawCallout ? g.map.rawCallout(h.pos.x, h.pos.z, h.pos.y) : '';
+    const isMirage = g.map?.id === 'mirage' && !g.map?.isValveMap;
+    const isSandline = g.map?.id === 'sandline' && !g.map?.isValveMap;
+    const inTSpawn = g.map?.isSpawnPos?.(h.pos)
+      || (typeof g.map?.isSpawnCell === 'function'
+        ? g.map.isSpawnCell(cx, cz, h.pos.y, rawCo)
+        : (isMirage ? (cx >= 57 && cz >= 25 && cz <= 42) : (isSandline && cz >= 54)));
     // 真人挂机、停在匪家或 3 秒未移动时，人机 100% 独立执行战术
     if (inTSpawn || g.time - (this._hMovedAt || 0) > 3) {
       this.plan.leader = null;
       return;
     }
-    if ((isMirage ? (cx <= 42 && cz >= 47) || (cx <= 20 && cz <= 22) : cz < 24) || g.time - (h.lastShot || -10) < 1.5) this.plan.executing = true;
-    if (!isMirage && cz >= 50) return;
+    const nearSite = !!g.map.inSite(h.pos) ||
+      (isMirage && ((cx <= 42 && cz >= 47) || (cx <= 20 && cz <= 22))) ||
+      (isSandline && cz < 24);
+    if (nearSite || g.time - (h.lastShot || -10) < 1.5) this.plan.executing = true;
+    if (isSandline && cz >= 50) return;
 
     let hRoute = null;
-    if (isMirage) {
+    if (typeof g.map?.classifyRoute === 'function') {
+      hRoute = g.map.classifyRoute(cx, cz, h.pos.y, rawCo);
+    } else if (isMirage) {
       if (cz >= 55 && cx >= 43) hRoute = 'A_short';
       else if (cz >= 45 && cx >= 43) hRoute = 'A_long';
       else if (cz <= 15) hRoute = 'B_rush';
@@ -353,9 +363,10 @@ export class TeamAI {
       else if (cx >= 16 && cx <= 30 && cz >= 29 && cz <= 37) hRoute = 'Mid_to_B';
       else if (cx >= 31 && cx <= 36 && cz <= 50) hRoute = h.pos.x > 34 * 64 ? 'A_short' : 'Mid_to_B';
     }
-    if (!hRoute) return;
+    const mapRoutes = spotsOf(g.map).routes || {};
+    if (!hRoute || !mapRoutes[hRoute]) return;
 
-    const newSite = spotsOf(g.map).routes[hRoute].site;
+    const newSite = mapRoutes[hRoute].site;
     const bots = g.players.filter(p => p.team === 'T' && p.isBot && p.alive && !p.inv.c4);
     if (!bots.length) return;
     bots.sort((a, b) => a.pos.distanceTo(h.pos) - b.pos.distanceTo(h.pos));
@@ -378,8 +389,18 @@ export class TeamAI {
     const g = this.game, m = g.map;
     if (!this.plan || !enemyPos) return;
     const area = m.areaName(enemyPos.x, enemyPos.z, enemyPos.y);
-    const midAreas = ['中路', '中门', 'CT 中路', '暗道', '中路匪口', 'VIP 窗口', '连接', '下水道', '椅子位', '梯子房'];
-    const site = m.siteOfArea(area) || (midAreas.includes(area) ? 'mid' : null);
+    const defaultMidAreas = [
+      '中路', '中门', 'CT 中路', '暗道', '中路匪口', 'VIP 窗口', '连接', '下水道', '椅子位', '梯子房',
+      '外场', '外场大仓', '大厅', '管道', '秘密地道',
+      '红屋', '红屋 (VIP)', '肘部', '甜甜圈', '黑屋', '水池',
+      '二道', '侧道', '锅炉房', '中路坡顶', '拱门',
+    ];
+    let site = m.siteOfArea(area) || (m.midAreas?.includes(area) || defaultMidAreas.includes(area) ? 'mid' : null);
+    if (!site && typeof m.classifyLane === 'function') {
+      const [ecx, ecz] = m.cellOf(enemyPos.x, enemyPos.z);
+      const rawCo = m.rawCallout ? m.rawCallout(enemyPos.x, enemyPos.z, enemyPos.y) : '';
+      site = m.classifyLane(ecx, ecz, enemyPos.y, rawCo);
+    }
     const hasC4 = !!(enemy && enemy.inv?.c4);
     this.plan.callout = { pos: enemyPos.clone(), t: g.time, site, hasC4, kind };
 
@@ -442,8 +463,20 @@ export class TeamAI {
 
     eligible.forEach((bot, idx) => {
       const [cx, cz] = m.cellOf(bot.pos.x, bot.pos.z);
+      const spRoutes = spotsOf(m).routes || {};
       let newRoute;
-      if (m.id === 'mirage') {
+      if (m.botSpots && spRoutes) {
+        const cands = newSite === 'B' ? ['B_rush', 'Mid_to_B'] : ['A_long', 'A_short'];
+        let bestRt = cands[idx % cands.length], bestDist = Infinity;
+        for (const rKey of cands) {
+          const rObj = spRoutes[rKey];
+          if (!rObj?.rally) continue;
+          const rPt = spotVec(m, rObj.rally);
+          const d = Math.hypot(bot.pos.x - rPt.x, bot.pos.z - rPt.z) + Math.abs(bot.pos.y - rPt.y) * 1.5;
+          if (d < bestDist) { bestDist = d; bestRt = rKey; }
+        }
+        newRoute = bestRt;
+      } else if (m.id === 'mirage') {
         if (newSite === 'B') {
           newRoute = (cz >= 22 && cz <= 38 && cx >= 24 && cx <= 52) ? 'Mid_to_B' : (idx % 2 === 0 ? 'B_rush' : 'Mid_to_B');
         } else {
@@ -454,13 +487,13 @@ export class TeamAI {
       } else {
         newRoute = (cx >= 24 && cz < 46) ? 'A_short' : (idx % 2 === 0 ? 'A_short' : 'A_long');
       }
-      const rt = spotsOf(m).routes[newRoute];
+      const rt = spRoutes[newRoute];
       let bestStage = 0;
       let bestD = Infinity;
       if (rt?.next?.length) {
         rt.next.forEach((wp, si) => {
-          const pt = m.cellCenter(wp[0], wp[1], !!wp[2]);
-          const d = Math.hypot(bot.pos.x - pt.x, bot.pos.z - pt.z);
+          const pt = spotVec(m, wp);
+          const d = Math.hypot(bot.pos.x - pt.x, bot.pos.z - pt.z) + Math.abs(bot.pos.y - pt.y) * 1.2;
           if (d < bestD) { bestD = d; bestStage = si; }
         });
       }
@@ -540,18 +573,23 @@ export class BotBrain {
     this._calloutProjAt = 0; this._calloutProjPos = null;
     this._lastSeenProjAt = 0; this._lastSeenProjPos = null;
     this._lastMoveDir = null;
-    this.cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false };
+    this.cmd = { forward: 0, side: 0, jump: false, duck: false, walk: false, yaw: 0, pitch: 0, attack: false, attack2: false, reload: false, use: false, ladderDir: 0 };
     this.desiredYaw = this.p.yaw; this.desiredPitch = 0;
     this.nadeDone = false; this.defuseSmokeDone = false;
   }
 
   _headY(x, z, hintY = null) {
     const map = this.game.map;
+    if (map?.isValveMap) {
+      return map.groundAt(x, z, hintY ?? this.p.pos.y) + 63;
+    }
     if (map && typeof map.groundAt === 'function' && typeof map.cellOf === 'function' && typeof map.inside === 'function') {
       const [cx, cz] = map.cellOf(x, z);
       if (map.inside(cx, cz)) {
         const idx = map.idx(cx, cz);
-        if (map.bridge?.[idx] && map.isUpperBridgeY?.(idx, hintY ?? this.p.pos.y)) return map.bridgeTop(idx) + 63;
+        if (map.bridge?.[idx] && map.isUpperBridgeY?.(idx, hintY ?? this.p.pos.y)) {
+          return (map.upperGroundAt ? map.upperGroundAt(x, z) : map.bridgeTop(idx)) + 63;
+        }
         return map.groundAt(x, z) + 63;
       }
     }
@@ -589,11 +627,21 @@ export class BotBrain {
         const ang = baseAng + rel;
         const cx = p.pos.x + Math.cos(ang) * r;
         const cz = p.pos.z + Math.sin(ang) * r;
-        if (map && typeof map.cellOf === 'function' && typeof map.walkable === 'function') {
+        let candLayer = 0;
+        let candY = p.pos.y;
+        if (map?.isValveMap) {
+          if (!map.walkableAt(cx, cz, p.pos.y)) continue;
+          candY = map.groundAt(cx, cz, p.pos.y);
+        } else if (map && typeof map.cellOf === 'function' && typeof map.walkable === 'function') {
           const [gx, gz] = map.cellOf(cx, cz);
-          if (!map.walkable(gx, gz)) continue;
+          if (!map.inside(gx, gz)) continue;
+          const gi = map.idx(gx, gz);
+          candLayer = map.isUpperBridgeY?.(gi, p.pos.y) ? 1 : 0;
+          if (!map.walkable(gx, gz, candLayer)) continue;
+          candY = candLayer === 1 && map.upperGroundAt ? map.upperGroundAt(cx, cz) : map.groundAt(cx, cz);
+        } else if (map && typeof map.groundAt === 'function') {
+          candY = map.groundAt(cx, cz);
         }
-        const candY = (map && typeof map.groundAt === 'function') ? map.groundAt(cx, cz) : p.pos.y;
         if (Math.abs(candY - p.pos.y) > 24) continue;
         // 不能穿墙进掩体
         const vx = cx - p.pos.x, vz = cz - p.pos.z;
@@ -785,7 +833,7 @@ export class BotBrain {
 
   update(dt) {
     const g = this.game, p = this.p, cmd = this.cmd;
-    cmd.attack = false; cmd.attack2 = false; cmd.reload = false; cmd.use = false; cmd.jump = false; cmd.duck = false; cmd.walk = false;
+    cmd.attack = false; cmd.attack2 = false; cmd.reload = false; cmd.use = false; cmd.jump = false; cmd.duck = false; cmd.walk = false; cmd.ladderDir = 0;
     if (!p.alive) return cmd;
 
     this.thinkT -= dt;
@@ -1258,8 +1306,8 @@ export class BotBrain {
       cmd.forward = 0; cmd.side = 0;
     }
 
-    // 三层防卡死脱困（基于真实位移检测 + 一致方向绕行 + 仅在矮障/短脉冲时跳跃）
-    if (moveDir && !wantStop && !this.atGoal && !this.throwing && !this.action) {
+    // 三层防卡死脱困（基于真实位移检测 + 一致方向绕行 + 仅在矮障/短脉冲时跳跃；梯子攀爬时跳过）
+    if (moveDir && !wantStop && !this.atGoal && !this.throwing && !this.action && !p.onLadder && !cmd.ladderDir) {
       const moved = Math.hypot(p.pos.x - this._progX, p.pos.z - this._progZ);
       if (moved >= 42 || this._progT === 0) {
         this._progX = p.pos.x; this._progZ = p.pos.z; this._progT = g.time;
@@ -1389,7 +1437,9 @@ export class BotBrain {
       } else {
         if (g._pathTick !== g.time) { g._pathTick = g.time; g._pathCount = 0; }
         g._pathCount++;
-        const gy = this.goalUpper ? 64 : this.goal.y;
+        const gy = g.map.isValveMap
+          ? this.goal.y
+          : (this.goalUpper ? (g.map.bridgeTopAt ? g.map.bridgeTopAt(this.goal.x, this.goal.z) : this.goal.y) : this.goal.y);
         this.path = g.map.findPath(p.pos.x, p.pos.z, this.goal.x, this.goal.z, p.pos.y, gy);
         this.pathIdx = 1;
         this.repathAt = g.time + 2.2 + Math.random() * 0.9;
@@ -1399,12 +1449,32 @@ export class BotBrain {
     while (this.pathIdx < this.path.length) {
       const wp = this.path[this.pathIdx];
       const d = Math.hypot(wp.x - p.pos.x, wp.z - p.pos.z);
+      const dy = Math.abs(wp.y - p.pos.y);
       const last = this.pathIdx === this.path.length - 1;
-      if (d < (last ? 22 : 50)) this.pathIdx++;
-      else break;
+      if (wp.isLadder) {
+        if (d < 46 && dy < 28) this.pathIdx++;
+        else break;
+      } else if (d < (last ? 22 : 50) && dy < (last ? 48 : 64)) {
+        this.pathIdx++;
+      } else {
+        break;
+      }
     }
     if (this.pathIdx >= this.path.length) { this.atGoal = true; return null; }
     const wp = this.path[this.pathIdx];
+    if (wp.isLadder) {
+      const lad = wp.ladder;
+      const lx = lad ? (lad.x + (lad.nx || 0) * 18) : wp.x;
+      const lz = lad ? (lad.z + (lad.nz || 0) * 18) : wp.z;
+      const dLad = Math.hypot(lx - p.pos.x, lz - p.pos.z);
+      if (dLad < 44) {
+        this.cmd.ladderDir = wp.ladderDir || (wp.y >= p.pos.y ? 1 : -1);
+      }
+      const vxL = lx - p.pos.x, vzL = lz - p.pos.z;
+      const vlL = Math.hypot(vxL, vzL);
+      if (vlL > 4) return (this._mv || (this._mv = new THREE.Vector3())).set(vxL / vlL, 0, vzL / vlL);
+      return (this._mv || (this._mv = new THREE.Vector3())).set(-(lad?.nx || 0), 0, -(lad?.nz || 0));
+    }
     let vx = wp.x - p.pos.x, vz = wp.z - p.pos.z;
     const vl = Math.hypot(vx, vz);
     if (vl < 1) return null;
@@ -1638,7 +1708,9 @@ export class BotBrain {
         const ts = g.players.filter(q => q.alive && q.team === 'T' && q.isBot);
         ts.sort((a, b) => a.pos.distanceTo(bomb.pos) - b.pos.distanceTo(bomb.pos));
         if (ts[0] === p || (ts[1] === p && p.pos.distanceTo(bomb.pos) < 800)) {
-          this.setGoal(bomb.pos.clone(), 'pickupC4_' + (bomb.pos.x | 0));
+          const [bcx, bcz] = map.cellOf(bomb.pos.x, bomb.pos.z);
+          const bombUpper = map.inside(bcx, bcz) && map.isUpperBridgeY(map.idx(bcx, bcz), bomb.pos.y);
+          this.setGoal(bomb.pos.clone(), 'pickupC4_' + (bomb.pos.x | 0), null, null, bombUpper);
           return;
         }
       }
@@ -1649,22 +1721,25 @@ export class BotBrain {
         if (!this.postSpot || this.postSpot.site !== site) {
           const list = site === 'A' ? spotsOf(map).postA : spotsOf(map).postB;
           const s = list[(p.id + this.packRank) % list.length];
-          const lk = map.cellCenter(...s.look); lk.y = this._headY(lk.x, lk.z, lk.y);
-          const al = s.alt ? map.cellCenter(...s.alt) : null;
+          const lk = spotVec(map, s.look); lk.y = this._headY(lk.x, lk.z, lk.y);
+          const al = s.alt ? spotVec(map, s.alt) : null;
           if (al) al.y = this._headY(al.x, al.z, al.y);
           this.postSpot = {
             site,
             pos: jitterCell(map, s.c, 0.8),
+            upper: !map.isValveMap && !!s.c[2],
             look: lk,
             alt: al,
           };
         }
         // 听到拆包声时主动拉出打拆包者！
         if (bomb.defuser && p.pos.distanceTo(bomb.pos) < 1100) {
-          this.setGoal(bomb.pos.clone(), 'peekDefuser', bomb.pos.clone().setY(bomb.pos.y + 42));
+          const [bcx, bcz] = map.cellOf(bomb.pos.x, bomb.pos.z);
+          const bombUpper = map.inside(bcx, bcz) && map.isUpperBridgeY(map.idx(bcx, bcz), bomb.pos.y);
+          this.setGoal(bomb.pos.clone(), 'peekDefuser', bomb.pos.clone().setY(bomb.pos.y + 42), null, bombUpper);
           return;
         }
-        this.setGoal(this.postSpot.pos, 'post_' + site, this.postSpot.look, this.postSpot.alt);
+        this.setGoal(this.postSpot.pos, 'post_' + site, this.postSpot.look, this.postSpot.alt, this.postSpot.upper);
         return;
       }
 
@@ -1696,7 +1771,7 @@ export class BotBrain {
       const rt = sp.routes[this.route] || sp.routes.A_long;
       if (!plan.executing) {
         const sameLaneBots = g.players.filter(q => q.alive && q.team === 'T' && q.isBot && q.brain?.route === this.route);
-        const rallyPt = map.cellCenter(rt.rally[0], rt.rally[1]);
+        const rallyPt = spotVec(map, rt.rally);
         const readyCount = sameLaneBots.filter(q => q.pos.distanceTo(rallyPt) < 300).length;
         if (g.roundClock <= plan.exec || (sameLaneBots.length > 0 && readyCount >= Math.max(1, sameLaneBots.length - 1))) {
           plan.executing = true;
@@ -1710,11 +1785,12 @@ export class BotBrain {
         if (!this.plantSpot) {
           const pc = plantList[p.id % plantList.length];
           this.plantSpot = jitterCell(map, pc, 0.5);
+          this.plantUpper = !map.isValveMap && !!pc[2];
         }
         const entryAhead = g.players.some(q => q !== p && q.alive && q.team === 'T' &&
           (map.inSite(q.pos) === siteKey || q.pos.distanceTo(this.plantSpot) < p.pos.distanceTo(this.plantSpot) - 80));
         if (map.inSite(p.pos) === siteKey) {
-          this.setGoal(this.plantSpot, 'toPlant_' + siteKey);
+          this.setGoal(this.plantSpot, 'toPlant_' + siteKey, null, null, !!this.plantUpper);
           if (p.pos.distanceTo(this.plantSpot) < 125 && !this.target && g.time >= this.hurtUntil) {
             if (p.slot !== 'c4') switchSlot(g, p, 'c4');
             this.action = 'plant';
@@ -1725,14 +1801,14 @@ export class BotBrain {
         if (!plan.executing || (!entryAhead && g.players.some(q => q !== p && q.alive && q.team === 'T'))) {
           // 走常规抱团路线节点，但保持略靠后
         } else {
-          this.setGoal(this.plantSpot, 'rushPlant_' + siteKey);
+          this.setGoal(this.plantSpot, 'rushPlant_' + siteKey, null, null, !!this.plantUpper);
           return;
         }
       }
 
       // 7) 抱团集结 → 同步投掷进点烟闪 → 集体突破清点
       if (!plan.executing) {
-        this.setGoal(jitterCell(map, rt.rally, 1.8), 'rally_' + this.route);
+        this.setGoal(jitterCell(map, rt.rally, 1.8), 'rally_' + this.route, null, null, !map.isValveMap && !!rt.rally[2]);
         if (this.atGoal && !this.execNadeDone && g.time >= this.nextNadeAt) this.tryUtility('exec');
         return;
       }
@@ -1758,20 +1834,25 @@ export class BotBrain {
       const nexts = rt.next || [];
       if (this.stage < nexts.length) {
         const wp = nexts[this.stage];
-        const isUpper = !!wp[2];
-        const pt = map.cellCenter(wp[0], wp[1], isUpper);
+        const isUpper = !map.isValveMap && !!wp[2];
+        const pt = spotVec(map, wp);
         const lk = rt.looks?.[this.stage];
         if (lk) {
-          const lkPos = map.cellCenter(lk[0], lk[1], isUpper);
+          const lkPos = map.isValveMap ? spotVec(map, lk) : map.cellCenter(lk[0], lk[1], lk.length >= 3 ? !!lk[2] : isUpper);
           lkPos.y = this._headY(lkPos.x, lkPos.z, lkPos.y);
           this.routeLook = lkPos;
         }
         this.setGoal(pt, `rt_${this.route}_${this.stage}`, null, null, isUpper);
-        if (Math.hypot(p.pos.x - pt.x, p.pos.z - pt.z) < 155 && Math.abs(p.pos.y - pt.y) < 42) this.stage++;
+        if (Math.hypot(p.pos.x - pt.x, p.pos.z - pt.z) < 155 && Math.abs(p.pos.y - pt.y) < 56) this.stage++;
       } else {
-        const siteCells = map.sites[siteKey].cells;
-        if (!this.siteSpot) this.siteSpot = map.randomCellIn(siteCells[0], siteCells[1], siteCells[2], siteCells[3]);
-        this.setGoal(this.siteSpot, 'clearSite_' + siteKey);
+        const siteObj = map.sites[siteKey];
+        const siteUpper = !map.isValveMap && !!siteObj?.upper;
+        if (!this.siteSpot) {
+          this.siteSpot = map.randomPointInSite
+            ? map.randomPointInSite(siteKey, Math.random)
+            : map.randomCellIn(siteObj.cells[0], siteObj.cells[1], siteObj.cells[2], siteObj.cells[3], Math.random, siteUpper);
+        }
+        this.setGoal(this.siteSpot, 'clearSite_' + siteKey, null, null, siteUpper);
       }
       return;
     }
@@ -1796,8 +1877,8 @@ export class BotBrain {
 
       // 绝对来不及且无钳子距离过远：战术保枪
       if (timeLeft < need - 0.8 && d > 550 && aliveCTs.filter(q => q.alive).length <= 2) {
-        const sv = spotsOf(map).saveSpot || [46, 21];
-        this.setGoal(map.cellCenter(sv[0], sv[1]), 'saveGun');
+        const sv = spotsOf(map).saveSpot || (map.isValveMap ? map.spawns?.CT?.[0] : [46, 21]);
+        this.setGoal(spotVec(map, sv), 'saveGun', null, null, !map.isValveMap && !!sv?.[2]);
         return;
       }
 
@@ -1813,17 +1894,19 @@ export class BotBrain {
           this.throwing = { yaw: Math.atan2(-dx, -dz), pitch: -0.25, underhand: true, until: g.time + 1.5 };
           return;
         }
-        this.setGoal(bomb.pos.clone(), 'retakeDefuse');
+        const [bcx, bcz] = map.cellOf(bomb.pos.x, bomb.pos.z);
+        const bombUpper = map.inside(bcx, bcz) && map.isUpperBridgeY(map.idx(bcx, bcz), bomb.pos.y);
+        this.setGoal(bomb.pos.clone(), 'retakeDefuse', null, null, bombUpper);
         const closeThreat = this.target && this.target.alive && (p.pos.distanceTo(this.target.pos) < 650 && timeLeft > need + 1.8);
         if (d < 58 && !closeThreat) this.action = 'defuse';
       } else {
         // 掩护拆包队友：站在包点掩体侧架住 T 守包常见方向，不跟拆包队友叠罗汉
         const guardList = bomb.site === 'A' ? spotsOf(map).holdA : spotsOf(map).holdB;
         const gs = guardList[p.id % guardList.length];
-        const gLk = map.cellCenter(...gs.look); gLk.y = this._headY(gLk.x, gLk.z, gLk.y);
-        const gAl = gs.alt ? map.cellCenter(...gs.alt) : null;
+        const gLk = spotVec(map, gs.look); gLk.y = this._headY(gLk.x, gLk.z, gLk.y);
+        const gAl = gs.alt ? spotVec(map, gs.alt) : null;
         if (gAl) gAl.y = this._headY(gAl.x, gAl.z, gAl.y);
-        this.setGoal(jitterCell(map, gs.c, 0.9), 'guardDefuse_' + bomb.site, gLk, gAl);
+        this.setGoal(jitterCell(map, gs.c, 0.9), 'guardDefuse_' + bomb.site, gLk, gAl, !map.isValveMap && !!gs.c[2]);
       }
       return;
     }
@@ -1836,7 +1919,9 @@ export class BotBrain {
         const dir = _b.copy(bomb.pos).setY(bomb.pos.y + 15).sub(eye);
         const len = dir.length() || 1; dir.divideScalar(len);
         if (!rayBlocked(g.world, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, len)) {
-          this.setGoal(p.pos.clone(), 'campDroppedC4', bomb.pos.clone().setY(this._headY(bomb.pos.x, bomb.pos.z, bomb.pos.y)));
+          const [pcx, pcz] = map.cellOf(p.pos.x, p.pos.z);
+          const pUpper = map.inside(pcx, pcz) && map.isUpperBridgeY(map.idx(pcx, pcz), p.pos.y);
+          this.setGoal(p.pos.clone(), 'campDroppedC4', bomb.pos.clone().setY(this._headY(bomb.pos.x, bomb.pos.z, bomb.pos.y)), null, pUpper);
           return;
         }
       }
@@ -1851,10 +1936,10 @@ export class BotBrain {
       if (canRotate) {
         const list = plan.alert.site === 'A' ? spotsOf(map).holdA : spotsOf(map).holdB;
         const s = list[p.id % list.length];
-        const lookP = map.cellCenter(...s.look); lookP.y = this._headY(lookP.x, lookP.z, lookP.y);
-        const altP = s.alt ? map.cellCenter(...s.alt) : null;
+        const lookP = spotVec(map, s.look); lookP.y = this._headY(lookP.x, lookP.z, lookP.y);
+        const altP = s.alt ? spotVec(map, s.alt) : null;
         if (altP) altP.y = this._headY(altP.x, altP.z, altP.y);
-        this.setGoal(jitterCell(map, s.c, 0.9), 'rotate_' + plan.alert.site, lookP, altP);
+        this.setGoal(jitterCell(map, s.c, 0.9), 'rotate_' + plan.alert.site, lookP, altP, !map.isValveMap && !!s.c[2]);
         // 回防接近交火区最后 680 单位且时间充裕时静步摸近抓侧身
         if (plan.alert.pos && p.pos.distanceTo(plan.alert.pos) < 680 && g.roundClock > 25 && !plan.alert.urgent && this._iq().stealthIQ >= 0.45 && !this.target && g.time >= this.hurtUntil) {
           this.walkMode = true;
@@ -1867,11 +1952,12 @@ export class BotBrain {
     if (this.hold) {
       if (!this.holdPos) {
         this.holdPos = jitterCell(map, this.hold.c, 0.75);
-        this.holdLook = map.cellCenter(...this.hold.look); this.holdLook.y = this._headY(this.holdLook.x, this.holdLook.z, this.holdLook.y);
-        this.holdAlt = this.hold.alt ? map.cellCenter(...this.hold.alt) : null;
+        this.holdUpper = !map.isValveMap && !!this.hold.c[2];
+        this.holdLook = spotVec(map, this.hold.look); this.holdLook.y = this._headY(this.holdLook.x, this.holdLook.z, this.holdLook.y);
+        this.holdAlt = this.hold.alt ? spotVec(map, this.hold.alt) : null;
         if (this.holdAlt) this.holdAlt.y = this._headY(this.holdAlt.x, this.holdAlt.z, this.holdAlt.y);
       }
-      this.setGoal(this.holdPos, 'hold_' + this.role, this.holdLook, this.holdAlt);
+      this.setGoal(this.holdPos, 'hold_' + this.role, this.holdLook, this.holdAlt, !!this.holdUpper);
       if (this.atGoal && g.time >= this.nextNadeAt && (this.lastSeenRecent() || (this.lookAt && g.time < this.lookUntil))) {
         const earlyUrg = g.botLearner?.getEarlyUtilityUrgency?.(g.map?.id, this.diff) || 0;
         const uProb = this.skill.utilityProb ?? 0.65;
@@ -1929,10 +2015,10 @@ export class BotBrain {
       const rt = spotsOf(map).routes[this.route];
       if (!rt) return false;
       if (p.inv.grenades.includes('smokegrenade') && rt.smoke) {
-        target = map.cellCenter(rt.smoke[0], rt.smoke[1]);
+        target = spotVec(map, rt.smoke);
         prefer = ['smokegrenade'];
       } else if (rt.flash) {
-        target = map.cellCenter(rt.flash[0], rt.flash[1]);
+        target = spotVec(map, rt.flash);
         prefer = ['flashbang', 'molotov', 'hegrenade'];
       }
     } else if (kind === 'flush' && this.lastSeen) {
@@ -1969,11 +2055,24 @@ export class BotBrain {
   }
 }
 
+function spotVec(map, pt) {
+  if (!pt) return new THREE.Vector3();
+  if (map.spotPos) return map.spotPos(pt);
+  return map.cellCenter(pt[0], pt[1], !!pt[2]);
+}
+
 function jitterCell(map, c, r = 1) {
-  const pos = map.cellCenter(c[0], c[1]);
+  const base = spotVec(map, c);
+  const pos = base.clone();
   pos.x += (Math.random() - 0.5) * 38 * r; pos.z += (Math.random() - 0.5) * 38 * r;
+  if (map.isValveMap) {
+    if (!map.walkableAt(pos.x, pos.z, base.y)) return base;
+    pos.y = map.groundAt(pos.x, pos.z, base.y);
+    return pos;
+  }
+  const upper = !!c[2];
   const [cx, cz] = map.cellOf(pos.x, pos.z);
-  if (!map.walkable(cx, cz)) return map.cellCenter(c[0], c[1]);
+  if (!map.walkable(cx, cz, upper ? 1 : 0)) return base;
   return pos;
 }
 

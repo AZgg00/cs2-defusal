@@ -27,11 +27,14 @@ const BRAIN_PATH = process.env.BOT_BRAIN_PATH
   ? path.resolve(process.env.BOT_BRAIN_PATH)
   : path.join(os.homedir(), 'Library', 'Application Support', 'com.defusal.tactical', 'bot-brain.json');
 
-const MAP_LIST = ['sandline', 'mirage', 'redline'];
+const MAP_LIST = ['sandline', 'mirage', 'nuke', 'ancient', 'inferno', 'redline'];
 const MAP_META = {
-  sandline: { label: '沙城 Sandline', worldSize: 72 * 64 },
-  mirage: { label: '荒漠迷城 Mirage', worldSize: 72 * 64 },
-  redline: { label: '红线 Redline', worldSize: 40 * 64 },
+  sandline: { label: '沙城 Sandline', short: '沙城', worldSize: 72 * 64 },
+  mirage:   { label: '荒漠迷城 Mirage', short: '迷城', worldSize: 72 * 64 },
+  nuke:     { label: '核子危机 Nuke', short: '核子', worldSize: 72 * 64 },
+  ancient:  { label: '远古遗迹 Ancient', short: '遗迹', worldSize: 72 * 64 },
+  inferno:  { label: '炼狱小镇 Inferno', short: '小镇', worldSize: 72 * 64 },
+  redline:  { label: '红线 Redline', short: '红线', worldSize: 40 * 64 },
 };
 const T_TACTIC_LABELS = {
   '0': 'A大爆发',
@@ -71,17 +74,35 @@ function getWalkablePoints(mapId) {
   if (_walkCache.has(mid)) return _walkCache.get(mid);
   const map = getSimMap(mid);
   const pts = [];
+  if (map.isValveMap && map.valveNav) {
+    const nav = map.valveNav;
+    const flags = nav.cs2n.areaFlags;
+    for (let a = 0; a < nav.nAreas; a++) {
+      if (nav.reachable && !nav.reachable[a]) continue;
+      if (flags[a] & (32 | 64)) continue; // skip CT/T spawn zones
+      pts.push({ x: nav.cx[a], y: nav.cy[a], z: nav.cz[a] });
+    }
+    _walkCache.set(mid, pts);
+    return pts;
+  }
   for (let z = 0; z < map.H; z++) {
     for (let x = 0; x < map.W; x++) {
-      if (mid === 'sandline' && (z >= 54 || z <= 5)) continue;
-      if (mid === 'mirage' && ((x >= 57 && z >= 25 && z <= 42) || (x <= 21 && z >= 44 && z <= 56))) continue;
-      if (mid === 'redline' && (z < 9 || z > 30 || x < 6 || x > 33)) continue;
-      if (!map.walkable(x, z)) continue;
       const wx = (x + 0.5) * 64;
       const wz = (z + 0.5) * 64;
-      pts.push({ x: wx, y: map.groundAt(wx, wz), z: wz });
-      if (map.bridge?.[map.idx(x, z)]) {
-        pts.push({ x: wx, y: map.bridgeTop ? map.bridgeTop(map.idx(x, z)) : (map.bridgeH ?? 64), z: wz });
+      if (map.walkable(x, z, 0)) {
+        const gy = map.groundAt(wx, wz);
+        const inSp = typeof map.isSpawnCell === 'function'
+          ? map.isSpawnCell(x, z, gy)
+          : (mid === 'sandline' ? (z >= 54 || z <= 5)
+            : mid === 'mirage' ? ((x >= 57 && z >= 25 && z <= 42) || (x <= 21 && z >= 44 && z <= 56))
+            : mid === 'redline' ? (z < 9 || z > 30 || x < 6 || x > 33) : false);
+        if (!inSp) pts.push({ x: wx, y: gy, z: wz });
+      }
+      const bi = map.idx(x, z);
+      if (map.bridge?.[bi] && map.walkable(x, z, 1)) {
+        const uy = map.upperGroundAt ? map.upperGroundAt(wx, wz) : (map.bridgeTop ? map.bridgeTop(bi) : (map.bridgeH ?? 64));
+        const inSpU = typeof map.isSpawnCell === 'function' ? map.isSpawnCell(x, z, uy) : false;
+        if (!inSpU) pts.push({ x: wx, y: uy, z: wz });
       }
     }
   }
@@ -97,12 +118,19 @@ function sanitizeHotspotElevations(learner) {
     const map = getSimMap(mapId);
     for (const h of m.hotspots) {
       if (!Number.isFinite(h.x) || !Number.isFinite(h.z)) continue;
+      if (map.isValveMap) {
+        const gy = map.groundAt(h.x, h.z, Number.isFinite(h.y) ? h.y : null);
+        if (!Number.isFinite(h.y) || Math.abs(h.y - gy) > 40) {
+          h.y = gy;
+          repaired++;
+        }
+        continue;
+      }
       const [cx, cz] = map.cellOf(h.x, h.z);
       if (!map.inside(cx, cz)) continue;
       const idx = map.idx(cx, cz);
       const onBridge = map.bridge?.[idx] && (map.isUpperBridgeY ? map.isUpperBridgeY(idx, Number(h.y)) : Number(h.y) > 20);
-      if (onBridge) continue;
-      const gy = map.groundAt(h.x, h.z);
+      const gy = onBridge ? (map.upperGroundAt ? map.upperGroundAt(h.x, h.z) : map.bridgeTop(idx)) : map.groundAt(h.x, h.z);
       if (!Number.isFinite(h.y) || Math.abs(h.y - gy) > 28) {
         h.y = gy;
         repaired++;
@@ -158,7 +186,7 @@ function buildPayload() {
     const m = learner.maps[mapId] || null;
     summary[mapId] = {
       label: MAP_META[mapId].label,
-      worldSize: MAP_META[mapId].worldSize,
+      worldSize: getSimMap(mapId).worldSize || MAP_META[mapId].worldSize,
       rounds: m?.rounds || 0,
       botWins: m?.botWins || 0,
       selfPlayDuels: m?.selfPlayDuels || 0,
@@ -435,7 +463,7 @@ const DASHBOARD_HTML = `<!doctype html>
   </header>
 
   <div class="section-hd">
-    <h3>🧠 全图互通 · 枪法与身法大脑 <span class="pill">沙城 + 红线共享</span></h3>
+    <h3>🧠 全图互通 · 枪法与身法大脑 <span class="pill">全 6 图互通共享</span></h3>
     <div class="toast" id="toast"></div>
   </div>
   <div class="kpis" id="kpis"></div>
@@ -454,9 +482,12 @@ const DASHBOARD_HTML = `<!doctype html>
 
   <div class="section-hd" style="border-top:1px solid var(--border);padding-top:16px">
     <h3>🗺 分图空间与战术记忆 <span class="pill gold">坐标与爆破战术独立</span></h3>
-    <div class="tabs" style="margin-bottom:0">
+    <div class="tabs" style="margin-bottom:0;flex-wrap:wrap">
       <button class="tab on" data-map="sandline">🏜 沙城 (Sandline)</button>
       <button class="tab" data-map="mirage">🕌 荒漠迷城 (Mirage)</button>
+      <button class="tab" data-map="nuke">☢️ 核子危机 (Nuke)</button>
+      <button class="tab" data-map="ancient">🏛 远古遗迹 (Ancient)</button>
+      <button class="tab" data-map="inferno">🔥 炼狱小镇 (Inferno)</button>
       <button class="tab" data-map="redline">🔴 红线 (Redline 1v1)</button>
     </div>
   </div>
@@ -474,8 +505,8 @@ const DASHBOARD_HTML = `<!doctype html>
   </div>
 
   <div id="map-tactics-sandline" class="grid2" style="margin-bottom:14px">
-    <div class="card"><h2>T 阵营战术偏好 <small>沙城爆破独有</small></h2><div id="tactics-box"></div></div>
-    <div class="card"><h2>CT 阵型偏好 <small>沙城爆破独有</small></h2><div id="forms-box"></div></div>
+    <div class="card"><h2>T 阵营战术偏好 <small>爆破地图独立记忆</small></h2><div id="tactics-box"></div></div>
+    <div class="card"><h2>CT 阵型偏好 <small>爆破地图独立记忆</small></h2><div id="forms-box"></div></div>
   </div>
   <div id="map-tactics-redline" class="card" style="display:none;margin-bottom:14px">
     <h2>红线 1v1 优质架点权重 <small>无爆破战术 · 枪法与身法进度已与沙城完全互通</small></h2>
@@ -580,8 +611,10 @@ function render(data) {
   document.getElementById('meta-line').textContent =
     (data.exists ? '数据文件已连接 (v3 混合大脑)' : '等待首次对局同步') + ' · ' + data.brainPath + ' · 上次同步: ' + fmtTime(data.updatedAt);
 
+  const mapShort = { sandline: '沙城', mirage: '迷城', nuke: '核子', ancient: '遗迹', inferno: '小镇', redline: '红线' };
+  const mapRoundsTxt = Object.keys(mapShort).map(k => mapShort[k] + ' ' + (data.summary[k]?.rounds || 0)).join(' · ');
   document.getElementById('kpis').innerHTML = [
-    ['总训练回合 (全图互通)', cb.rounds, '沙城 ' + (data.summary.sandline?.rounds || 0) + ' · 迷城 ' + (data.summary.mirage?.rounds || 0) + ' · 红线 ' + (data.summary.redline?.rounds || 0)],
+    ['总训练回合 (全图互通)', cb.rounds, mapRoundsTxt],
     ['全局互练对枪 (互通)', cb.selfPlayDuels, '当前图 ' + ms.selfPlayDuels + ' 次'],
     ['当前图近期胜率', stDef.recentWinRate + '%', '最近 12 局非互练样本'],
     ['防退化回滚次数', data.totalGuards, '当前图 ' + ms.guardTriggers + ' 次'],
@@ -644,7 +677,7 @@ function render(data) {
     const typeTag = r.selfPlay ? '<span class="tag sp">互练</span>' : '<span class="tag win">真人局</span>';
     const winTag = r.winner === 'CT' ? '<span class="tag ct">' + (r.mapId === 'redline' ? '蓝方' : 'CT') + '</span>' : '<span class="tag t">' + (r.mapId === 'redline' ? '红方' : 'T') + '</span>';
     const botTag = r.selfPlay ? '互练' : (r.botWon ? '<span class="tag win">胜</span>' : '<span class="tag lose">负</span>');
-    return '<tr><td>' + fmtTime(r.ts) + '</td><td>' + (r.mapId === 'redline' ? '红线' : r.mapId === 'mirage' ? '迷城' : '沙城') + '</td><td>' + (diffMap[r.difficulty] || r.difficulty) + '</td><td>' + typeTag + '</td><td>' + winTag + '</td><td>' + botTag + '</td><td>' + (styleMap[r.topStyle] || r.topStyle) + '</td><td>Lv.' + r.level + '</td><td>' + r.winRate + '%</td></tr>';
+    return '<tr><td>' + fmtTime(r.ts) + '</td><td>' + (mapShort[r.mapId] || r.mapId) + '</td><td>' + (diffMap[r.difficulty] || r.difficulty) + '</td><td>' + typeTag + '</td><td>' + winTag + '</td><td>' + botTag + '</td><td>' + (styleMap[r.topStyle] || r.topStyle) + '</td><td>Lv.' + r.level + '</td><td>' + r.winRate + '%</td></tr>';
   }).join('') : '<tr><td colspan="9" style="color:#687387;text-align:center;padding:18px">暂无进化记录，进入游戏打一局或点右上角「离线模拟互练」即可实时显示</td></tr>';
 }
 async function refresh() {

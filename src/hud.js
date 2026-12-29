@@ -341,12 +341,24 @@ export class HUD {
       else if (g.phase === 'freeze' && !isAim && g.round <= 1 && g.phaseT > ROUND.freeze - 6) hint = isTouch ? '点击左下 <b>🛒 商店</b> 买枪与换红皮/刀' : '按 <b>B</b> 购买武器 · 按 <b>K</b> 更换武器红皮与 CS2 刀具';
       if (!hint) {
         this._lookT = (this._lookT || 0) - dt;
-        if (this._lookT <= 0) { this._lookT = 0.08; this._lookIdx = g.lookDropped ? g.lookDropped(me) : -1; }
-        const d = this._lookIdx >= 0 ? g.dropped[this._lookIdx] : null;
-        if (d) {
-          const lbl = WEAPONS[d.item.id]?.slot === 'grenade' ? WEAPONS[d.item.id].name : (me.weaponLabelFor ? me.weaponLabelFor(d.item.id) : WEAPONS[d.item.id]?.name);
-          const nm = d.item.skin && d.item.skin !== 'vanilla' && WEAPONS[d.item.id]?.slot !== 'grenade' ? weaponSkinLabel(d.item.id, d.item.skin) : lbl;
-          hint = isTouch ? `点击 <b>🖐 拾取</b> ${nm}` : `按 <b>E</b> 拾取 ${nm}`;
+        if (this._lookT <= 0) {
+          this._lookT = 0.08;
+          this._lookDoor = g.lookDoor ? g.lookDoor(me) : null;
+          this._lookIdx = (!this._lookDoor && g.lookDropped) ? g.lookDropped(me) : -1;
+        }
+        if (this._lookDoor && !this._lookDoor.broken) {
+          const openNow = this._lookDoor.targetOpen > 0.5;
+          const lbl = this._lookDoor.label && this._lookDoor.label !== '门' ? ` ${this._lookDoor.label}` : '';
+          hint = isTouch
+            ? (openNow ? `点击 <b>🚪 关门</b>${lbl}` : `点击 <b>🚪 开门</b>${lbl}`)
+            : (openNow ? `按 <b>E</b> 关门${lbl}` : `按 <b>E</b> 开门${lbl}`);
+        } else {
+          const d = this._lookIdx >= 0 ? g.dropped[this._lookIdx] : null;
+          if (d) {
+            const lbl = WEAPONS[d.item.id]?.slot === 'grenade' ? WEAPONS[d.item.id].name : (me.weaponLabelFor ? me.weaponLabelFor(d.item.id) : WEAPONS[d.item.id]?.name);
+            const nm = d.item.skin && d.item.skin !== 'vanilla' && WEAPONS[d.item.id]?.slot !== 'grenade' ? weaponSkinLabel(d.item.id, d.item.skin) : lbl;
+            hint = isTouch ? `点击 <b>🖐 拾取</b> ${nm}` : `按 <b>E</b> 拾取 ${nm}`;
+          }
         }
       }
     }
@@ -470,12 +482,14 @@ export class HUD {
     const c = this.radar, ctx = this.el?.radarCtx || c.getContext('2d');
     const W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-    if (!this.radarImg || this._radarMapId !== g.map.id) {
-      this.radarImg = g.map.renderRadar(8);
-      this._radarMapId = g.map.id;
+    const layerKey = g.map.radarLayerKey ? g.map.radarLayerKey(target.pos.y) : '';
+    const radarKey = g.map.id + (layerKey ? ':' + layerKey : '');
+    if (!this.radarImg || this._radarMapId !== radarKey) {
+      this.radarImg = g.map.renderRadar(8, target.pos.y);
+      this._radarMapId = radarKey;
     }
     const zoom = +(this.settings.radarZoom || 0.9);
-    const worldSize = (g.map.W || 72) * 64;
+    const worldSize = g.map.worldSize || (g.map.W || 72) * (g.map.C || 64);
     const ppu = 0.082 * zoom; // 每世界单位对应的雷达像素（0.5× 全图 ~ 2.0× 近战特写）
     const drawSize = worldSize * ppu;
     ctx.save();
@@ -741,9 +755,11 @@ export class HUD {
     const g = this.game, me = g.local;
     const ref = target || this._radarFallback;
     if (!me || !ref) return;
-    if (!this.overviewImg || this._overviewMapId !== g.map.id) {
-      this.overviewImg = g.map.renderRadar(12);
-      this._overviewMapId = g.map.id;
+    const ovLayer = g.map.radarLayerKey ? g.map.radarLayerKey(ref.pos.y) : '';
+    const ovKey = g.map.id + (ovLayer ? ':' + ovLayer : '');
+    if (!this.overviewImg || this._overviewMapId !== ovKey) {
+      this.overviewImg = g.map.renderRadar(12, ref.pos.y);
+      this._overviewMapId = ovKey;
     }
     const img = this.overviewImg;
     const rect = this.overview.getBoundingClientRect();
@@ -758,7 +774,7 @@ export class HUD {
     ctx.globalAlpha = 0.95;
     ctx.drawImage(img, 0, 0, css, css);
     ctx.globalAlpha = 1;
-    const worldSize = g.map.W ? g.map.W * 64 : img.width / 12 * 64;
+    const worldSize = g.map.worldSize || (g.map.W ? g.map.W * (g.map.C || 64) : img.width / 12 * 64);
     const ppu = css / worldSize;
     const big = this.ovMode === 'big';
     const dot = big ? 6.5 : 5.2;

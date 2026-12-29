@@ -1,0 +1,286 @@
+{
+  "client_version": "2000955",
+  "patch_version": "1.42.0.2",
+  "transform": "Game Three.js: x = ValveX - originX, y = ValveZ - originZ, z = originY - ValveY (1:1 Hammer units, North=-z, East=+x, Up=+y, right-handed)",
+  "schemas": {
+    "CS2M_v2": {
+      "compression": "standard gzip (RFC 1952, 1f 8b 08)",
+      "endianness": "little-endian",
+      "header_bytes": 32,
+      "header_fields": "magic(4s='CS2M'), version(u32=2), n_verts(u32<=65535), n_tris(u32), originX(f32), originY(f32), originZ(f32), quant_scale(f32=2.0)",
+      "sections_in_order": [
+        "verts_q: Int16Array(n_verts * 3) at offset 32 \u2014 divide by quant_scale (2.0) for Game (x,y,z)",
+        "tris: Uint16Array(n_tris * 3) at offset 32 + n_verts*6 \u2014 outward-oriented CCW indices",
+        "tri_surf: Uint8Array(n_tris) \u2014 0=floor, 1=ceiling, 2=wall, 3=cover_box, 4=ramp_stairs, 5=upper_facade_roof",
+        "tri_callout: Uint8Array(n_tris) \u2014 index into CS2N meta.callout_names[]",
+        "tri_ao: Uint8Array(n_tris * 3) \u2014 per-triangle-corner raytraced AO (u8 / 255.0 -> 0.28..1.00)"
+      ]
+    },
+    "CS2N_v1": {
+      "compression": "standard gzip (RFC 1952, 1f 8b 08)",
+      "endianness": "little-endian",
+      "header_bytes": 32,
+      "header_fields": "magic(4s='CS2N'), version(u32=1), n_areas(u32), n_corners(u32), n_conns(u32), meta_json_len(u32), quant_scale(f32=2.0), reserved(u32=0)",
+      "sections_in_order": [
+        "area_corner_off: Uint32Array(n_areas + 1) at offset 32 (4-byte aligned)",
+        "area_conn_off: Uint32Array(n_areas + 1) (4-byte aligned)",
+        "corners_q: Int16Array(n_corners * 3) \u2014 divide by quant_scale (2.0) for Game (x,y,z)",
+        "conns: Uint16Array(n_conns) \u2014 dense neighbor area indices 0..n_areas-1 (incl. ladders)",
+        "area_ceil_q: Int16Array(n_areas) \u2014 divide by quant_scale (2.0), 0=open sky",
+        "area_callout: Uint8Array(n_areas) \u2014 index into meta.callout_names[]",
+        "area_layer: Uint8Array(n_areas) \u2014 vertical floor layer 0..3",
+        "area_flags: Uint8Array(n_areas) \u2014 bitmask 1=crouch,2=ramp,4=navFlag,8=siteA,16=siteB,32=ctSpawn,64=tSpawn",
+        "meta_json: UTF-8 JSON (meta_json_len bytes)"
+      ]
+    }
+  },
+  "maps": {
+    "de_mirage": {
+      "map": "de_mirage",
+      "cs2m": {
+        "file": "de_mirage.cs2m.gz",
+        "verts": 25292,
+        "tris": 43528,
+        "flipped_normals": 7479,
+        "ao_samples": 24,
+        "ao_stats": {
+          "min": 0.361,
+          "p10": 0.439,
+          "mean": 0.733,
+          "p90": 0.957,
+          "max": 0.988
+        },
+        "los_agreement_400": 0.9925,
+        "raw_bytes": 630592,
+        "gz_bytes": 354035,
+        "sha256_gz": "410d8e270d56e432"
+      },
+      "cs2n": {
+        "file": "de_mirage.cs2n.gz",
+        "areas": 2546,
+        "corners": 8639,
+        "conns": 6402,
+        "ladders": 2,
+        "callouts": 23,
+        "reached_from_ct": 2423,
+        "spawn_los_pairs": 0,
+        "raw_bytes": 107639,
+        "gz_bytes": 48884,
+        "sha256_gz": "c513dec929b8bc21"
+      },
+      "b64_module": "de_mirage.b64.js",
+      "origin": [
+        -2784.0,
+        1024.0,
+        -400.0
+      ],
+      "game_bbox": [
+        0.0,
+        36.0,
+        0.0,
+        4384.0,
+        416.0,
+        3776.0
+      ],
+      "y_cut": null
+    },
+    "de_nuke": {
+      "map": "de_nuke",
+      "cs2m": {
+        "file": "de_nuke.cs2m.gz",
+        "verts": 23494,
+        "tris": 46187,
+        "flipped_normals": 12407,
+        "ao_samples": 24,
+        "ao_stats": {
+          "min": 0.361,
+          "p10": 0.408,
+          "mean": 0.662,
+          "p90": 0.925,
+          "max": 0.988
+        },
+        "los_agreement_400": 0.995,
+        "raw_bytes": 649053,
+        "gz_bytes": 362032,
+        "sha256_gz": "e4949d9bfa0aa215"
+      },
+      "cs2n": {
+        "file": "de_nuke.cs2n.gz",
+        "areas": 3032,
+        "corners": 10341,
+        "conns": 7685,
+        "ladders": 6,
+        "callouts": 29,
+        "reached_from_ct": 2839,
+        "spawn_los_pairs": 0,
+        "raw_bytes": 127692,
+        "gz_bytes": 57860,
+        "sha256_gz": "e33673a51676b49d"
+      },
+      "b64_module": "de_nuke.b64.js",
+      "origin": [
+        -3136.0,
+        1088.0,
+        -816.0
+      ],
+      "game_bbox": [
+        0.0,
+        44.0,
+        0.0,
+        6784.0,
+        800.0,
+        3712.0
+      ],
+      "y_cut": 321.0
+    },
+    "de_ancient": {
+      "map": "de_ancient",
+      "cs2m": {
+        "file": "de_ancient.cs2m.gz",
+        "verts": 38907,
+        "tris": 101408,
+        "flipped_normals": 24735,
+        "ao_samples": 24,
+        "ao_stats": {
+          "min": 0.361,
+          "p10": 0.392,
+          "mean": 0.649,
+          "p90": 0.925,
+          "max": 0.988
+        },
+        "los_agreement_400": 0.9925,
+        "raw_bytes": 1348962,
+        "gz_bytes": 757622,
+        "sha256_gz": "d4025507a39e908a"
+      },
+      "cs2n": {
+        "file": "de_ancient.cs2n.gz",
+        "areas": 1969,
+        "corners": 6618,
+        "conns": 5085,
+        "ladders": 0,
+        "callouts": 18,
+        "reached_from_ct": 1937,
+        "spawn_los_pairs": 0,
+        "raw_bytes": 82675,
+        "gz_bytes": 38501,
+        "sha256_gz": "6d0a6b30712ba224"
+      },
+      "b64_module": "de_ancient.b64.js",
+      "origin": [
+        -2432.0,
+        1920.0,
+        -208.0
+      ],
+      "game_bbox": [
+        0.0,
+        35.0,
+        0.0,
+        3968.0,
+        439.0,
+        4608.0
+      ],
+      "y_cut": null
+    },
+    "de_inferno": {
+      "map": "de_inferno",
+      "cs2m": {
+        "file": "de_inferno.cs2m.gz",
+        "verts": 55805,
+        "tris": 112518,
+        "flipped_normals": 21247,
+        "ao_samples": 24,
+        "ao_stats": {
+          "min": 0.361,
+          "p10": 0.408,
+          "mean": 0.669,
+          "p90": 0.925,
+          "max": 0.988
+        },
+        "los_agreement_400": 0.9925,
+        "raw_bytes": 1572560,
+        "gz_bytes": 913057,
+        "sha256_gz": "003210af6ee74b53"
+      },
+      "cs2n": {
+        "file": "de_inferno.cs2n.gz",
+        "areas": 2739,
+        "corners": 9263,
+        "conns": 7068,
+        "ladders": 0,
+        "callouts": 23,
+        "reached_from_ct": 2708,
+        "spawn_los_pairs": 0,
+        "raw_bytes": 116161,
+        "gz_bytes": 52760,
+        "sha256_gz": "30bbe798b1c6a8e3"
+      },
+      "b64_module": "de_inferno.b64.js",
+      "origin": [
+        -1856.0,
+        3648.0,
+        -112.0
+      ],
+      "game_bbox": [
+        0.0,
+        44.0,
+        0.0,
+        4672.0,
+        416.0,
+        4544.0
+      ],
+      "y_cut": null
+    },
+    "de_dust2": {
+      "map": "de_dust2",
+      "cs2m": {
+        "file": "de_dust2.cs2m.gz",
+        "verts": 45169,
+        "tris": 95438,
+        "flipped_normals": 13615,
+        "ao_samples": 24,
+        "ao_stats": {
+          "min": 0.361,
+          "p10": 0.408,
+          "mean": 0.707,
+          "p90": 0.957,
+          "max": 0.988
+        },
+        "los_agreement_400": 0.9925,
+        "raw_bytes": 1320864,
+        "gz_bytes": 731700,
+        "sha256_gz": "0bd9380168e8a60d"
+      },
+      "cs2n": {
+        "file": "de_dust2.cs2n.gz",
+        "areas": 2242,
+        "corners": 7639,
+        "conns": 6275,
+        "ladders": 0,
+        "callouts": 24,
+        "reached_from_ct": 2186,
+        "spawn_los_pairs": 0,
+        "raw_bytes": 95872,
+        "gz_bytes": 42948,
+        "sha256_gz": "6654d95af24d5474"
+      },
+      "b64_module": "de_dust2.b64.js",
+      "origin": [
+        -2336.0,
+        3264.0,
+        -224.0
+      ],
+      "game_bbox": [
+        0.0,
+        42.0,
+        0.0,
+        4256.0,
+        420.0,
+        4576.0
+      ],
+      "y_cut": null
+    }
+  },
+  "total_gz_bytes": 3359399,
+  "total_gz_mb": 3.204
+}

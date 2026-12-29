@@ -11,15 +11,94 @@
 // ======================================================================
 import * as THREE from 'three';
 import { getMaterials, siteDecal, grimeDecal, posterDecal } from './textures.js';
-import { defineMirage, buildMirage, renderMirageRadar } from './map_mirage.js';
+import { decodeValveData, ValveNav, buildValveMapGeometry, renderValveRadar } from './map_valve.js';
+import * as dust2Mod from './map_dust2.js';
+import * as mirageMod from './map_mirage.js';
+import * as nukeMod from './map_nuke.js';
+import * as ancientMod from './map_ancient.js';
+import * as infernoMod from './map_inferno.js';
 
 export const C = 64;
 export const W = 72, H = 72;
 export const MAPS = {
-  sandline: { id: 'sandline', name: '沙城 (Dust2)', short: '沙城', mode: 'defusal', W: 72, H: 72, desc: '经典三路立体爆破图 · A门/大坑/A小桥/暗道/后花园/B2/B1' },
-  mirage: { id: 'mirage', name: '荒漠迷城 (Mirage)', short: '迷城', mode: 'defusal', W: 72, H: 72, desc: 'CS2 经典竞技神图 · A二楼/跳台/VIP窗口/B小过街/下水道/超市/B二楼' },
-  redline: { id: 'redline', name: '红线 (aim_redline)', short: '红线', mode: 'aim', W: 40, H: 40, desc: 'CS2 经典 1v1 对枪地图 · 对称爆头掩体/红线中轴/双侧通道' },
+  sandline: { id: 'sandline', name: '沙城 (Dust2)', short: '沙城', icon: '🏜', mode: 'defusal', W: 72, H: 72, desc: '经典三路立体爆破图 · A门/大坑/A小桥/暗道/后花园/B2/B1' },
+  mirage:   { id: 'mirage',   name: '荒漠迷城 (Mirage)', short: '迷城', icon: '🕌', mode: 'defusal', W: 72, H: 72, desc: 'CS2 经典竞技神图 · A二楼/跳台/VIP窗口/B小过街/下水道/超市/B二楼' },
+  nuke:     { id: 'nuke',     name: '核子危机 (Nuke)', short: '核子', icon: '☢️', mode: 'defusal', W: 72, H: 72, desc: 'CS2 双层立体核电站 · A包正压B包/外场大仓/铁门/黄房/三楼/管道/秘密地道' },
+  ancient:  { id: 'ancient',  name: '远古遗迹 (Ancient)', short: '遗迹', icon: '🏛', mode: 'defusal', W: 72, H: 72, desc: 'CS2 玛雅神庙丛林图 · 水池/甜甜圈/红屋中路/黑屋/神庙/B坡长廊' },
+  inferno:  { id: 'inferno',  name: '炼狱小镇 (Inferno)', short: '小镇', icon: '🔥', mode: 'defusal', W: 72, H: 72, desc: 'CS2 经典意式小镇 · 香蕉道/喷泉B包/中路二道/锅炉房/A二楼阳台/大坑/拱门' },
+  redline:  { id: 'redline',  name: '红线 (aim_redline)', short: '红线', icon: '🔴', mode: 'aim', W: 40, H: 40, desc: 'CS2 经典 1v1 对枪地图 · 对称爆头掩体/红线中轴/双侧通道' },
 };
+
+function normalizeMapModule(id, mod) {
+  if (!mod) return null;
+  const cap = id[0].toUpperCase() + id.slice(1);
+  const up = id.toUpperCase();
+  if (mod.valve === true && ((mod.cs2mB64 && mod.cs2nB64) || typeof mod.getValveData === 'function')) {
+    return {
+      valve: true,
+      cs2mB64: mod.cs2mB64 || null,
+      cs2nB64: mod.cs2nB64 || null,
+      getValveData: typeof mod.getValveData === 'function' ? mod.getValveData : null,
+      calloutDisplay: mod.calloutDisplay || null,
+      resolveMaterial: typeof mod.resolveMaterial === 'function' ? mod.resolveMaterial : null,
+      resolvePhysicsMat: typeof mod.resolvePhysicsMat === 'function' ? mod.resolvePhysicsMat : null,
+      decorateHeroProps: typeof mod.decorateHeroProps === 'function' ? mod.decorateHeroProps : null,
+      radarTheme: mod.radarTheme || null,
+      lightingHint: mod.lightingHint || null,
+      skyPreset: mod.skyPreset || mod.lightingHint?.skyPreset || null,
+      doors: Array.isArray(mod.doors) ? mod.doors : null,
+      aoRange: Array.isArray(mod.aoRange) ? mod.aoRange : (Array.isArray(mod.lightingHint?.aoRange) ? mod.lightingHint.aoRange : null),
+      renderRadar: typeof mod.renderRadar === 'function' ? mod.renderRadar : null,
+      botSpots: mod.botSpots || mod[up + '_BOT_SPOTS'] || (id === 'sandline' ? mod.DUST2_BOT_SPOTS : null) || null,
+      siteAreas: mod.siteAreas || null,
+      midAreas: Array.isArray(mod.midAreas) ? mod.midAreas : null,
+      classifyRoute: typeof mod.classifyRoute === 'function' ? mod.classifyRoute : null,
+      classifyLane: typeof mod.classifyLane === 'function' ? mod.classifyLane : null,
+      isSpawnCell: typeof mod.isSpawnCell === 'function' ? mod.isSpawnCell : null,
+      spawns: mod.spawns || null,
+      seed: Number.isFinite(mod.seed) ? mod.seed : (20261225 + id.charCodeAt(0) * 131),
+    };
+  }
+  const define = mod.define || mod['define' + cap] || null;
+  const build = mod.build || mod['build' + cap] || null;
+  const renderRadar = mod.renderRadar || mod['render' + cap + 'Radar'] || null;
+  if (!define || !build) return null;
+  return {
+    valve: false,
+    define,
+    build,
+    renderRadar,
+    botSpots: mod.botSpots || mod[up + '_BOT_SPOTS'] || null,
+    classifyRoute: typeof mod.classifyRoute === 'function' ? mod.classifyRoute : null,
+    classifyLane: typeof mod.classifyLane === 'function' ? mod.classifyLane : null,
+    isSpawnCell: typeof mod.isSpawnCell === 'function' ? mod.isSpawnCell : null,
+    midAreas: Array.isArray(mod.midAreas) ? mod.midAreas : null,
+    seed: Number.isFinite(mod.seed) ? mod.seed : (20261225 + id.charCodeAt(0) * 131),
+  };
+}
+
+const MAP_MODULES = {
+  sandline: normalizeMapModule('sandline', dust2Mod),
+  mirage: normalizeMapModule('mirage', mirageMod),
+  nuke: normalizeMapModule('nuke', nukeMod),
+  ancient: normalizeMapModule('ancient', ancientMod),
+  inferno: normalizeMapModule('inferno', infernoMod),
+};
+
+export function registerMapModule(id, mod) {
+  const norm = normalizeMapModule(id, mod);
+  if (norm) MAP_MODULES[id] = norm;
+  return norm;
+}
+
+const NO_CAST_SHADOW = new Set([
+  'dark', 'lamp', 'sand', 'floorDark', 'arenaFloor', 'redPaint',
+  'dust2Sand', 'dust2Road',
+  'mirageTile', 'mirageCarpet',
+  'nukeFloor', 'nukeFloorLight', 'nukeFloorBlue', 'nukeAsphalt', 'nukeGlass',
+  'ancientDirt', 'ancientWater',
+  'infernoCobble',
+]);
 const SOLID = 0, FLOOR = 1;
 
 function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -107,8 +186,9 @@ class Batch {
       const mat = M[k];
       if (mat && !mat.vertexColors && !mat.isLineBasicMaterial) { mat.vertexColors = true; mat.needsUpdate = true; }
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = !['dark', 'lamp', 'sand', 'floorDark', 'arenaFloor', 'redPaint', 'mirageTile', 'mirageCarpet'].includes(k);
-      mesh.receiveShadow = true;
+      mesh.castShadow = !NO_CAST_SHADOW.has(k);
+      mesh.receiveShadow = k !== 'nukeGlass';
+      if (mat?.transparent) mesh.renderOrder = 2;
       mesh.matrixAutoUpdate = false;
       scene.add(mesh);
     }
@@ -120,29 +200,145 @@ export class GameMap {
     this.id = MAPS[mapId] ? mapId : 'sandline';
     this.meta = MAPS[this.id];
     this.mode = this.meta.mode;
+    this.C = C;
     this.W = this.meta.W; this.H = this.meta.H;
+    this.isValveMap = false;
+    this.valveNav = null;
+    this._valveData = null;
+    this._world = null;
+    this.lightingHint = null;
+    this.skyPreset = null;
+    this.doors = [];
+    this.yCutoff = null;
+    this.ramps = []; this.upperRamps = []; this.areas = []; this.crates = []; this.upperCrates = []; this.props = [];
+    this.doorObstacles = [];
+    this.navLinks = [];
+    this.sites = {};
+    this.siteAreas = { A: [], B: [] };
+    this.midAreas = [];
+    this.botSpots = null;
+    this.classifyRoute = null;
+    this.classifyLane = null;
+    this.isSpawnCell = null;
+    this.group = null;
+    this._mod = MAP_MODULES[this.id] || null;
+    this._isStub = false;
+
+    // Route A：100% Valve 官方 CS2 .mesh + .nav 混合引擎模式
+    if (this._mod?.valve) {
+      this.isValveMap = true;
+      const decoded = this._mod.getValveData
+        ? this._mod.getValveData()
+        : decodeValveData(this.id, this._mod.cs2mB64, this._mod.cs2nB64);
+      this._valveData = decoded;
+      const nav = new ValveNav(decoded.cs2n, this._mod.calloutDisplay);
+      this.valveNav = nav;
+      const meta = decoded.cs2n.meta || {};
+      this.C = meta.C || 32;
+      this.W = meta.W || Math.ceil(nav.worldW / this.C);
+      this.H = meta.H || Math.ceil(nav.worldH / this.C);
+      this.worldW = nav.worldW;
+      this.worldH = nav.worldH;
+      this.worldSize = Math.max(this.worldW, this.worldH);
+      this.centerY = (nav.minY + nav.maxY) * 0.5;
+      this.yCutoff = nav.yCutoff;
+      this.lightingHint = this._mod.lightingHint || null;
+      this.skyPreset = this._mod.skyPreset || null;
+      this.botSpots = this._mod.botSpots;
+      this.classifyRoute = this._mod.classifyRoute;
+      this.classifyLane = this._mod.classifyLane;
+      this.isSpawnCell = this._mod.isSpawnCell;
+      if (this._mod.midAreas) this.midAreas = [...this._mod.midAreas];
+      if (this._mod.siteAreas) {
+        this.siteAreas = { A: [...(this._mod.siteAreas.A || [])], B: [...(this._mod.siteAreas.B || [])] };
+      } else {
+        const disp = (n) => (this._mod.calloutDisplay && this._mod.calloutDisplay[n]) || n;
+        this.siteAreas = { A: [disp('BombsiteA')], B: [disp('BombsiteB')] };
+      }
+      const zones = meta.zones || {};
+      const mkSp = (arr) => (arr || []).map(s => new THREE.Vector3(s[0], s[1], s[2]));
+      this.spawns = this._mod.spawns
+        ? { CT: mkSp(this._mod.spawns.CT), T: mkSp(this._mod.spawns.T) }
+        : { CT: mkSp(zones.CTSpawn?.spawns_game), T: mkSp(zones.TSpawn?.spawns_game) };
+      const mkSite = (z) => {
+        if (!z) return { x0: 0, z0: 0, x1: 0, z1: 0, y: 0, cells: [0, 0, 0, 0] };
+        const bb = z.cell_bbox || [0, 0, 0, 0];
+        const mk = z.marker_game || [((bb[0] + bb[2]) * 0.5) * this.C, 0, ((bb[1] + bb[3]) * 0.5) * this.C];
+        return {
+          x0: bb[0] * this.C, z0: bb[1] * this.C, x1: (bb[2] + 1) * this.C, z1: (bb[3] + 1) * this.C,
+          y: mk[1], yTol: 96, cells: bb, marker: new THREE.Vector3(mk[0], mk[1], mk[2]),
+        };
+      };
+      this.sites = { A: mkSite(zones.BombsiteA), B: mkSite(zones.BombsiteB) };
+      const mkBuy = (z) => {
+        const bb = z?.cell_bbox || [0, 0, 0, 0];
+        return { x0: bb[0] * this.C - 64, z0: bb[1] * this.C - 64, x1: (bb[2] + 1) * this.C + 64, z1: (bb[3] + 1) * this.C + 64 };
+      };
+      this.buyZones = { CT: mkBuy(zones.CTSpawn), T: mkBuy(zones.TSpawn) };
+      // 标记真实多层重叠格子（如 Dust2 A小道上跨警家、Nuke A包上跨B包），保证 isUpperFloor / 桥面高程查询兼容
+      const N = this.W * this.H;
+      this.bridge = new Uint8Array(N);
+      const minYCell = new Float32Array(N).fill(1e9);
+      const maxYCell = new Float32Array(N).fill(-1e9);
+      const invC = 1 / this.C;
+      for (let a = 0; a < nav.nAreas; a++) {
+        const y = nav.cy[a];
+        const x0 = Math.max(0, Math.floor(nav.minX[a] * invC));
+        const x1 = Math.min(this.W - 1, Math.floor(nav.maxX[a] * invC));
+        const z0 = Math.max(0, Math.floor(nav.minZ[a] * invC));
+        const z1 = Math.min(this.H - 1, Math.floor(nav.maxZ[a] * invC));
+        for (let z = z0; z <= z1; z++) {
+          const row = z * this.W;
+          for (let x = x0; x <= x1; x++) {
+            const i = row + x;
+            if (y < minYCell[i]) minYCell[i] = y;
+            if (y > maxYCell[i]) maxYCell[i] = y;
+          }
+        }
+      }
+      for (let i = 0; i < N; i++) {
+        if (maxYCell[i] - minYCell[i] > 64) this.bridge[i] = 1;
+      }
+      return;
+    }
+
     const N = this.W * this.H;
+    this.worldW = this.W * C;
+    this.worldH = this.H * C;
+    this.worldSize = Math.max(this.worldW, this.worldH);
+    this.centerY = 0;
     this.type = new Uint8Array(N);
     this.floorH = new Float32Array(N);
     this.rampId = new Int16Array(N).fill(-1);
     this.blocked = new Uint8Array(N);
     this.ceil = new Float32Array(N);
-    this.bridge = new Uint8Array(N); // 1 = 上层为高架桥/二楼阳台，下层为桥洞/下水道/二楼下
+    // Layer 1（双层垂直结构：高架桥/二楼阳台/Nuke A包正压B包）
+    this.bridge = new Uint8Array(N);
     this.bridgeH = 64;
     this.bridgeHGrid = new Float32Array(N).fill(-9999);
-    this.bridgeAxis = new Uint8Array(N); // 0=任意方向, 1=仅南北向(Sandline A小), 2=仅东西向(Mirage B小过街)
-    this.bridgeDrop = new Uint8Array(N); // 1=允许从上层单向跳落至下层(<=96u)
+    this.upperFloorH = this.bridgeHGrid;
+    this.upperBlocked = new Uint8Array(N);
+    this.upperCeil = new Float32Array(N);
+    this.upperRampId = new Int16Array(N).fill(-1);
+    this.upperZone = new Array(N).fill('');
+    this.bridgeAxis = new Uint8Array(N);
+    this.bridgeDrop = new Uint8Array(N);
     this.bridgeAreaUpper = new Array(N).fill('');
     this.bridgeAreaLower = new Array(N).fill('');
     this.zone = new Array(N).fill('');
-    this.ramps = []; this.areas = []; this.crates = []; this.props = [];
-    this.doorObstacles = [];
-    this.sites = {};
-    this.siteAreas = { A: [], B: [] };
-    this.group = null;
-    if (this.id === 'redline') this.defineRedline();
-    else if (this.id === 'mirage') defineMirage(this);
-    else this.defineSandline();
+    if (this.id === 'redline') {
+      this.defineRedline();
+    } else if (this._mod) {
+      this.botSpots = this._mod.botSpots;
+      this.classifyRoute = this._mod.classifyRoute;
+      this.classifyLane = this._mod.classifyLane;
+      this.isSpawnCell = this._mod.isSpawnCell;
+      if (this._mod.midAreas) this.midAreas = [...this._mod.midAreas];
+      this._mod.define(this);
+    } else {
+      if (this.id !== 'sandline') this._isStub = true;
+      this.defineSandline();
+    }
     this._areaGrid = new Array(N).fill('');
     for (let z = 0; z < this.H; z++) for (let x = 0; x < this.W; x++) {
       for (let i = 0; i < this.areas.length; i++) {
@@ -156,12 +352,30 @@ export class GameMap {
   inside(x, z) { return x >= 0 && z >= 0 && x < this.W && z < this.H; }
   isFloor(x, z) { return this.inside(x, z) && this.type[this.idx(x, z)] === FLOOR; }
   isSolid(x, z) { return !this.isFloor(x, z); }
+  isUpperFloor(x, z) { return this.inside(x, z) && this.bridge[this.idx(x, z)] === 1; }
 
   carve(x0, z0, x1, z1, h, zone = '') {
     for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
       const i = this.idx(x, z);
       this.type[i] = FLOOR; this.floorH[i] = h; this.rampId[i] = -1;
       if (zone) this.zone[i] = zone;
+    }
+  }
+  carveUpper(x0, z0, x1, z1, h, zone = '', opts = null) {
+    const axis = opts?.axis ?? 0;
+    const drop = opts?.drop ?? 0;
+    const uArea = opts?.upperArea ?? '';
+    const lArea = opts?.lowerArea ?? '';
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const i = this.idx(x, z);
+      this.bridge[i] = 1;
+      this.bridgeHGrid[i] = h;
+      this.upperRampId[i] = -1;
+      this.bridgeAxis[i] = axis;
+      this.bridgeDrop[i] = drop;
+      if (zone) this.upperZone[i] = zone;
+      if (uArea) this.bridgeAreaUpper[i] = uArea;
+      if (lArea) this.bridgeAreaLower[i] = lArea;
     }
   }
   ramp(x0, z0, x1, z1, dir, h0, h1, zone = 'ramp', opts = null) {
@@ -173,6 +387,26 @@ export class GameMap {
       this.floorH[i] = this.rampH(rp, (x + 0.5) * C, (z + 0.5) * C);
     }
   }
+  upperRamp(x0, z0, x1, z1, dir, h0, h1, zone = 'upperRamp', opts = null) {
+    const id = this.upperRamps.length;
+    const rp = { x0, z0, x1, z1, dir, h0, h1, id, steps: opts?.steps || 0, wx0: x0 * C, wx1: (x1 + 1) * C, wz0: z0 * C, wz1: (z1 + 1) * C };
+    this.upperRamps.push(rp);
+    const axis = opts?.axis ?? 0;
+    const drop = opts?.drop ?? 0;
+    const uArea = opts?.upperArea ?? '';
+    const lArea = opts?.lowerArea ?? '';
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const i = this.idx(x, z);
+      this.bridge[i] = 1;
+      this.upperRampId[i] = id;
+      this.upperZone[i] = zone;
+      this.bridgeAxis[i] = axis;
+      this.bridgeDrop[i] = drop;
+      this.bridgeHGrid[i] = this.rampH(rp, (x + 0.5) * C, (z + 0.5) * C);
+      if (uArea) this.bridgeAreaUpper[i] = uArea;
+      if (lArea) this.bridgeAreaLower[i] = lArea;
+    }
+  }
   rampH(rp, x, z) {
     let t;
     if (rp.dir === '+x') t = (x - rp.wx0) / (rp.wx1 - rp.wx0);
@@ -182,20 +416,53 @@ export class GameMap {
     t = Math.max(0, Math.min(1, t));
     return rp.h0 + (rp.h1 - rp.h0) * t;
   }
-  groundAt(x, z) {
+  groundAt(x, z, hintY = null) {
+    if (this.isValveMap) return this.valveNav.groundAt(x, z, hintY);
     const cx = Math.floor(x / C), cz = Math.floor(z / C);
     if (!this.inside(cx, cz)) return 0;
     const i = this.idx(cx, cz);
     if (this.rampId[i] >= 0) return this.rampH(this.ramps[this.rampId[i]], x, z);
     return this.floorH[i];
   }
+  upperGroundAt(x, z) {
+    if (this.isValveMap) return this.valveNav.groundAt(x, z, null);
+    const cx = Math.floor(x / C), cz = Math.floor(z / C);
+    if (!this.inside(cx, cz)) return -9999;
+    const i = this.idx(cx, cz);
+    if (!this.bridge[i]) return -9999;
+    if (this.upperRampId[i] >= 0) return this.rampH(this.upperRamps[this.upperRampId[i]], x, z);
+    return this.bridgeTop(i);
+  }
   crate(x0, z0, x1, z1, h, mat = 'crate', blockNav = true) {
     this.crates.push({ x0, z0, x1, z1, h, mat });
     if (blockNav) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) this.blocked[this.idx(x, z)] = 1;
   }
-  prop(type, x, z, o = {}) { this.props.push({ type, x, z, ...o }); if (o.block !== false) this.blocked[this.idx(x, z)] = 1; }
+  upperCrate(x0, z0, x1, z1, h, mat = 'crate', blockNav = true) {
+    this.upperCrates.push({ x0, z0, x1, z1, h, mat });
+    if (blockNav) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) this.upperBlocked[this.idx(x, z)] = 1;
+  }
+  prop(type, x, z, o = {}) {
+    this.props.push({ type, x, z, ...o });
+    if (o.block !== false) {
+      if (o.upper) this.upperBlocked[this.idx(x, z)] = 1;
+      else this.blocked[this.idx(x, z)] = 1;
+    }
+  }
   cover(x0, z0, x1, z1, y) { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) this.ceil[this.idx(x, z)] = y; }
+  coverUpper(x0, z0, x1, z1, y) { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) this.upperCeil[this.idx(x, z)] = y; }
   area(name, x0, z0, x1, z1) { this.areas.push({ name, x0, z0, x1, z1 }); }
+  areaUpper(name, x0, z0, x1, z1) {
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) if (this.inside(x, z)) this.bridgeAreaUpper[this.idx(x, z)] = name;
+  }
+  areaLower(name, x0, z0, x1, z1) {
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) if (this.inside(x, z)) this.bridgeAreaLower[this.idx(x, z)] = name;
+  }
+  navLink(ax, az, al, bx, bz, bl, cost = 1.5, oneWay = false, meta = null) {
+    this.navLinks.push({ ax, az, al: al ? 1 : 0, bx, bz, bl: bl ? 1 : 0, cost, oneWay: !!oneWay, meta });
+  }
+  addDoor(spec) {
+    if (this._pendingDoors && spec) this._pendingDoors.push(spec);
+  }
 
   define() { this.defineSandline(); }
 
@@ -451,43 +718,128 @@ export class GameMap {
   }
 
   bridgeTop(i) {
+    if (this.isValveMap) return this.centerY;
     const h = this.bridgeHGrid[i];
     return h > -9000 ? h : this.bridgeH;
   }
+  bridgeTopAt(px, pz) {
+    if (this.isValveMap) return this.valveNav.groundAt(px, pz, null);
+    const cx = Math.floor(px / C), cz = Math.floor(pz / C);
+    if (!this.inside(cx, cz)) return this.bridgeH;
+    const i = this.idx(cx, cz);
+    if (!this.bridge[i]) return this.groundAt(px, pz);
+    return this.upperGroundAt(px, pz);
+  }
   isUpperBridgeY(i, py) {
-    if (!this.bridge[i] || py === null || py === undefined) return false;
+    if (this.isValveMap) return false;
+    if (!this.bridge[i]) return false;
+    if (this.type[i] !== FLOOR) return true;
+    if (py === null || py === undefined) return false;
     return py > (this.floorH[i] + this.bridgeTop(i)) * 0.5;
   }
   cellCenter(x, z, upper = false) {
+    if (this.isValveMap) {
+      const wx = (x + 0.5) * this.C, wz = (z + 0.5) * this.C;
+      return new THREE.Vector3(wx, this.valveNav.groundAt(wx, wz, null), wz);
+    }
     const i = this.idx(x, z);
-    const y = (upper && this.bridge[i]) ? this.bridgeTop(i) : this.floorH[i];
+    const y = (this.bridge[i] && (upper || this.type[i] !== FLOOR)) ? this.bridgeTop(i) : this.floorH[i];
     return new THREE.Vector3((x + 0.5) * C, y, (z + 0.5) * C);
   }
-  cellOf(px, pz) { return [Math.floor(px / C), Math.floor(pz / C)]; }
-  walkable(x, z) { if (!this.inside(x, z)) return false; const i = this.idx(x, z); return this.type[i] === FLOOR && !this.blocked[i]; }
+  cellOf(px, pz) { const c = this.C || C; return [Math.floor(px / c), Math.floor(pz / c)]; }
+  spotPos(pt) {
+    if (!pt) return null;
+    if (pt instanceof THREE.Vector3) return pt.clone();
+    if (this.isValveMap) {
+      if (pt.length >= 3 && typeof pt[2] === 'number') return new THREE.Vector3(pt[0], pt[1], pt[2]);
+      return new THREE.Vector3(pt[0], this.valveNav.groundAt(pt[0], pt[1], null), pt[1]);
+    }
+    return this.cellCenter(pt[0], pt[1], !!pt[2]);
+  }
+  spotWalkable(pos) {
+    if (!pos) return false;
+    if (this.isValveMap) return this.valveNav.walkableAt(pos.x, pos.z, pos.y);
+    const [cx, cz] = this.cellOf(pos.x, pos.z);
+    if (!this.inside(cx, cz)) return false;
+    const l = this.isUpperBridgeY(this.idx(cx, cz), pos.y) ? 1 : 0;
+    return this.walkable(cx, cz, l);
+  }
+  walkableAt(px, pz, hintY = null) {
+    if (this.isValveMap) return this.valveNav.walkableAt(px, pz, hintY);
+    const [cx, cz] = this.cellOf(px, pz);
+    if (!this.inside(cx, cz)) return false;
+    const l = (hintY !== null && hintY !== undefined && this.isUpperBridgeY(this.idx(cx, cz), hintY)) ? 1 : 0;
+    return this.walkable(cx, cz, l);
+  }
+  walkable(x, z, layer = 0) {
+    if (this.isValveMap) return this.valveNav.walkableAt((x + 0.5) * this.C, (z + 0.5) * this.C);
+    if (!this.inside(x, z)) return false;
+    const i = this.idx(x, z);
+    if (layer === 1) return this.bridge[i] === 1 && !this.upperBlocked[i];
+    return this.type[i] === FLOOR && !this.blocked[i];
+  }
   areaName(px, pz, py = null) {
+    if (this.isValveMap) return this.valveNav.areaName(px, pz, py);
     const x = Math.floor(px / C), z = Math.floor(pz / C);
     if (x < 0 || z < 0 || x >= this.W || z >= this.H) return '';
     const i = z * this.W + x;
     if (this.bridge[i]) {
       return this.isUpperBridgeY(i, py)
-        ? (this.bridgeAreaUpper[i] || 'A 小道')
+        ? (this.bridgeAreaUpper[i] || this._areaGrid[i] || 'A 小道')
         : (this.bridgeAreaLower[i] || this._areaGrid[i] || '警家 (CT)');
     }
     return this._areaGrid[i];
   }
+  rawCallout(px, pz, py = null) {
+    if (this.isValveMap) return this.valveNav.rawCallout(px, pz, py);
+    return this.areaName(px, pz, py);
+  }
+  isSpawnPos(pos) {
+    if (!pos) return false;
+    if (this.isValveMap) {
+      const a = this.valveNav.findArea(pos.x, pos.z, pos.y, 48);
+      if (a >= 0 && (this.valveNav.cs2n.areaFlags[a] & (32 | 64))) return true;
+      if (typeof this.isSpawnCell === 'function') {
+        const [cx, cz] = this.cellOf(pos.x, pos.z);
+        return !!this.isSpawnCell(cx, cz, pos.y || 0, this.rawCallout(pos.x, pos.z, pos.y));
+      }
+      return false;
+    }
+    if (typeof this.isSpawnCell === 'function') {
+      const [cx, cz] = this.cellOf(pos.x, pos.z);
+      return !!this.isSpawnCell(cx, cz, pos.y || 0);
+    }
+    return false;
+  }
+  radarLayerKey(playerY = null) {
+    if (this.isValveMap && this.yCutoff !== null) {
+      return (playerY !== null && playerY !== undefined && playerY < this.yCutoff) ? 'lower' : 'upper';
+    }
+    return '';
+  }
+  randomPointInSite(siteKey, rnd = Math.random) {
+    if (this.isValveMap) return this.valveNav.randomPointInSite(siteKey, rnd);
+    const siteObj = this.sites[siteKey];
+    if (!siteObj?.cells) return new THREE.Vector3(this.worldW * 0.5, 0, this.worldH * 0.5);
+    const sc = siteObj.cells;
+    return this.randomCellIn(sc[0], sc[1], sc[2], sc[3], rnd, !!siteObj.upper);
+  }
   siteOfArea(name) { for (const k of ['A', 'B']) if (this.siteAreas[k]?.includes(name)) return k; return null; }
   inSite(pos) {
+    if (this.isValveMap) return this.valveNav.inSite(pos);
     for (const k of Object.keys(this.sites)) {
       const s = this.sites[k];
-      if (pos.x > s.x0 && pos.x < s.x1 && pos.z > s.z0 && pos.z < s.z1 && Math.abs(pos.y - s.y) < 42) return k;
+      if (pos.x > s.x0 && pos.x < s.x1 && pos.z > s.z0 && pos.z < s.z1 && Math.abs(pos.y - s.y) < (s.yTol ?? 42)) return k;
     }
     return null;
   }
   inBuyZone(team, pos) {
+    if (this.isValveMap) return this.valveNav.inBuyZone(team, pos);
     const b = this.buyZones[team];
     if (!b) return false;
     if (this.id === 'sandline' && team === 'CT' && pos.y > 10) return false; // A 小桥面上不算警家购买区
+    if (b.yMin !== undefined && pos.y < b.yMin) return false;
+    if (b.yMax !== undefined && pos.y > b.yMax) return false;
     return pos.x > b.x0 && pos.x < b.x1 && pos.z > b.z0 && pos.z < b.z1;
   }
 
@@ -508,18 +860,25 @@ export class GameMap {
   //  3D 场景与碰撞体构建
   // ==================================================================
   build(scene, world) {
+    this._world = world;
     const M = getMaterials();
     if (!M.lamp) M.lamp = new THREE.MeshStandardMaterial({ color: 0xffe0a0, emissive: 0xffc870, emissiveIntensity: 2.5 });
     const B = new Batch();
     this.group = new THREE.Group();
+    if (this.isValveMap) {
+      buildValveMapGeometry(this, this._valveData.cs2m, this.valveNav, B, world, M, this._mod, rng(this._mod.seed));
+      B.build(this.group, M);
+      scene.add(this.group);
+      return;
+    }
     if (this.id === 'redline') {
       this.buildRedline(B, world, M, rng(20261220));
       B.build(this.group, M);
       scene.add(this.group);
       return;
     }
-    if (this.id === 'mirage') {
-      buildMirage(this, B, world, M, rng(20261225), greedy, hash, smoothstep, frondGeometry);
+    if (this._mod) {
+      this._mod.build(this, B, world, M, rng(this._mod.seed), greedy, hash, smoothstep, frondGeometry);
       B.build(this.group, M);
       scene.add(this.group);
       return;
@@ -1147,7 +1506,9 @@ export class GameMap {
   }
 
   buildProp(B, world, p, r) {
-    const cx = (p.x + 0.5) * C, cz = (p.z + 0.5) * C, fy = this.floorH[this.idx(p.x, p.z)];
+    const cx = (p.x + 0.5) * C, cz = (p.z + 0.5) * C;
+    const pi = this.idx(p.x, p.z);
+    const fy = (p.upper && this.bridge[pi]) ? this.bridgeTop(pi) : this.floorH[pi];
     const M4 = () => new THREE.Matrix4();
     if (p.type === 'barrels') {
       const n = 2 + Math.floor(hash(p.x, p.z) * 2);
@@ -1233,24 +1594,26 @@ export class GameMap {
   // ==================================================================
   //  双层立体 A* 导航（支持 A 小高架桥上层 y=+64 与警家桥洞下层 y=-48 独立通行）
   // ==================================================================
-  // 门扇 AABB 精确碰撞检测（2D Slab 方法），供 A* 与 clearLine 避开所有木门门扇
-  pointInDoor(cx, cz, pad = 16) {
+  // 门扇 AABB 精确碰撞检测（2D Slab 方法，按 layer 区分上下层门扇），供 A* 与 clearLine 避开所有木门门扇
+  pointInDoor(cx, cz, pad = 16, layer = 0) {
     const px = (cx + 0.5) * C, pz = (cz + 0.5) * C;
     const doors = this.doorObstacles;
-    if (!doors) return false;
+    if (!doors || !doors.length) return false;
     for (let i = 0; i < doors.length; i++) {
       const d = doors[i];
+      if ((d.layer ?? 0) !== layer) continue;
       if (px > d.mn[0] - pad && px < d.mx[0] + pad && pz > d.mn[2] - pad && pz < d.mx[2] + pad) return true;
     }
     return false;
   }
 
-  segmentHitsDoors(ax, az, bx, bz, pad = 18) {
+  segmentHitsDoors(ax, az, bx, bz, pad = 18, layer = 0) {
     const doors = this.doorObstacles;
-    if (!doors) return false;
+    if (!doors || !doors.length) return false;
     const dx = bx - ax, dz = bz - az;
     for (let i = 0; i < doors.length; i++) {
       const d = doors[i];
+      if ((d.layer ?? 0) !== layer) continue;
       const x0 = d.mn[0] - pad, x1 = d.mx[0] + pad;
       const z0 = d.mn[2] - pad, z1 = d.mx[2] + pad;
       let tmin = 0, tmax = 1;
@@ -1276,9 +1639,9 @@ export class GameMap {
   }
 
   canStep(ax, az, bx, bz) {
-    if (!this.walkable(ax, az) || !this.walkable(bx, bz)) return false;
-    if (this.pointInDoor(bx, bz, 8)) return false;
-    if (this.segmentHitsDoors((ax + 0.5) * C, (az + 0.5) * C, (bx + 0.5) * C, (bz + 0.5) * C, 8)) return false;
+    if (!this.walkable(ax, az, 0) || !this.walkable(bx, bz, 0)) return false;
+    if (this.pointInDoor(bx, bz, 8, 0)) return false;
+    if (this.segmentHitsDoors((ax + 0.5) * C, (az + 0.5) * C, (bx + 0.5) * C, (bz + 0.5) * C, 8, 0)) return false;
     const ia = this.idx(ax, az), ib = this.idx(bx, bz);
     const ra = this.rampId[ia], rb = this.rampId[ib];
     if (ra >= 0 && ra === rb) return true;
@@ -1291,13 +1654,11 @@ export class GameMap {
   }
 
   nodeWalkable(x, z, layer) {
-    if (!this.walkable(x, z)) return false;
-    if (layer === 1) return this.bridge[this.idx(x, z)] === 1;
-    return true;
+    return this.walkable(x, z, layer);
   }
 
   nodeEdgeH(x, z, layer, ex, ez) {
-    if (layer === 1) return this.bridgeTop(this.idx(x, z));
+    if (layer === 1) return this.upperGroundAt(ex, ez);
     return this.groundAt(ex, ez);
   }
 
@@ -1308,22 +1669,36 @@ export class GameMap {
       const axis = this.bridgeAxis[ia];
       if (axis === 1 && ax !== bx) return false;
       if (axis === 2 && az !== bz) return false;
+      if (this.pointInDoor(bx, bz, 8, 0)) return false;
       const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
-      const ha = this.bridgeTop(ia);
+      const ha = this.upperGroundAt(ex - (bx - ax) * 0.5, ez - (bz - az) * 0.5);
       const hb = this.groundAt(ex + (bx - ax) * 0.5, ez + (bz - az) * 0.5);
       const dh = hb - ha;
-      return dh <= 18 && dh >= (this.bridgeDrop[ia] ? -96 : -18);
+      const maxDrop = this.bridgeDrop[ia] >= 2 ? -256 : this.bridgeDrop[ia] === 1 ? -96 : -18;
+      return dh <= 18 && dh >= maxDrop;
     }
     if (al === 0 && bl === 1) {
       const axis = this.bridgeAxis[ib];
       if (axis === 1 && ax !== bx) return false;
       if (axis === 2 && az !== bz) return false;
+      if (this.pointInDoor(bx, bz, 8, 1)) return false;
       const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
       const ha = this.groundAt(ex - (bx - ax) * 0.5, ez - (bz - az) * 0.5);
-      const hb = this.bridgeTop(ib);
+      const hb = this.upperGroundAt(ex + (bx - ax) * 0.5, ez + (bz - az) * 0.5);
       return Math.abs(hb - ha) <= 18;
     }
-    if (al === 1 && bl === 1) return Math.abs(this.bridgeTop(ia) - this.bridgeTop(ib)) <= 18;
+    if (al === 1 && bl === 1) {
+      if (this.pointInDoor(bx, bz, 8, 1)) return false;
+      if (this.segmentHitsDoors((ax + 0.5) * C, (az + 0.5) * C, (bx + 0.5) * C, (bz + 0.5) * C, 8, 1)) return false;
+      const ra = this.upperRampId[ia], rb = this.upperRampId[ib];
+      if (ra >= 0 && ra === rb) return true;
+      const ex = (ax + bx + 1) / 2 * C, ez = (az + bz + 1) / 2 * C;
+      const ha = this.upperGroundAt(ex - (bx - ax) * 0.5, ez - (bz - az) * 0.5);
+      const hb = this.upperGroundAt(ex + (bx - ax) * 0.5, ez + (bz - az) * 0.5);
+      const dh = hb - ha;
+      const maxDrop = this.bridgeDrop[ia] >= 2 ? -256 : this.bridgeDrop[ia] === 1 ? -96 : -52;
+      return dh <= 18 && dh >= maxDrop;
+    }
     return this.canStep(ax, az, bx, bz);
   }
 
@@ -1331,16 +1706,19 @@ export class GameMap {
     const mw = this.W, mh = this.H;
     const N = mw * mh, N2 = N * 2;
     const nb = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
-    const wpCache = new Float32Array(N);
-    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) wpCache[z * mw + x] = this.wallPenalty(x, z);
-    const off = new Int32Array(N2 + 1);
-    const nbrs = [];
-    const costs = [];
+    const wpCache0 = new Float32Array(N);
+    const wpCache1 = new Float32Array(N);
+    for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
+      const i = z * mw + x;
+      wpCache0[i] = this.wallPenalty(x, z, 0);
+      if (this.bridge[i]) wpCache1[i] = this.wallPenalty(x, z, 1);
+    }
+    const adj = Array.from({ length: N2 }, () => []);
     for (let cl = 0; cl < 2; cl++) {
       for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
-        const cur = cl * N + z * mw + x;
-        off[cur] = nbrs.length;
         if (!this.nodeWalkable(x, z, cl)) continue;
+        const cur = cl * N + z * mw + x;
+        const list = adj[cur];
         for (let k = 0; k < 8; k++) {
           const dx = nb[k][0], dz = nb[k][1], cost = nb[k][2];
           const nx = x + dx, nz = z + dz;
@@ -1354,28 +1732,89 @@ export class GameMap {
               const ok2 = this.canStepNode(x, z, cl, x, z + dz, cl) || (this.bridge[(z + dz) * mw + x] && this.canStepNode(x, z, cl, x, z + dz, nl));
               if (!ok1 || !ok2) continue;
             }
-            const pen = nl === 1 ? ((this.id === 'sandline' && (nx === 43 || nx === 46)) ? 0.45 : 0.1) : wpCache[ni0];
-            nbrs.push(nl * N + ni0);
-            costs.push(cost + pen);
+            const pen = nl === 1
+              ? (this.id === 'sandline' ? ((nx === 43 || nx === 46) ? 0.45 : 0.1) : Math.min(0.6, wpCache1[ni0] * 0.35 + 0.05))
+              : wpCache0[ni0];
+            list.push([nl * N + ni0, cost + pen]);
           }
         }
       }
     }
-    off[N2] = nbrs.length;
+    // 显式跨层连接（Nuke 管道单向跳落、三楼梯子/台阶、双层叠加楼梯等）
+    const linkMask = new Uint8Array(N2);
+    if (Array.isArray(this.navLinks) && this.navLinks.length) {
+      for (const lk of this.navLinks) {
+        if (!lk || !this.inside(lk.ax, lk.az) || !this.inside(lk.bx, lk.bz)) continue;
+        const al = lk.al ? 1 : 0, bl = lk.bl ? 1 : 0;
+        if (!this.nodeWalkable(lk.ax, lk.az, al) || !this.nodeWalkable(lk.bx, lk.bz, bl)) continue;
+        const aNode = al * N + lk.az * mw + lk.ax;
+        const bNode = bl * N + lk.bz * mw + lk.bx;
+        const c = Number.isFinite(lk.cost) && lk.cost > 0 ? lk.cost : Math.max(1.2, Math.hypot(lk.bx - lk.ax, lk.bz - lk.az) + 0.5);
+        adj[aNode].push([bNode, c]);
+        linkMask[aNode] = 1;
+        linkMask[bNode] = 1;
+        if (!lk.oneWay) adj[bNode].push([aNode, c]);
+      }
+    }
+    this._navLinkMask = linkMask;
+
+    const off = new Int32Array(N2 + 1);
+    let totalEdges = 0;
+    for (let i = 0; i < N2; i++) totalEdges += adj[i].length;
+    const navNb = new Int32Array(totalEdges);
+    const navCost = new Float32Array(totalEdges);
+    let pos = 0;
+    for (let i = 0; i < N2; i++) {
+      off[i] = pos;
+      const list = adj[i];
+      for (let j = 0; j < list.length; j++) {
+        navNb[pos] = list[j][0];
+        navCost[pos] = list[j][1];
+        pos++;
+      }
+    }
+    off[N2] = pos;
     this._navOff = off;
-    this._navNb = Int32Array.from(nbrs);
-    this._navCost = Float32Array.from(costs);
+    this._navNb = navNb;
+    this._navCost = navCost;
   }
 
   findPath(sx, sz, gx, gz, sy = null, gy = null) {
+    if (this.isValveMap) return this.valveNav.findPath(sx, sz, gx, gz, sy, gy, this._world);
     const mw = this.W, mh = this.H;
     const N = mw * mh, N2 = N * 2;
-    let ax = Math.floor(sx / C), az = Math.floor(sz / C);
-    let bx = Math.floor(gx / C), bz = Math.floor(gz / C);
-    if (!this.walkable(bx, bz)) { const n = this.nearestWalkable(bx, bz); if (!n) return null; bx = n[0]; bz = n[1]; }
-    if (!this.walkable(ax, az)) { const n = this.nearestWalkable(ax, az); if (!n) return null; ax = n[0]; az = n[1]; }
-    const startLayer = this.isUpperBridgeY(az * mw + ax, sy) ? 1 : 0;
-    const goalLayer = this.isUpperBridgeY(bz * mw + bx, gy) ? 1 : 0;
+    let ax = Math.max(0, Math.min(mw - 1, Math.floor(sx / C)));
+    let az = Math.max(0, Math.min(mh - 1, Math.floor(sz / C)));
+    let bx = Math.max(0, Math.min(mw - 1, Math.floor(gx / C)));
+    let bz = Math.max(0, Math.min(mh - 1, Math.floor(gz / C)));
+    let startLayer = this.isUpperBridgeY(az * mw + ax, sy) ? 1 : 0;
+    let goalLayer = this.isUpperBridgeY(bz * mw + bx, gy) ? 1 : 0;
+    if (!this.nodeWalkable(ax, az, startLayer)) {
+      if ((sy === null || sy === undefined) && this.nodeWalkable(ax, az, 1 - startLayer)) {
+        startLayer = 1 - startLayer;
+      } else {
+        const n = this.nearestWalkable(ax, az, startLayer);
+        if (n) { ax = n[0]; az = n[1]; }
+        else {
+          const n2 = this.nearestWalkable(ax, az, 1 - startLayer);
+          if (!n2) return null;
+          ax = n2[0]; az = n2[1]; startLayer = 1 - startLayer;
+        }
+      }
+    }
+    if (!this.nodeWalkable(bx, bz, goalLayer)) {
+      if ((gy === null || gy === undefined) && this.nodeWalkable(bx, bz, 1 - goalLayer)) {
+        goalLayer = 1 - goalLayer;
+      } else {
+        const n = this.nearestWalkable(bx, bz, goalLayer);
+        if (n) { bx = n[0]; bz = n[1]; }
+        else {
+          const n2 = this.nearestWalkable(bx, bz, 1 - goalLayer);
+          if (!n2) return null;
+          bx = n2[0]; bz = n2[1]; goalLayer = 1 - goalLayer;
+        }
+      }
+    }
 
     // 邮票式 O(访问节点数) 初始化，替代每次清零 10,368 元素的 fill()
     const g = this._g || (this._g = new Float32Array(N2));
@@ -1460,38 +1899,29 @@ export class GameMap {
       return this.cellCenter(b % mw, (b / mw) | 0, l === 1);
     });
     const layers = nodes.map(n => (n >= N ? 1 : 0));
+    const nlMask = this._navLinkMask;
     const out = [pts[0]];
     let anchor = 0;
     for (let i = 2; i < pts.length; i++) {
-      // 跨桥层边界保留精确锚点，避免平滑拉直走出桥边
-      if (layers[i] !== layers[anchor] || layers[i - 1] !== layers[anchor] || !this.clearLine(pts[anchor], pts[i], layers[anchor])) {
+      // 跨桥层或跨 navLink 边界保留精确锚点，避免平滑拉直走出桥边或跳过管道/梯子入口
+      const linkTouch = nlMask && (nlMask[nodes[i]] || nlMask[nodes[i - 1]] || nlMask[nodes[anchor]]);
+      if (linkTouch || layers[i] !== layers[anchor] || layers[i - 1] !== layers[anchor] || !this.clearLine(pts[anchor], pts[i], layers[anchor])) {
         out.push(pts[i - 1]); anchor = i - 1;
       }
     }
     if (pts.length > 1) out.push(pts[pts.length - 1]);
-    if (this.walkable(Math.floor(gx / C), Math.floor(gz / C))) out[out.length - 1] = new THREE.Vector3(gx, out[out.length - 1].y, gz);
+    if (this.walkable(Math.floor(gx / C), Math.floor(gz / C), goalLayer)) out[out.length - 1] = new THREE.Vector3(gx, out[out.length - 1].y, gz);
     return out;
   }
 
-  wallPenalty(x, z) {
+  wallPenalty(x, z, layer = 0) {
     let p = 0;
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!this.walkable(x + dx, z + dz)) p += 0.6;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!this.walkable(x + dx, z + dz, layer)) p += 0.6;
     return p;
   }
 
   clearLine(a, b, layer = 0) {
-    if (layer === 1) {
-      // 桥面上只在同一桥区内直线简化
-      const d = Math.hypot(b.x - a.x, b.z - a.z), n = Math.ceil(d / 16);
-      for (let i = 0; i <= n; i++) {
-        const t = i / n;
-        const cx = Math.floor((a.x + (b.x - a.x) * t) / C);
-        const cz = Math.floor((a.z + (b.z - a.z) * t) / C);
-        if (cx < 0 || cz < 0 || cx >= this.W || cz >= this.H || !this.bridge[cz * this.W + cx]) return false;
-      }
-      return true;
-    }
-    if (this.segmentHitsDoors(a.x, a.z, b.x, b.z, 8)) return false;
+    if (this.segmentHitsDoors(a.x, a.z, b.x, b.z, 8, layer)) return false;
     const d = Math.hypot(b.x - a.x, b.z - a.z); const n = Math.ceil(d / 12);
     const invD = 1 / (d || 1);
     const px = -(b.z - a.z) * invD, pz = (b.x - a.x) * invD;
@@ -1502,10 +1932,10 @@ export class GameMap {
         const o = oi === 0 ? 0 : oi === 1 ? 19 : -19;
         const cx = Math.floor((x + px * o) / C);
         const cz = Math.floor((z + pz * o) / C);
-        if (!this.walkable(cx, cz)) return false;
+        if (!this.walkable(cx, cz, layer)) return false;
         if (oi === 0) {
-          if (prevX >= 0 && (prevX !== cx || prevZ !== cz) && !this.canStep(prevX, prevZ, cx, cz)) {
-            if (!(this.canStep(prevX, prevZ, cx, prevZ) && this.canStep(cx, prevZ, cx, cz))) return false;
+          if (prevX >= 0 && (prevX !== cx || prevZ !== cz) && !this.canStepNode(prevX, prevZ, layer, cx, cz, layer)) {
+            if (!(this.canStepNode(prevX, prevZ, layer, cx, prevZ, layer) && this.canStepNode(cx, prevZ, layer, cx, cz, layer))) return false;
           }
           prevX = cx; prevZ = cz;
         }
@@ -1514,29 +1944,34 @@ export class GameMap {
     return true;
   }
 
-  nearestWalkable(x, z) {
-    for (let rr = 1; rr < 8; rr++) for (let dz = -rr; dz <= rr; dz++) for (let dx = -rr; dx <= rr; dx++) if (this.walkable(x + dx, z + dz)) return [x + dx, z + dz];
+  nearestWalkable(x, z, layer = 0) {
+    for (let rr = 1; rr < 8; rr++) for (let dz = -rr; dz <= rr; dz++) for (let dx = -rr; dx <= rr; dx++) if (this.walkable(x + dx, z + dz, layer)) return [x + dx, z + dz];
     return null;
   }
-  randomCellIn(x0, z0, x1, z1, rnd = Math.random) {
+  randomCellIn(x0, z0, x1, z1, rnd = Math.random, upper = false) {
+    const layer = upper ? 1 : 0;
     for (let k = 0; k < 60; k++) {
       const x = x0 + Math.floor(rnd() * (x1 - x0 + 1)), z = z0 + Math.floor(rnd() * (z1 - z0 + 1));
-      if (this.walkable(x, z) && this.walkable(x + 1, z) && this.walkable(x - 1, z) && this.walkable(x, z + 1) && this.walkable(x, z - 1)) return this.cellCenter(x, z);
+      if (this.walkable(x, z, layer) && this.walkable(x + 1, z, layer) && this.walkable(x - 1, z, layer) && this.walkable(x, z + 1, layer) && this.walkable(x, z - 1, layer)) return this.cellCenter(x, z, upper);
     }
     for (let k = 0; k < 60; k++) {
       const x = x0 + Math.floor(rnd() * (x1 - x0 + 1)), z = z0 + Math.floor(rnd() * (z1 - z0 + 1));
-      if (this.walkable(x, z)) return this.cellCenter(x, z);
+      if (this.walkable(x, z, layer)) return this.cellCenter(x, z, upper);
     }
-    return this.cellCenter(x0, z0);
+    return this.cellCenter(x0, z0, upper);
   }
 
-  // 高清雷达底图（默认 px=8；全图总览 px=12）
-  renderRadar(pxOverride) {
+  // 高清雷达底图（默认 px=8；全图总览 px=12；Valve 地图支持 Nuke 上下双层自动切换）
+  renderRadar(pxOverride, playerY = null) {
     const px = pxOverride || 8;
+    if (this.isValveMap) {
+      if (this._mod?.renderRadar) return this._mod.renderRadar(this, px, playerY);
+      return renderValveRadar(this, px, playerY, this._mod?.radarTheme);
+    }
     const mw = this.W, mh = this.H;
     const c = document.createElement('canvas'); c.width = mw * px; c.height = mh * px;
     const ctx = c.getContext('2d');
-    if (this.id === 'mirage') return renderMirageRadar(this, px);
+    if (this._mod?.renderRadar) return this._mod.renderRadar(this, px);
     if (this.id === 'redline') {
       for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
         const i = this.idx(x, z);

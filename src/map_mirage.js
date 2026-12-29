@@ -1,607 +1,413 @@
 // ======================================================================
-//  地图「荒漠迷城 Mirage」—— 深度还原 CS2 经典竞技神图三路双层立体结构
-//  核心地标：
-//    · 匪家 (T, 东) → 电视房 / 北暗巷 → B 二楼 (y=+48) / 匪口中路 / A 南巷 → A 坡 (y=+24)
-//    · B 二楼 (y=+48) 俯瞰 B 包点：左侧阳台直落白车 (Van) + 窗户直架包点 + 中段下楼梯入下水道
-//    · 真正 3D 双层「B 小高架过街 (y=+32)」与正下方「下水道 (y=-68)」
-//    · 中路直通「VIP 窗口 (y=+48)」无遮挡经典狙击对枪线 + 窗边跳台 + 通风口 → 梯子房 → B 小
-//    · 警家 (CT, 西) + 售票亭 (Ticket Booth) → 超市 (窗+门) → B 包点 / 丛林 / 跳台 / 连接
-//    · A 包点：三明治 / 俄罗斯方块 (Tetris) / 默认箱 / 三箱 / 火箱(Ninja) / A 二楼与真正 3D「阳台 / 二楼下」
+//  地图「荒漠迷城 Mirage (de_mirage)」—— Route A 100% Valve 官方 CS2 数据驱动版 (v4 写实+交互门)
+//  · 几何来源：Valve CS2 官方 de_mirage.mesh (CS2M v2, 43.5k 三角, 24 射线烘焙 AO, 99.25% LOS)
+//  · 导航来源：Valve CS2 官方 de_mirage.nav  (CS2N v1, 2,546 凸多边形, 2 架真实梯子, 99.99% IoU)
+//  · 美术呈现：写实摩洛哥上午晴空 (`skyPreset: 'mirage'`) + 沉稳风化灰泥/砂岩 PBR 材质 (`aoRange: [0.52, 0.96]`)
+//             + 4 扇可交互 CS2 3D 门（超市双开木门、超市后门、B 二楼木门、VIP 可击碎金属通风口）
+//             + 摩洛哥青绿百叶窗、街巷暗木立面门、宫殿/超市木门框、双真实梯子、室内暖灯与外围棕榈
 // ======================================================================
 import * as THREE from 'three';
-import { siteDecal, grimeDecal, posterDecal } from './textures.js';
+import { siteDecal, grimeDecal } from './textures.js';
 
-const C = 64;
-const FLOOR = 1;
-const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+export const valve = true;
+export { CS2M_GZ_B64 as cs2mB64, CS2N_GZ_B64 as cs2nB64 } from './maps_data/de_mirage.b64.js';
+export const seed = 20261229;
 
-export function defineMirage(map) {
-  const cr = (a, b, c, d, h, m = 'crate', blk = true) => map.crate(a, b, c, d, h, m, blk);
-  const A = (n, ...r) => map.area(n, ...r);
-  const setBridge = (x0, z0, x1, z1, topH, axis, drop, upperName, lowerName) => {
-    for (let z = z0; z <= z1; z++) {
-      for (let x = x0; x <= x1; x++) {
-        const bi = map.idx(x, z);
-        map.bridge[bi] = 1;
-        map.bridgeHGrid[bi] = topH;
-        map.bridgeAxis[bi] = axis;
-        map.bridgeDrop[bi] = drop;
-        map.bridgeAreaUpper[bi] = upperName;
-        map.bridgeAreaLower[bi] = lowerName;
-      }
-    }
-  };
+// ----------------------------------------------------------------------
+//  1. Valve 官方 23 个报点 → 中文战术报点映射
+// ----------------------------------------------------------------------
+export const calloutDisplay = {
+  BombsiteA: 'A 包点',
+  BombsiteB: 'B 包点',
+  CTSpawn: '警家 (CT)',
+  TSpawn: '匪家 (T)',
+  Apartments: 'B 二楼',
+  BackAlley: 'B 巷',
+  House: '电视房',
+  SideAlley: '匪北巷',
+  TopofMid: '中路匪口',
+  Middle: '中路',
+  Catwalk: 'B 小 (Catwalk)',
+  Underpass: '下水道',
+  SnipersNest: 'VIP 窗口',
+  Ladder: '梯子房',
+  Connector: '连接',
+  Jungle: '丛林',
+  Stairs: '跳台',
+  TRamp: 'A 坡',
+  PalaceAlley: 'A 南巷',
+  PalaceInterior: 'A 二楼宫殿',
+  Scaffolding: 'A 二楼阳台',
+  Shop: '超市 (Market)',
+  Truck: '白车 (Van)',
+};
 
-  // ================ 1. T 出生点（匪家，东侧 y=0）+ 电视房 + 三路出口 ================
-  map.carve(57, 25, 67, 42, 0, 'tspawn');
-  map.carve(55, 19, 60, 24, 0, 'talley');                         // 北巷（通电视房）
-  map.carve(48, 17, 54, 23, 0, 'tv');                             // 电视房 (TV Room)
-  map.cover(48, 17, 54, 23, 160);
-  map.carve(49, 24, 51, 26, 0, 'topmid');                         // 电视房 → 匪口中路门洞
-  map.carve(47, 10, 54, 16, 0, 'talley');                         // 电视房北出 → B 二楼前廊
-  map.carve(47, 7, 50, 10, 0, 'talley');
-  map.carve(52, 29, 56, 34, 0, 'topmid');                         // 匪家 → 中路主拱门
-  map.ramp(57, 43, 62, 44, '+z', 0, 24, 'tramp', { steps: 3 });   // 匪家 → A 南巷 3 级宽台阶
-  map.carve(55, 45, 62, 54, 24, 'tramp');                         // A 南巷（直通 A 坡与 A 二楼楼梯）
+export const siteAreas = {
+  A: ['A 包点', 'A 二楼宫殿', 'A 二楼阳台', 'A 坡', 'A 南巷', '跳台', '丛林'],
+  B: ['B 包点', 'B 二楼', 'B 巷', '白车 (Van)', '超市 (Market)', 'B 小 (Catwalk)'],
+};
 
-  // ================ 2. B 二楼 (y=+48) + 阳台落白车 + 下水道北楼梯 (+48 → -68) ================
-  map.ramp(44, 7, 46, 10, '-x', 0, 48, 'bapps', { steps: 6 });    // B 二楼东侧上楼台阶
-  map.carve(10, 6, 43, 9, 48, 'bapps');                           // B 二楼长廊 (y=+48)
-  map.cover(10, 6, 46, 9, 196);
-  // B 阳台（左口直落白车 Van / B 包点，x=14..15 留实墙承重柱）
-  map.carve(10, 10, 13, 10, 48, 'bapps');
-  // B 二楼大窗（正对 B 包点、长椅、拱门与超市窗）
-  map.carve(16, 10, 20, 10, 48, 'bapps');
-  map.cover(16, 10, 20, 10, 172);
-  // 下水道北楼梯 (+48 → -68)
-  map.carve(34, 10, 36, 11, 48, 'bapps');
-  map.cover(34, 10, 36, 15, 180);
-  map.ramp(34, 12, 36, 19, '-z', -68, 48, 'underpass', { steps: 10 });
-  map.cover(34, 16, 36, 21, 112);
-  map.carve(34, 20, 36, 21, -68, 'underpass');
+export const midAreas = ['中路', '中路匪口', 'VIP 窗口', '连接', '下水道', '梯子房'];
 
-  // ================ 3. 真正 3D 双层：B 小过街 (y=+32) + 下水道 (y=-68) ================
-  map.carve(34, 22, 36, 24, -68, 'underpass');                    // 下水道穿过 B 小正下方（板底 y=22，净高 90u）
-  setBridge(34, 22, 36, 24, 32, 2, 0, 'B 小 (Catwalk)', '下水道 (Underpass)');
-  map.carve(34, 25, 36, 26, -68, 'underpass');                    // 下水道南拐角
-  map.cover(34, 25, 36, 26, 112);
-  map.ramp(37, 25, 40, 26, '+x', -68, 0, 'underpass', { steps: 6 }); // 下水道南楼梯 → 中路箱旁
-  map.cover(37, 25, 40, 26, 136);
-  map.carve(41, 25, 42, 27, 0, 'mid');                            // 下水道中路出口（x=33..36,z=27 为实墙防跌落）
+// ----------------------------------------------------------------------
+//  2. CS2 Source 2 摩洛哥暖阳 PBR 分面材质路由 (<=12 种主材质，零锯齿色块，120 FPS)
+//     surf = raw CS2M v2 tri_surf:
+//       0 = floor, 1 = ceiling, 2 = wall, 3 = cover_box, 4 = ramp_stairs, 5 = upper_facade_roof
+// ----------------------------------------------------------------------
+//  原则：
+//   · 户外主墙体（中路 / 匪口 / B小 / A区 / B区 / 警家 / 超市）采用 CS2 标志性的日晒象牙奶油灰泥
+//     (`miragePlasterCream` #f5ecdc)，街巷与建筑内侧采用柔和暖米砂色 (`miragePlasterWarm` #ebd5b2)，
+//     彻底消除暗沉土褐观感，同时绝不使用空间棋盘格或墙中段 cy 高度切分！
+//   · A 包独立双箱（Default/Triple）与匪口独立木箱（Top Mid Boxes）完整识别为经典木箱 `crate`。
+const WALL_MAT = {
+  // 砂岩雕石：地下通道与室内石墙
+  Underpass: 'mirageStone', Ladder: 'mirageStone', TRamp: 'mirageStone',
+  // 宫殿雕花砂岩拱廊
+  PalaceInterior: 'mirageArch',
+  // 亮白奶油灰泥：中路 / 匪口 / B小 / A区 / B区 / 警家 / 超市 / 阳台主建筑立面（真实 CS2 Mirage 主基调！）
+  Middle: 'miragePlasterCream', TopofMid: 'miragePlasterCream', Catwalk: 'miragePlasterCream',
+  BombsiteA: 'miragePlasterCream', Stairs: 'miragePlasterCream', Jungle: 'miragePlasterCream',
+  CTSpawn: 'miragePlasterCream', BombsiteB: 'miragePlasterCream', Shop: 'miragePlasterCream',
+  Scaffolding: 'miragePlasterCream', Truck: 'miragePlasterCream',
+  // 柔和暖米砂色灰泥：匪家街巷、B二楼、电视房、连接与 VIP 内室（与亮奶油主街形成柔和建筑层次）
+  TSpawn: 'miragePlasterWarm', SideAlley: 'miragePlasterWarm', House: 'miragePlasterWarm',
+  BackAlley: 'miragePlasterWarm', Apartments: 'miragePlasterWarm', PalaceAlley: 'miragePlasterWarm',
+  Connector: 'miragePlasterWarm', SnipersNest: 'miragePlasterWarm',
+};
+const FLOOR_MAT = {
+  PalaceInterior: 'mirageCarpet',  // 宫殿标志性摩洛哥红毯通廊
+  Underpass: 'floorDark', Ladder: 'floorDark', Connector: 'floorDark', TRamp: 'floorDark',
+  House: 'floorDark', Shop: 'floorDark',
+};
+const CEIL_MAT = {
+  PalaceInterior: 'mirageWood', Apartments: 'mirageWood', House: 'mirageWood', Shop: 'mirageWood',
+  Scaffolding: 'mirageWood',
+  Underpass: 'mirageStone', Connector: 'mirageStone', TRamp: 'mirageStone', Ladder: 'mirageStone',
+  SnipersNest: 'mirageStone',
+};
+const COVER_MAT = {
+  Truck: 'mirageVan',            // B 包洁白货车 (Van)
+  PalaceInterior: 'mirageArch',  // 宫殿雕石立柱
+  Shop: 'mirageTerracotta',      // 超市货柜台
+  Scaffolding: 'mirageWood',     // 宫殿木脚手架
+  CTSpawn: 'mirageTeal',         // 售票亭 / 警家青绿木门窗
+};
 
-  // B 小高台主廊 (y=+32)
-  map.carve(26, 22, 33, 24, 32, 'short');                         // 西段 B 小
-  map.carve(37, 22, 42, 24, 32, 'short');                         // 东段 B 小
-  map.ramp(24, 22, 25, 24, '+x', 0, 32, 'short', { steps: 4 });   // 西坡下至 B 拱门
-  map.ramp(43, 22, 45, 24, '-x', 0, 32, 'short', { steps: 4 });   // 东坡下至中路匪口
-  map.carve(46, 22, 47, 24, 0, 'topmid');                         // 东坡落地缓冲平台
-
-  // ================ 4. 中路 (y=0) + 匪口 + 椅子位 + VIP 窗口 (y=+48) + 通风口/梯子房 ================
-  map.carve(29, 28, 45, 34, 0, 'mid');                            // 开阔中路主道（正对 VIP 窗口无遮挡狙击线）
-  map.carve(29, 25, 32, 27, 0, 'mid');                            // 中路北侧贴墙位（仰视 B 小与跳台窗）
-  map.carve(45, 25, 51, 35, 0, 'topmid');                         // 匪口广场
-  map.carve(38, 35, 41, 37, 0, 'chair');                          // 椅子位凹槽
-
-  // VIP 窗口 (Sniper's Nest, y=+48)
-  map.carve(24, 29, 28, 34, 48, 'window');
-  map.cover(24, 29, 28, 34, 188);
-  // 通风口 (y=+48, 80u 净高) + 梯子房阶梯 (y=+32 → +48 直通 B 小)
-  map.carve(26, 28, 27, 28, 48, 'ladder');
-  map.cover(26, 28, 27, 28, 128);
-  map.ramp(26, 25, 28, 27, '+z', 32, 48, 'ladder', { steps: 3 });
-  map.cover(26, 25, 28, 27, 168);
-  // VIP 后出（西坡下至 CT 侧巷 / 南坡下至丛林）
-  map.ramp(21, 31, 23, 34, '+x', 0, 48, 'window', { steps: 6 });
-  map.cover(21, 31, 23, 34, 180);
-  map.ramp(25, 35, 28, 37, '-z', 32, 48, 'jungle', { steps: 2 });
-  map.cover(25, 35, 28, 37, 180);
-
-  // ================ 5. B 包点 (y=0) + 超市 (Market/Kitchen) ================
-  map.carve(7, 11, 23, 22, 0, 'bsite');
-  map.carve(21, 23, 23, 27, 0, 'short');                          // B 拱门与超市门外廊
-  map.carve(8, 24, 19, 34, 0, 'market');                          // 超市大厅
-  map.cover(8, 24, 19, 34, 156);
-  map.carve(13, 23, 15, 23, 28, 'market');                        // 超市窗台 (y=28，可从内垫箱跳出)
-  map.carve(20, 25, 20, 26, 0, 'market');                         // 超市侧门（直通 B 拱门）
-  map.cover(20, 25, 20, 26, 150);
-  map.carve(11, 35, 16, 42, 0, 'marketback');                     // 超市后门 → 警家
-  map.carve(17, 31, 20, 42, 0, 'ctspawn');                        // 警家侧巷 → VIP 后坡
-
-  // ================ 6. 警家 (CT, 西南 y=0) + 售票亭 ================
-  map.carve(12, 43, 23, 56, 0, 'ctspawn');
-  map.carve(24, 47, 25, 56, 0, 'asite');                          // 警家南北双宽口直出 A 包点
-
-  // ================ 7. 连接 (Connector) + 丛林 (Jungle) + 跳台 (Stairs) + 三明治 ================
-  map.carve(32, 35, 35, 35, 0, 'connector');
-  map.ramp(32, 36, 35, 39, '+z', 0, 32, 'connector', { steps: 4 });
-  map.carve(32, 40, 35, 43, 32, 'connector');
-  map.cover(32, 35, 35, 41, 168);
-
-  map.carve(25, 38, 31, 44, 32, 'jungle');
-  map.cover(25, 38, 31, 41, 176);
-  map.ramp(25, 45, 31, 46, '-z', 0, 32, 'jungle', { steps: 4 });
-
-  // 跳台 (Stairs y=+48) 与连接 (y=+32) 差 16u 可一步踏上；x=37 留实墙隔开跳台与三明治
-  map.carve(34, 44, 36, 45, 48, 'stairs');
-  map.ramp(34, 46, 36, 46, '-z', 0, 48, 'stairs', { steps: 4 });
-  map.carve(38, 44, 40, 46, 0, 'sandwich');                       // 三明治位
-  map.carve(41, 45, 44, 46, 0, 'asite');                          // 俄罗斯方块区
-
-  // ================ 8. A 包点 + A 坡 + A 二楼 (y=+88) + 3D「阳台 / 二楼下」 ================
-  map.carve(24, 47, 45, 59, 0, 'asite');
-  map.carve(46, 47, 49, 51, 0, 'aramp');
-  map.ramp(50, 47, 54, 51, '+x', 0, 24, 'aramp', { steps: 0 });   // 经典丝滑斜坡 A 坡 (A1)
-  map.cover(46, 47, 55, 51, 158);
-
-  // A 二楼 (Palace, y=+88)
-  map.ramp(57, 55, 61, 59, '+z', 24, 88, 'palace', { steps: 8 }); // 大理石宫殿楼梯
-  map.cover(57, 55, 61, 59, 228);
-  map.carve(43, 60, 61, 63, 88, 'palace');                        // 宫殿红毯主厅
-  map.carve(43, 57, 45, 59, 88, 'palace');                        // 宫殿出阳台前厅
-  map.cover(43, 57, 61, 63, 228);
-  // 真正 3D 双层阳台：上层 y=+88 (可单向直跳 A 包点 y=0)，下层 y=0 为「二楼下」(净高 78u)
-  setBridge(39, 57, 42, 59, 88, 0, 1, 'A 二楼阳台', '二楼下');
-
-  // ================ 9. 经典战术掩体与道具 ================
-  // A 包点
-  cr(42, 46, 42, 47, 64);                                         // 俄罗斯方块 (Tetris)
-  cr(43, 47, 43, 47, 34);
-  cr(33, 51, 33, 51, 112);                                        // 默认箱高柱
-  cr(34, 51, 34, 52, 64);                                         // 默认箱下包位掩体
-  cr(28, 50, 28, 51, 114);                                        // 三箱主柱
-  cr(29, 51, 29, 51, 60);                                         // 三箱低台
-  cr(34, 55, 35, 55, 104);                                        // 火箱 (Firebox)
-  cr(33, 55, 33, 55, 56);                                         // Ninja 藏身低箱
-  cr(38, 59, 38, 59, 54);                                         // 二楼下邻角掩体（避免阻塞阳台网格）
-  cr(49, 51, 49, 51, 60);                                         // A 坡掩体箱
-  // 中路
-  cr(46, 30, 46, 31, 66);                                         // 匪口高箱
-  cr(47, 31, 47, 31, 34);                                         // 匪口垫脚箱
-  cr(41, 29, 41, 30, 66);                                         // 中路双箱
-  cr(42, 29, 42, 29, 34);
-  // B 包点 & 超市
-  cr(14, 16, 14, 16, 112);                                        // B 中箱高箱
-  cr(13, 16, 13, 17, 62);                                         // B 默认箱
-  cr(10, 28, 11, 30, 56, 'mirageTerracotta');                     // 超市货柜台
-  cr(14, 24, 14, 24, 16, 'crate', false);                         // 超市窗内垫脚箱（players 可跳窗，不阻断导航）
-
-  // 标志性定制道具（全部合批进 Batch，零额外 Draw Call）
-  map.prop('van', 10, 11, { block: true });                       // 白车 (Van, 占据 10..11, 11..13)
-  for (const [vx, vz] of [[11, 11], [10, 12], [11, 12], [10, 13], [11, 13]]) map.blocked[map.idx(vx, vz)] = 1;
-  map.prop('bPillar', 16, 16, { block: true });                   // B 包点立柱
-  map.prop('bench', 7, 17, { block: true });                      // B 长椅 (Forest/Bench, 7, 16..18)
-  map.blocked[map.idx(7, 16)] = 1; map.blocked[map.idx(7, 18)] = 1;
-  map.prop('ticketBooth', 22, 52, { block: true });               // 警家售票亭 (22..23, 52..53) + 旁跳箱 (22, 51)
-  map.blocked[map.idx(23, 52)] = 1; map.blocked[map.idx(22, 53)] = 1; map.blocked[map.idx(23, 53)] = 1;
-  map.blocked[map.idx(22, 51)] = 1;
-  map.prop('mirageChair', 40, 36, { block: true });               // 中路椅子位
-  map.prop('tvSet', 51, 17, { block: true });                     // 电视房电视机柜
-  map.prop('palaceCols', 50, 61, { block: false });               // A 二楼宫殿立柱廊与红毯吊灯
-  map.prop('palm', 66, 26); map.prop('palm', 66, 41);
-  map.prop('palm', 13, 55); map.prop('palm', 44, 34);
-  map.prop('barrels', 56, 52); map.prop('barrels', 18, 12); map.prop('barrels', 59, 21);
-  map.prop('sandbags', 24, 58); map.prop('sandbags', 8, 12);
-
-  // ================ 10. 战术报点区域名 ================
-  A('A 二楼阳台', 39, 57, 42, 59);
-  A('A 二楼', 43, 55, 61, 63);
-  A('A 包点', 24, 47, 45, 59);
-  A('A 坡', 46, 47, 62, 54);
-  A('跳台', 34, 44, 36, 46);
-  A('三明治', 38, 44, 40, 46);
-  A('丛林', 25, 35, 31, 46);
-  A('连接', 32, 35, 35, 43);
-  A('售票亭', 21, 50, 24, 55);
-  A('警家 (CT)', 12, 31, 23, 56);
-  A('VIP 窗口', 21, 29, 28, 34);
-  A('梯子房', 26, 25, 28, 28);
-  A('下水道', 34, 12, 40, 26);
-  A('B 小 (Catwalk)', 24, 22, 45, 24);
-  A('椅子位', 38, 35, 41, 37);
-  A('中路匪口', 45, 25, 56, 35);
-  A('中路', 29, 25, 45, 34);
-  A('B 二楼', 10, 6, 46, 11);
-  A('超市', 8, 23, 20, 42);
-  A('B 包点', 7, 11, 23, 22);
-  A('电视房', 47, 7, 60, 24);
-  A('匪家 (T)', 57, 25, 67, 44);
-
-  map.siteAreas = {
-    A: ['A 包点', 'A 二楼', 'A 二楼阳台', '二楼下', 'A 坡', '跳台', '三明治', '丛林', '售票亭'],
-    B: ['B 包点', 'B 二楼', '超市', 'B 小 (Catwalk)'],
-  };
-  map.sites = {
-    A: { x0: 27 * C, z0: 48 * C, x1: 40 * C, z1: 57 * C, y: 0, cells: [28, 49, 39, 56] },
-    B: { x0: 10 * C, z0: 12 * C, x1: 19 * C, z1: 21 * C, y: 0, cells: [11, 13, 18, 20] },
-  };
-  map.buyZones = {
-    CT: { x0: 12 * C, z0: 43 * C, x1: 23 * C, z1: 57 * C },
-    T: { x0: 56 * C, z0: 24 * C, x1: 68 * C, z1: 43 * C },
-  };
-  map.spawns = {
-    CT: [[14, 46], [16, 48], [14, 50], [17, 52], [15, 54]].map(([x, z]) => map.cellCenter(x, z)),
-    T: [[64, 28], [65, 31], [64, 34], [65, 37], [63, 40]].map(([x, z]) => map.cellCenter(x, z)),
-  };
-  map.doorObstacles = [];
+export function resolveMaterial(co, surf, nx, ny, nz, cx, cy, cz) {
+  if (surf === 0) return FLOOR_MAT[co] || 'mirageTile';                       // 地面（默认日晒浅砂岩砖）
+  if (surf === 1) return CEIL_MAT[co] || 'miragePlasterCream';                // 室内顶棚
+  if (surf === 4) {                                                           // 坡道与台阶
+    return (co === 'Scaffolding' || co === 'Apartments' || co === 'House') ? 'mirageWood' : 'mirageStone';
+  }
+  // A 包中央独立默认箱/三箱 & 匪口中央独立木箱（Valve 网格中较箱体侧面标为 surf=2，整体不触碰任何外墙！）
+  if (surf === 2 || surf === 3) {
+    if (co === 'BombsiteA' && cx >= 2090 && cx <= 2610 && cz >= 3020 && cz <= 3360) return 'crate';
+    if (co === 'TopofMid' && cx >= 2840 && cx <= 3060 && cz >= 1570 && cz <= 1810) return 'crate';
+  }
+  if (surf === 3) {                                                           // 掩体箱 / 标志性道具 (无 cy 高度切分)
+    if (co === 'BombsiteA' && cx < 1940 && cz > 2960) return 'mirageTeal';    // A 区青绿售票亭
+    if (co === 'BombsiteB' && cx > 580 && cx < 920 && cz > 580 && cz < 920) return 'mirageStone'; // B 中石柱
+    return COVER_MAT[co] || 'crate';
+  }
+  if (surf === 5) return Math.abs(ny) > 0.55 ? 'mirageTerracotta' : (WALL_MAT[co] || 'miragePlasterCream'); // 陶瓦屋顶 / 上层立面
+  return WALL_MAT[co] || 'miragePlasterCream';                                // 2: 主墙面
 }
 
-// ======================================================================
-//  Mirage 摩洛哥暖阳风格 3D 场景与物理构建（高合批低 Draw Call 优化版）
-// ======================================================================
-export function buildMirage(map, B, world, M, r, greedy, hash, smoothstep, frondGeometry) {
-  const mw = map.W, mh = map.H;
+export function resolvePhysicsMat(co, surf, matKey) {
+  if (matKey === 'crate' || matKey === 'mirageWood') return { mat: 'wood', pen: surf === 3 };
+  if (matKey === 'mirageVan' || matKey === 'metal') return { mat: 'metal', pen: false };
+  if (matKey === 'mirageCarpet') return { mat: 'sand', pen: false };
+  return { mat: 'stone', pen: false };
+}
 
-  // ---------------- 墙体：贪心合并成碰撞盒 ----------------
-  const rects = greedy(mw, mh, (x, z) => map.isSolid(x, z));
-  const wallH = new Float32Array(mw * mh), wallMat = new Array(mw * mh);
-  const mats = ['miragePlasterCream', 'miragePlasterWarm', 'mirageStone', 'mirageTerracotta', 'miragePlasterCream'];
-  for (const rc of rects) {
-    const h = 304 + Math.floor(r() * 4) * 32;
-    const mk = mats[Math.floor(r() * mats.length)];
-    world.add([rc.x0 * C, -192, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], 'stone');
-    for (let z = rc.z0; z <= rc.z1; z++) for (let x = rc.x0; x <= rc.x1; x++) {
-      const i = map.idx(x, z); wallH[i] = h; wallMat[i] = mk;
-    }
-    B.wquad('mirageStone', [rc.x0 * C, h, rc.z0 * C], [(rc.x1 + 1) * C, h, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], [rc.x0 * C, h, (rc.z1 + 1) * C], [0, 1, 0], 256, [0.85, 0.85, 0.85, 0.85]);
-  }
-  map.wallH = wallH;
-
-  // ---------------- 暴露墙面（4 段垂直烘焙 AO + 转角 AO）----------------
-  const LV = [0, 14, 44, 110];
-  const LC = [0.46, 0.68, 0.87, 1.0];
-  const exposedEdges = [];
-  for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
-    if (!map.isSolid(x, z) || !map.inside(x, z)) continue;
-    const i = map.idx(x, z), top = wallH[i], mk = wallMat[i];
-    for (const [dx, dz] of DIRS) {
-      const nx = x + dx, nz = z + dz;
-      if (!map.inside(nx, nz)) continue;
-      const n = [dx, 0, dz];
-      let ax, az, bx, bz;
-      if (dx === 1) { ax = bx = (x + 1) * C; az = z * C; bz = (z + 1) * C; }
-      else if (dx === -1) { ax = bx = x * C; az = z * C; bz = (z + 1) * C; }
-      else if (dz === 1) { az = bz = (z + 1) * C; ax = x * C; bx = (x + 1) * C; }
-      else { az = bz = z * C; ax = x * C; bx = (x + 1) * C; }
-      if (map.isSolid(nx, nz)) {
-        const nh = wallH[map.idx(nx, nz)];
-        if (nh < top) B.wquad(mk, [ax, nh, az], [bx, nh, bz], [bx, top, bz], [ax, top, az], n, 288, [0.86, 0.86, 1, 1]);
-        continue;
-      }
-      const ni = map.idx(nx, nz);
-      const covered = map.ceil[ni] > 0;
-      const ex = (bx - ax) ? 1 : 0, ez = (bz - az) ? 1 : 0;
-      const gA = map.groundAt(ax + ex + dx, az + ez + dz), gB = map.groundAt(bx - ex + dx, bz - ez + dz);
-      const perp = dx ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
-      const cA = map.isSolid(nx + perp[0][0], nz + perp[0][1]) ? 0.80 : 1;
-      const cB = map.isSolid(nx + perp[1][0], nz + perp[1][1]) ? 0.80 : 1;
-      const cov = y => covered && y < map.ceil[ni] + 2 ? 0.56 : 1;
-      for (let k = 0; k < LV.length; k++) {
-        const o0 = LV[k], o1 = k + 1 < LV.length ? LV[k + 1] : null;
-        const yA0 = gA + o0, yB0 = gB + o0;
-        const yA1 = o1 === null ? top : Math.min(top, gA + o1), yB1 = o1 === null ? top : Math.min(top, gB + o1);
-        if (yA0 >= top && yB0 >= top) break;
-        const c0 = LC[k], c1 = o1 === null ? 1 : LC[k + 1];
-        B.wquad(mk, [ax, yA0, az], [bx, yB0, bz], [bx, yB1, bz], [ax, yA1, az], n, 288,
-          [c0 * cA * cov(yA0), c0 * cB * cov(yB0), c1 * cB * cov(yB1), c1 * cA * cov(yA1)]);
-      }
-      const flat = Math.abs(gA - gB) < 1 && map.rampId[ni] < 0;
-      if (flat) {
-        const g = gA;
-        B.box('trim',
-          [Math.min(ax, bx) - (dx < 0 ? 3 : 0), g - 1, Math.min(az, bz) - (dz < 0 ? 3 : 0)],
-          [Math.max(ax, bx) + (dx > 0 ? 3 : 0), g + 10, Math.max(az, bz) + (dz > 0 ? 3 : 0)],
-          { uv: 128, color: 0.78 * (covered ? 0.56 : 1) });
-      }
-      if (!covered) {
-        B.box('trim',
-          [Math.min(ax, bx) - (dx < 0 ? 7 : 0), top - 10, Math.min(az, bz) - (dz < 0 ? 7 : 0)],
-          [Math.max(ax, bx) + (dx > 0 ? 7 : 0), top + 4, Math.max(az, bz) + (dz > 0 ? 7 : 0)],
-          { uv: 128, bottom: true, color: 0.92 });
-        mirageDecorEdge(B, exposedEdges, x, z, dx, dz, ax, az, bx, bz, Math.max(gA, gB), top, flat, hash);
-      }
-    }
-  }
-  map.exposedEdges = exposedEdges;
-
-  // ---------------- 地面（暖色瓷砖 / 宫殿红毯 / 室内石地 + 角落 AO）----------------
-  const floorMat = (x, z, i) => {
-    const zn = map.zone[i];
-    if (zn === 'palace' && z >= 60 && z <= 63 && x >= 45 && x <= 59 && z >= 61 && z <= 62) return 'mirageCarpet';
-    if (map.ceil[i] > 0 || zn === 'underpass' || zn === 'market' || zn === 'bapps' || zn === 'aramp' || zn === 'tv' || zn === 'ladder' || map.bridge[i]) return 'floorDark';
-    return 'mirageTile';
-  };
-  const occl = (x, z, h) => {
-    if (!map.inside(x, z)) return 1;
-    const i = map.idx(x, z);
-    if (map.type[i] !== FLOOR) return 1;
-    if (map.blocked[i]) return 0.68;
-    if (map.groundAt((x + 0.5) * C, (z + 0.5) * C) > h + 20) return 1;
-    return 0;
-  };
-  const AOT = [1, 0.84, 0.70, 0.62, 0.55];
-  const cornerAO = (cx, cz, h) => AOT[Math.min(4, Math.round(occl(cx - 1, cz - 1, h) + occl(cx, cz - 1, h) + occl(cx - 1, cz, h) + occl(cx, cz, h)))];
-  for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
-    const i = map.idx(x, z); if (map.type[i] !== FLOOR) continue;
-    if (map.rampId[i] >= 0 && map.ramps[map.rampId[i]].steps > 0) continue;
-    const mk = floorMat(x, z, i), cov = (map.ceil[i] > 0 || map.bridge[i]) ? 0.58 : 1;
-    const x0 = x * C, x1 = (x + 1) * C, z0 = z * C, z1 = (z + 1) * C;
-    const h00 = map.groundAt(x0 + 0.01, z0 + 0.01), h10 = map.groundAt(x1 - 0.01, z0 + 0.01);
-    const h11 = map.groundAt(x1 - 0.01, z1 - 0.01), h01 = map.groundAt(x0 + 0.01, z1 - 0.01);
-    const hc = (h00 + h11) / 2;
-    let n = [0, 1, 0];
-    if (map.rampId[i] >= 0) {
-      const v1 = [x1 - x0, h10 - h00, 0], v2 = [0, h01 - h00, z1 - z0];
-      n = [v1[1] * v2[2] - v1[2] * v2[1], v1[2] * v2[0] - v1[0] * v2[2], v1[0] * v2[1] - v1[1] * v2[0]];
-      const l = Math.hypot(...n) || 1; n = n.map(v => v / l); if (n[1] < 0) n = n.map(v => -v);
-    }
-    B.wquad(mk, [x0, h00, z0], [x1, h10, z0], [x1, h11, z1], [x0, h01, z1], n, mk === 'mirageCarpet' ? 160 : 320,
-      [cornerAO(x, z, hc) * cov, cornerAO(x + 1, z, hc) * cov, cornerAO(x + 1, z + 1, hc) * cov, cornerAO(x, z + 1, hc) * cov]);
-    for (const [dx, dz] of DIRS) {
-      const nx = x + dx, nz = z + dz;
-      if (!map.isFloor(nx, nz)) continue;
-      let ax, az, bx, bz;
-      if (dx === 1) { ax = bx = x1; az = z0; bz = z1; } else if (dx === -1) { ax = bx = x0; az = z0; bz = z1; }
-      else if (dz === 1) { az = bz = z1; ax = x0; bx = x1; } else { az = bz = z0; ax = x0; bx = x1; }
-      const ex = (bx - ax) ? 0.5 : 0, ez = (bz - az) ? 0.5 : 0;
-      const tA = map.groundAt(ax + ex - dx * 0.5, az + ez - dz * 0.5), tB = map.groundAt(bx - ex - dx * 0.5, bz - ez - dz * 0.5);
-      const nA = map.groundAt(ax + ex + dx * 0.5, az + ez + dz * 0.5), nB = map.groundAt(bx - ex + dx * 0.5, bz - ez + dz * 0.5);
-      if (tA > nA + 0.5 || tB > nB + 0.5) {
-        const cliff = Math.max(tA - nA, tB - nB) > 40;
-        B.wquad(cliff ? 'mirageTerracotta' : 'trim', [ax, Math.min(nA, tA), az], [bx, Math.min(nB, tB), bz], [bx, tB, bz], [ax, tA, az], [dx, 0, dz], cliff ? 224 : 128, [0.52, 0.52, 0.92, 0.92]);
-      }
-    }
-  }
-
-  // ---------------- 地面碰撞（贪心合并）----------------
-  const heights = new Set();
-  for (let i = 0; i < mw * mh; i++) if (map.type[i] === FLOOR && map.rampId[i] < 0) heights.add(map.floorH[i]);
-  for (const h of heights) {
-    for (const rc of greedy(mw, mh, (x, z) => { const i = map.idx(x, z); return map.type[i] === FLOOR && map.rampId[i] < 0 && map.floorH[i] === h; })) {
-      world.add([rc.x0 * C, -192, rc.z0 * C], [(rc.x1 + 1) * C, h, (rc.z1 + 1) * C], 'stone');
-    }
-  }
-  // 坡道与实体台阶
-  for (const rp of map.ramps) {
-    const dh = rp.h1 - rp.h0;
-    const { wx0: x0, wx1: x1, wz0: z0, wz1: z1 } = rp;
-    if (rp.steps > 0) {
-      const S = rp.steps;
-      const baseY = Math.min(rp.h0, rp.h1) - 16;
-      for (let k = 0; k < S; k++) {
-        const a = k / S, b = (k + 1) / S;
-        const top = rp.h0 + dh * b, prevTop = rp.h0 + dh * a;
-        const low = Math.min(prevTop, top), high = Math.max(prevTop, top);
-        let sx0 = x0, sx1 = x1, sz0 = z0, sz1 = z1;
-        if (rp.dir === '+x') { sx0 = x0 + (x1 - x0) * a; sx1 = x0 + (x1 - x0) * b; }
-        else if (rp.dir === '-x') { sx0 = x1 - (x1 - x0) * b; sx1 = x1 - (x1 - x0) * a; }
-        else if (rp.dir === '+z') { sz0 = z0 + (z1 - z0) * a; sz1 = z0 + (z1 - z0) * b; }
-        else { sz0 = z1 - (z1 - z0) * b; sz1 = z1 - (z1 - z0) * a; }
-        world.add([sx0, -192, sz0], [sx1, top, sz1], 'stone', { noDecal: true });
-        B.box('mirageTile', [sx0, baseY, sz0], [sx1, top, sz1], { uv: 256, color: 0.90 + (k % 2) * 0.04 });
-        if (rp.dir === '+x') {
-          B.box('trim', [sx0 - 0.6, high - 2.4, sz0], [sx0 + 2.8, high + 0.25, sz1], { uv: 128, color: 0.94 });
-          if (high - 2.4 > low) B.box('mirageTerracotta', [sx0 - 0.2, low, sz0], [sx0 + 1.0, high - 2.4, sz1], { uv: 192, color: 0.72 });
-        } else if (rp.dir === '-x') {
-          B.box('trim', [sx1 - 2.8, high - 2.4, sz0], [sx1 + 0.6, high + 0.25, sz1], { uv: 128, color: 0.94 });
-          if (high - 2.4 > low) B.box('mirageTerracotta', [sx1 - 1.0, low, sz0], [sx1 + 0.2, high - 2.4, sz1], { uv: 192, color: 0.72 });
-        } else if (rp.dir === '+z') {
-          B.box('trim', [sx0, high - 2.4, sz0 - 0.6], [sx1, high + 0.25, sz0 + 2.8], { uv: 128, color: 0.94 });
-          if (high - 2.4 > low) B.box('mirageTerracotta', [sx0, low, sz0 - 0.2], [sx1, high - 2.4, sz0 + 1.0], { uv: 192, color: 0.72 });
-        } else {
-          B.box('trim', [sx0, high - 2.4, sz1 - 2.8], [sx1, high + 0.25, sz1 + 0.6], { uv: 128, color: 0.94 });
-          if (high - 2.4 > low) B.box('mirageTerracotta', [sx0, low, sz1 - 1.0], [sx1, high - 2.4, sz1 + 0.2], { uv: 192, color: 0.72 });
-        }
-      }
-      continue;
-    }
-    const N = Math.max(2, Math.ceil(Math.abs(dh) / 2));
-    for (let k = 0; k < N; k++) {
-      const a = k / N, b = (k + 1) / N, top = rp.h0 + dh * ((a + b) * 0.5);
-      let mn, mx;
-      if (rp.dir === '+x') { mn = [x0 + (x1 - x0) * a, -192, z0]; mx = [x0 + (x1 - x0) * b, top, z1]; }
-      else if (rp.dir === '-x') { mn = [x1 - (x1 - x0) * b, -192, z0]; mx = [x1 - (x1 - x0) * a, top, z1]; }
-      else if (rp.dir === '+z') { mn = [x0, -192, z0 + (z1 - z0) * a]; mx = [x1, top, z0 + (z1 - z0) * b]; }
-      else { mn = [x0, -192, z1 - (z1 - z0) * b]; mx = [x1, top, z1 - (z1 - z0) * a]; }
-      world.add(mn, mx, 'stone', { noDecal: true });
-    }
-  }
-
-  // ---------------- 双 3D 高架桥构造 ----------------
-  // 1) B 小过街 (Catwalk Overpass: x=34..36, z=22..24, 板底 y=+22, 桥面 y=+32, 正下方下水道 y=-68 净高 90u)
+// ----------------------------------------------------------------------
+//  2b. 交互式 CS2 3D 门（精确贴合 Valve de_mirage .mesh 门洞实测坐标，零穿透零卡 Bot！）
+//      · E 键开合 / 机器人近距 (<82u) 自动推开 / 步枪穿射扣血 / 刀砍与手雷炸碎 / 每回合自动重置
+//      · 门框合批进静态 Batch B (0 额外 draw call)；独立门叶位于 world.doors，零影响 400 组静态 LOS！
+// ----------------------------------------------------------------------
+export const doors = [
   {
-    const cx0 = 34 * C, cx1 = 37 * C, cz0 = 22 * C, cz1 = 25 * C;
-    world.add([cx0, 22, cz0], [cx1, 32, cz1], 'stone');
-    B.box('mirageTile', [cx0, 28, cz0], [cx1, 32, cz1], { uv: 256, bottom: false, color: 0.96 });
-    B.box('mirageTerracotta', [cx0, 22, cz0], [cx1, 28, cz1], { uv: 192, bottom: true, noTop: true, color: 0.68 });
-    for (const lz of [cz0 + 36, cz1 - 36]) B.box('beam', [cx0, 15, lz - 5], [cx1, 22, lz + 5], { uv: 64, bottom: true, color: 0.56 });
-    B.box('lamp', [(cx0 + cx1) * 0.5 - 4, 18, (cz0 + cz1) * 0.5 - 4], [(cx0 + cx1) * 0.5 + 4, 22, (cz0 + cz1) * 0.5 + 4], { bottom: true });
-    // 南北两侧矮石沿（保留视野看中路，与下水道隔开）
-    world.add([cx0, 32, cz0], [cx1, 56, cz0 + 6], 'stone');
-    B.box('trim', [cx0, 32, cz0], [cx1, 56, cz0 + 6], { uv: 128, ao: 32, color: 0.9 });
-    // 桥面南缘矮护边（半高 12u，可直接翻下中路）
-    B.box('trim', [cx0, 32, cz1 - 5], [cx1, 44, cz1], { uv: 128, color: 0.92 });
-  }
-  // 2) A 二楼阳台悬空平台 (Palace Balcony: x=39..42, z=57..59, 板底 y=+78, 阳台面 y=+88, 正下方「二楼下」y=0 净高 78u)
+    id: 'market_door',
+    x: 454.8, y: 232.0, z: 1296.0,
+    w: 92, h: 116, thick: 4,
+    yaw: 0, double: true, swingDir: -1, // 向南 (+Z) 折入 110u 宽超市通道，紧贴内墙无穿模
+    mat: 'mirageWood', frameMat: 'mirageTeal',
+    startOpen: false, breakable: true, hp: 150,
+    label: '超市木门',
+  },
   {
-    const bx0 = 39 * C, bx1 = 43 * C, bz0 = 57 * C, bz1 = 60 * C;
-    world.add([bx0, 78, bz0], [bx1, 88, bz1], 'stone');
-    B.box('mirageTile', [bx0, 84, bz0], [bx1, 88, bz1], { uv: 256, bottom: false, color: 0.96 });
-    B.box('mirageTerracotta', [bx0, 78, bz0], [bx1, 84, bz1], { uv: 192, bottom: true, noTop: true, color: 0.65 });
-    for (const lx of [bx0 + 48, bx0 + 128, bx0 + 208]) B.box('beam', [lx - 6, 70, bz0], [lx + 6, 78, bz1], { uv: 64, bottom: true, color: 0.56 });
-    B.box('lamp', [(bx0 + bx1) * 0.5 - 4, 73, (bz0 + bz1) * 0.5 - 4], [(bx0 + bx1) * 0.5 + 4, 78, (bz0 + bz1) * 0.5 + 4], { bottom: true });
-    // 阳台装饰性角柱与半段低栏（西口 x=39 与北口 x=40..41 完全敞开便于直接跃下 A 包点）
-    world.add([bx0, 88, bz0], [bx0 + 10, 122, bz0 + 10], 'stone');
-    B.box('mirageStone', [bx0, 88, bz0], [bx0 + 10, 122, bz0 + 10], { uv: 128, color: 0.92 });
-    world.add([bx1 - 24, 88, bz0], [bx1, 114, bz0 + 8], 'stone');
-    B.box('mirageTeal', [bx1 - 24, 88, bz0], [bx1, 114, bz0 + 8], { uv: 96, color: 0.94 });
-    // 阳台顶棚前檐
-    B.box('mirageTerracotta', [bx0 - 6, 218, bz0 - 6], [bx1, 232, bz1], { uv: 192, bottom: true, color: 0.85 });
+    id: 'market_back',
+    x: 1182.3, y: 232.0, z: 1763.0,
+    w: 89, h: 115, thick: 4,
+    yaw: 0, double: true, swingDir: 1,  // 向北 (-Z) 折入超市内侧，警家出口视野干爽
+    mat: 'mirageWood', frameMat: 'mirageTeal',
+    startOpen: false, breakable: true, hp: 150,
+    label: '超市后门',
+  },
+  {
+    id: 'b_apts_door',
+    x: 1800.0, y: 320.0, z: 459.8,
+    w: 90, h: 101, thick: 4,
+    yaw: Math.PI / 2, double: true, swingDir: 1, // 向西 (-X) 折入 116u 宽 B 二楼长廊
+    mat: 'mirageWood', frameMat: 'mirageWood',
+    startOpen: false, breakable: true, hp: 150,
+    label: 'B二楼木门',
+  },
+  {
+    id: 'vip_vent',
+    x: 1615.8, y: 342.9, z: 1455.0,
+    w: 57, h: 68, thick: 3,
+    yaw: 0, double: false, hinge: 1, swingDir: 1, // VIP 窗口 ↔ 梯子房可击碎金属通风口
+    mat: 'metal', frameMat: 'dark',
+    startOpen: false, breakable: true, hp: 35,
+    label: 'VIP通风口',
+  },
+];
+
+// ----------------------------------------------------------------------
+//  3. 视觉亮点装饰（纯视觉，绝不添加 ray 阻挡碰撞体，100% 保持 99.25% Valve 3D LOS！）
+//     · 双真实 Valve 梯子金属纵杆与踏棍 (Ladder Room + Palace Scaffolding)
+//     · 室内暖色吊灯（动态向上射线贴合真实 Valve 天花板）
+//     · 摩洛哥青绿百叶窗 + 街巷暗木立面门 + 宫殿/电视房/VIP/超市窗木门框（全部射线校验平整墙面！）
+//     · 贴地/贴墙 A/B 红漆喷涂 + 户外沙漠风化地面贴花
+//     · 建筑外围摩洛哥棕榈树天际线 + 高空电线
+// ----------------------------------------------------------------------
+function makeFrondGeo(len, droop) {
+  const P = [], N = [];
+  const seg = 8;
+  const spine = t => [0, -droop * len * t * t + len * 0.25 * t, len * t];
+  for (let s = 0; s < seg; s++) {
+    const t0 = s / seg, t1 = (s + 1) / seg;
+    const a = spine(t0), b = spine(t1);
+    const w = Math.sin(Math.PI * Math.min(1, t0 * 1.2 + 0.1)) * len * 0.19;
+    for (const side of [-1, 1]) {
+      const tip = [side * w, a[1] - w * 0.55, (a[2] + b[2]) * 0.5 + w * 0.28];
+      P.push(...a, ...b, ...tip);
+      N.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(new Array((P.length / 3) * 2).fill(0), 2));
+  return g;
+}
+
+export function decorateHeroProps(map, B, world, M, r) {
+  const nav = map.valveNav;
+  if (!nav) return;
+
+  // 1) 真实 3D 钢制梯子纵杆与横档（贴合 Valve CS2N 梯子坐标，纯视觉零 LOS 干扰）
+  for (const lad of nav.ladders) {
+    const lx = lad.x, lz = lad.z;
+    const y0 = lad.yBot, y1 = lad.yTop + 8;
+    const hw = Math.min(15, lad.halfW * 0.78);
+    // 沿墙法线退后 3u，使梯架紧贴真实墙面
+    const ox = -lad.nx * 3, oz = -lad.nz * 3;
+    const tx = -lad.nz, tz = lad.nx; // 梯面切向
+    for (const s of [-hw, hw]) {
+      const rx = lx + ox + tx * s, rz = lz + oz + tz * s;
+      B.box('metal', [rx - 1.6, y0, rz - 1.6], [rx + 1.6, y1, rz + 1.6], { uv: 32, color: 0.55 });
+    }
+    for (let y = y0 + 12; y <= y1 - 8; y += 14) {
+      const ax = lx + ox - tx * hw, az = lz + oz - tz * hw;
+      const bx = lx + ox + tx * hw, bz = lz + oz + tz * hw;
+      B.box('metal',
+        [Math.min(ax, bx) - 1.4, y - 1.4, Math.min(az, bz) - 1.4],
+        [Math.max(ax, bx) + 1.4, y + 1.4, Math.max(az, bz) + 1.4],
+        { uv: 32, color: 0.72 });
+    }
   }
 
-  // ---------------- 标志性门窗架构 ----------------
-  const lintel = (x0, z0, x1, z1, y, mat = 'miragePlasterCream') => {
-    const mn = [x0 * C, y, z0 * C], mx = [(x1 + 1) * C, 310, (z1 + 1) * C];
-    world.add(mn, mx, 'stone');
-    B.box(mat, mn, mx, { bottom: true, uv: 256 });
-    B.box('beam', [mn[0] - 2, y - 8, mn[2] - 2], [mx[0] + 2, y, mx[2] + 2], { uv: 64, bottom: true, color: 0.8 });
+  // 2) 室内暖色吊灯（向上射线精确对齐真实 Valve 室内顶棚）
+  const lampSites = [
+    [3850, 370, 3140], [3220, 370, 3140], [2980, 370, 3040], // Palace
+    [1620, 355, 290], [1280, 355, 290], [960, 355, 290],     // B Apartments
+    [900, 240, 1520], [640, 240, 1520],                      // Market / Shop
+    [1800, 50, 1280], [1800, 50, 1020],                      // Underpass
+    [2100, 215, 2120],                                       // Connector
+    [3120, 235, 2600],                                       // A Ramp
+    [3220, 275, 240],                                        // TV Room / House
+    [1580, 245, 1920],                                       // Sniper's Nest
+  ];
+  for (const [lx, ly, lz] of lampSites) {
+    const h = world.raycast(lx, ly + 28, lz, 0, 1, 0, 260);
+    if (!h) continue;
+    const ceilY = ly + 28 + h.t;
+    if (ceilY - ly < 96) continue;
+    B.box('dark', [lx - 1.2, ceilY - 16, lz - 1.2], [lx + 1.2, ceilY, lz + 1.2]);
+    B.box('lamp', [lx - 5.5, ceilY - 22, lz - 5.5], [lx + 5.5, ceilY - 16, lz + 5.5], { bottom: true });
+  }
+
+  // 2b) 摩洛哥建筑写实细节：木质门拱框架 + 射线贴墙青绿百叶窗 + 街巷暗木立面门（纯视觉合批进 B，零碰撞零 LOS 遮挡）
+  const addArchFrame = (cx, cy, cz, w, h, yaw, matKey = 'mirageWood', frameThick = 8) => {
+    const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+    const jambW = 4.4;
+    const halfSpan = w * 0.5 + jambW * 0.5;
+    B.rotBox(matKey, cx - cosY * halfSpan, cy, cz + sinY * halfSpan, jambW, h + 4, frameThick, yaw, { uv: 96, color: 0.84 });
+    B.rotBox(matKey, cx + cosY * halfSpan, cy, cz - sinY * halfSpan, jambW, h + 4, frameThick, yaw, { uv: 96, color: 0.84 });
+    B.rotBox(matKey, cx, cy + h, cz, w + jambW * 2, 5.2, frameThick + 1.2, yaw, { uv: 96, color: 0.80 });
   };
-  // VIP 窗口框（z=30..33 留 192u 宽无遮挡狙击视野，低窗台 10u）
-  lintel(28, 29, 28, 34, 152, 'miragePlasterWarm');
-  B.box('mirageStone', [28 * C + 54, 48, 29 * C], [29 * C, 152, 30 * C], { uv: 128, color: 0.92 });
-  B.box('mirageStone', [28 * C + 54, 48, 33 * C], [29 * C, 152, 34 * C], { uv: 128, color: 0.92 });
-  B.box('trim', [28 * C + 48, 48, 30 * C], [29 * C + 2, 56, 33 * C], { uv: 128, color: 0.94 });
-  world.add([28 * C + 54, 48, 29 * C], [29 * C, 152, 30 * C], 'stone');
-  world.add([28 * C + 54, 48, 33 * C], [29 * C, 152, 34 * C], 'stone');
-  // VIP 窗外跳台石沿（经典 Window → Short 技巧跳落点）
-  world.add([29 * C, 22, 26.8 * C], [30 * C + 4, 28, 29.0 * C], 'stone');
-  B.box('trim', [29 * C, 22, 26.8 * C], [30 * C + 4, 28, 29.0 * C], { uv: 96, bottom: true, color: 0.92 });
+  // 标志性开放门洞：宫殿阳台出口 / 宫殿入口 / 电视房西拱 / VIP↔丛林通道 / 超市窗框
+  addArchFrame(2839.0, 360.5, 3217.6, 103, 116, 0, 'mirageWood', 9);
+  addArchFrame(4070.0, 232.0, 2308.0, 128, 143, 0, 'mirageWood', 10);
+  addArchFrame(2656.0, 264.0, 207.0, 129, 185, Math.PI / 2, 'mirageWood', 9);
+  addArchFrame(1566.8, 232.0, 2240.0, 89, 116, 0, 'mirageWood', 9);
+  // 超市窗口木窗台与两侧青绿百叶装饰框 (x=830..892, y=272..386, z=1300)
+  B.rotBox('mirageWood', 861, 270, 1300, 74, 4.5, 12, 0, { uv: 96, color: 0.82 });
+  B.rotBox('mirageWood', 861, 386, 1300, 74, 5.0, 11, 0, { uv: 96, color: 0.78 });
+  B.rotBox('mirageTeal', 824, 274, 1296, 10, 112, 4.5, 0, { uv: 80, color: 0.88 });
+  B.rotBox('mirageTeal', 898, 274, 1296, 10, 112, 4.5, 0, { uv: 80, color: 0.88 });
 
-  // 通风口金属风管框 (x=26..27, z=28)
-  B.box('metal', [26 * C, 120, 28 * C], [28 * C, 128, 29 * C], { uv: 64, bottom: true, color: 0.65 });
-  B.box('metal', [26 * C, 48, 28 * C], [26 * C + 5, 126, 29 * C], { uv: 64, color: 0.58 });
-  B.box('metal', [28 * C - 5, 48, 28 * C], [28 * C, 126, 29 * C], { uv: 64, color: 0.58 });
-
-  // B 二楼大窗框与摩洛哥青绿木百叶窗 (x=16..20, z=10)
-  B.box('mirageTeal', [16 * C - 6, 48, 10 * C + 46], [16 * C + 4, 158, 11 * C], { uv: 64, color: 0.92 });
-  B.box('mirageTeal', [21 * C - 4, 48, 10 * C + 46], [21 * C + 6, 158, 11 * C], { uv: 64, color: 0.92 });
-  B.box('trim', [16 * C, 48, 10 * C + 50], [21 * C, 56, 11 * C + 4], { uv: 128, color: 0.95 });
-
-  // 超市窗框 (x=13..15, z=23) + 超市侧门框 (x=20, z=25..26)
-  lintel(13, 23, 15, 23, 128, 'miragePlasterWarm');
-  B.box('mirageTeal', [13 * C, 28, 23 * C + 8], [13 * C + 5, 128, 24 * C - 8], { uv: 64, color: 0.95 });
-  B.box('mirageTeal', [16 * C - 5, 28, 23 * C + 8], [16 * C, 128, 24 * C - 8], { uv: 64, color: 0.95 });
-  B.box('trim', [13 * C, 24, 23 * C - 3], [16 * C, 30, 24 * C + 3], { uv: 96, color: 0.94 });
-  lintel(20, 25, 20, 26, 148, 'miragePlasterWarm');
-  B.box('mirageTeal', [20 * C + 12, 0, 25 * C], [20 * C + 20, 148, 25 * C + 8], { uv: 64, color: 0.9 });
-  B.box('mirageTeal', [20 * C + 12, 0, 27 * C - 8], [20 * C + 20, 148, 27 * C], { uv: 64, color: 0.9 });
-
-  // B 小 → B 包点 摩洛哥双石柱拱廊
-  B.box('miragePlasterCream', [22 * C + 18, 134, 14 * C], [23 * C + 12, 168, 22 * C], { uv: 192, bottom: true, color: 0.94 });
-  for (const az of [14 * C + 8, 18 * C, 22 * C - 8]) {
-    B.box('mirageStone', [22 * C + 20, 0, az - 10], [23 * C + 10, 134, az + 10], { uv: 128, ao: 0, color: 0.95 });
-    world.add([22 * C + 20, 0, az - 10], [23 * C + 10, 134, az + 10], 'stone');
-  }
-
-  // ---------------- 室内顶棚（木梁 + 暖色吊灯）----------------
-  const covered = (x, z) => map.isFloor(x, z) && map.ceil[map.idx(x, z)] > 0;
-  for (const rc of greedy(mw, mh, covered)) {
-    const y = map.ceil[map.idx(rc.x0, rc.z0)];
-    const mn = [rc.x0 * C, y, rc.z0 * C], mx = [(rc.x1 + 1) * C, 310, (rc.z1 + 1) * C];
-    world.add(mn, mx, 'stone');
-    B.box('wood', mn, mx, { uv: 128, bottom: true, color: 0.50 });
-    const alongX = (rc.x1 - rc.x0) >= (rc.z1 - rc.z0);
-    const len = alongX ? (rc.x1 - rc.x0 + 1) * C : (rc.z1 - rc.z0 + 1) * C;
-    for (let p = 64; p < len; p += 128) {
-      if (alongX) B.box('beam', [mn[0] + p - 6, y - 10, mn[2]], [mn[0] + p + 6, y, mx[2]], { uv: 64, bottom: true, color: 0.58 });
-      else B.box('beam', [mn[0], y - 10, mn[2] + p - 6], [mx[0], y, mn[2] + p + 6], { uv: 64, bottom: true, color: 0.58 });
-      const cx = alongX ? mn[0] + p : (mn[0] + mx[0]) * 0.5, cz = alongX ? (mn[2] + mx[2]) * 0.5 : mn[2] + p;
-      B.box('dark', [cx - 0.6, y - 20, cz - 0.6], [cx + 0.6, y - 10, cz + 0.6]);
-      B.box('lamp', [cx - 3.5, y - 25, cz - 3.5], [cx + 3.5, y - 20, cz + 3.5], { bottom: true });
-    }
-  }
-
-  // ---------------- 战术木箱 ----------------
-  for (const c of map.crates) {
-    const fy = map.floorH[map.idx(c.x0, c.z0)];
-    const ins = c.h <= 34 ? 2 : 5;
-    const mn = [c.x0 * C + ins, fy, c.z0 * C + ins], mx = [(c.x1 + 1) * C - ins, fy + c.h, (c.z1 + 1) * C - ins];
-    const isTerra = c.mat === 'mirageTerracotta';
-    world.add(mn, mx, isTerra ? 'stone' : 'wood', { pen: !isTerra });
-    if (isTerra) {
-      B.box('mirageTerracotta', mn, mx, { uv: 128, ao: fy, color: 0.94 });
-      B.box('trim', [mn[0] - 1, mx[1] - 4, mn[2] - 1], [mx[0] + 1, mx[1] + 0.5, mx[2] + 1], { uv: 96, color: 0.95 });
-      continue;
-    }
-    if (c.h <= 34) {
-      map.addDetailedCrate(B, mn, mx, fy, 0.96);
-      continue;
-    }
-    for (let z = c.z0; z <= c.z1; z++) for (let x = c.x0; x <= c.x1; x++) {
-      const layers = Math.max(1, Math.round(c.h / 60));
-      const lh = c.h / layers;
-      for (let k = 0; k < layers; k++) {
-        const sh = k > 0 ? 3 + hash(x, z, k) * 3 : 0;
-        const a = [x * C + ins + sh, fy + k * lh, z * C + ins + sh];
-        const b = [(x + 1) * C - ins - sh, fy + (k + 1) * lh, (z + 1) * C - ins - sh];
-        map.addDetailedCrate(B, a, b, k === 0 ? fy : null, 0.92 + hash(x, z, k) * 0.12);
+  const probeFlatWall = (ox, oy, oz, dx, dz, hw, hh, maxD = 500) => {
+    const h = world.raycast(ox, oy, oz, dx, 0, dz, maxD);
+    if (!h || h.t < 20 || Math.abs(h.ny) > 0.12) return null;
+    const tx = -h.nz, tz = h.nx;
+    for (const sx of [-hw, hw]) {
+      for (const sy of [-hh, hh]) {
+        const ch = world.raycast(ox + tx * sx, oy + sy, oz + tz * sx, dx, 0, dz, maxD);
+        if (!ch || Math.abs(ch.t - h.t) > 4.2 || Math.abs(ch.nx - h.nx) > 0.12 || Math.abs(ch.nz - h.nz) > 0.12) return null;
       }
     }
-  }
+    return { hx: ox + dx * h.t, hz: oz + dz * h.t, nx: h.nx, nz: h.nz, yaw: Math.atan2(h.nx, h.nz) };
+  };
 
-  // ---------------- Mirage 标志性定制道具 + 复用通用道具 ----------------
+  // 摩洛哥二层青绿/深木百叶窗（严格贴合实测平整外墙）
+  const addShutterWindow = (ox, oy, oz, dx, dz, matKey = 'mirageTeal', w = 44, h = 54) => {
+    const hit = probeFlatWall(ox, oy, oz, dx, dz, w * 0.5 + 4, h * 0.5 + 4);
+    if (!hit) return;
+    const { hx, hz, nx, nz, yaw } = hit;
+    const tx = nz, tz = -nx; // local +X tangent
+    const y0 = oy - h * 0.5;
+    // 深色窗洞内衬
+    B.rotBox('dark', hx + nx * 1.1, y0 + 2, hz + nz * 1.1, w - 4, h - 4, 2.0, yaw, { uv: 64, color: 0.72 });
+    // 木质窗框与凸出窗台
+    B.rotBox('mirageWood', hx + nx * 2.2, y0 - 3, hz + nz * 2.2, w + 8, 4.2, 5.2, yaw, { uv: 80, color: 0.84 });
+    B.rotBox('mirageWood', hx + nx * 1.8, y0 + h - 1, hz + nz * 1.8, w + 6, 4.2, 3.8, yaw, { uv: 80, color: 0.82 });
+    // 左右对称百叶窗扇 + 横档
+    const leafW = w * 0.45;
+    for (const s of [-1, 1]) {
+      const lx = hx + nx * 2.4 + tx * (s * (w * 0.27));
+      const lz = hz + nz * 2.4 + tz * (s * (w * 0.27));
+      B.rotBox(matKey, lx, y0 + 2, lz, leafW, h - 4, 2.4, yaw, { uv: 72, color: 0.90 });
+      B.rotBox('mirageWood', lx + nx * 0.8, y0 + h * 0.48, lz + nz * 0.8, leafW - 2, 3.0, 1.4, yaw, { uv: 64, color: 0.78 });
+    }
+  };
+  const shutterSpecs = [
+    // 中路南墙 & 北墙 (Catwalk/Top Mid 标志性摩洛哥百叶窗)
+    [2640, 380, 1740, 0, 1, 'mirageTeal'],
+    [2760, 380, 1740, 0, 1, 'mirageTeal'],
+    [3000, 380, 1740, 0, 1, 'mirageWood'],
+    [2280, 390, 1480, 0, -1, 'mirageTeal'],
+    [2700, 390, 1480, 0, -1, 'mirageTeal'],
+    // B 包超市外墙 & 拱门上层 & 西侧建筑
+    [460, 455, 1050, 0, 1, 'mirageTeal'],
+    [640, 455, 1050, 0, 1, 'mirageTeal'],
+    [860, 455, 1050, 0, 1, 'mirageWood'],
+    [1100, 455, 1050, 0, 1, 'mirageTeal'],
+    [360, 340, 680, -1, 0, 'mirageTeal'],
+    [1100, 430, 640, 1, 0, 'mirageTeal'],
+    [1100, 430, 1000, 1, 0, 'mirageWood'],
+    // A 包跳台上方 / 宫殿外立面 / 售票亭上方
+    [2050, 450, 2650, 0, -1, 'mirageTeal'],
+    [2200, 450, 2650, 0, -1, 'mirageTeal'],
+    [2500, 450, 2650, 0, -1, 'mirageWood'],
+    [2600, 415, 3040, 1, 0, 'mirageTeal'],
+    [2600, 415, 3320, 1, 0, 'mirageWood'],
+    [2120, 425, 2960, -1, 0, 'mirageTeal'],
+    // 警家北墙 & 匪家南墙
+    [800, 400, 1950, 0, -1, 'mirageTeal'],
+    [3600, 330, 2000, 0, 1, 'mirageTeal'],
+    [3750, 330, 2000, 0, 1, 'mirageWood'],
+  ];
+  for (const [ox, oy, oz, dx, dz, mk] of shutterSpecs) addShutterWindow(ox, oy, oz, dx, dz, mk);
+
+  // 街巷底层封闭式摩洛哥深木立面门（纯视觉凹槽木门，丰富中路/包点/出生点建筑层次）
+  const addFacadeDoor = (ox, oy, oz, dx, dz, matKey = 'mirageWood', w = 46, h = 88) => {
+    const hit = probeFlatWall(ox, oy, oz, dx, dz, w * 0.5 + 3, h * 0.5 + 2);
+    if (!hit) return;
+    const { hx, hz, nx, nz, yaw } = hit;
+    const tx = nz, tz = -nx;
+    const y0 = oy - h * 0.5;
+    B.rotBox('dark', hx + nx * 1.0, y0, hz + nz * 1.0, w, h, 2.0, yaw, { uv: 64, color: 0.72 });
+    B.rotBox(matKey, hx + nx * 2.0, y0 + 2, hz + nz * 2.0, w - 4, h - 4, 2.2, yaw, { uv: 96, color: 0.88 });
+    // 外凸门框与门头木梁
+    B.rotBox('mirageWood', hx + nx * 2.4 - tx * (w * 0.5 + 1.5), y0, hz + nz * 2.4 - tz * (w * 0.5 + 1.5), 4.0, h + 3, 4.4, yaw, { uv: 80, color: 0.76 });
+    B.rotBox('mirageWood', hx + nx * 2.4 + tx * (w * 0.5 + 1.5), y0, hz + nz * 2.4 + tz * (w * 0.5 + 1.5), 4.0, h + 3, 4.4, yaw, { uv: 80, color: 0.76 });
+    B.rotBox('mirageWood', hx + nx * 2.6, y0 + h - 1, hz + nz * 2.6, w + 10, 5.0, 5.0, yaw, { uv: 80, color: 0.74 });
+    // 双横档与暗铁门环
+    B.rotBox('dark', hx + nx * 3.3, y0 + h * 0.30, hz + nz * 3.3, w - 10, 3.0, 1.2, yaw, { uv: 64, color: 0.55 });
+    B.rotBox('dark', hx + nx * 3.3, y0 + h * 0.72, hz + nz * 3.3, w - 10, 3.0, 1.2, yaw, { uv: 64, color: 0.55 });
+    B.rotBox('metal', hx + nx * 3.8 + tx * (w * 0.24), y0 + 38, hz + nz * 3.8 + tz * (w * 0.24), 3.6, 5.5, 2.0, yaw, { uv: 32, color: 0.50 });
+  };
+  const facadeDoors = [
+    [2540, 282, 1740, 0, 1, 'mirageWood'], // 中路南街木门
+    [2780, 282, 1740, 0, 1, 'mirageTeal'], // 中路东侧青绿木门
+    [360, 282, 620, -1, 0, 'mirageWood'],  // B 包西墙木门
+    [1100, 186, 2580, -1, 0, 'mirageWood'],// 警家西墙木门
+    [3600, 186, 2000, 0, 1, 'mirageWood'], // 匪家南街木门
+    [3760, 186, 2000, 0, 1, 'mirageTeal'], // 匪家青绿木门
+  ];
+  for (const [ox, oy, oz, dx, dz, mk] of facadeDoors) addFacadeDoor(ox, oy, oz, dx, dz, mk);
+
+  // 3) 外围天际线摩洛哥棕榈树（严格位于可步行区域之外，零碰撞零 LOS 遮挡）
   const M4 = () => new THREE.Matrix4();
-  for (const p of map.props) {
-    const cx = (p.x + 0.5) * C, cz = (p.z + 0.5) * C, fy = map.floorH[map.idx(p.x, p.z)];
-    if (p.type === 'van') {
-      // B 包点经典白车（前引擎盖 h=30 朝南可踩，后货箱顶 h=52 直通 B 二楼阳台 y=48！）
-      const x0 = p.x * C + 8, x1 = (p.x + 2) * C - 8;
-      const z0 = p.z * C + 6, z1 = (p.z + 3) * C - 10;
-      const zSplit = z0 + (z1 - z0) * 0.68;
-      // 货厢（后部，贴近 B 二楼阳台）
-      world.add([x0, fy, z0], [x1, fy + 52, zSplit], 'metal');
-      B.box('mirageVan', [x0, fy + 10, z0], [x1, fy + 52, zSplit], { uv: 160, ao: fy + 10, color: 0.96 });
-      B.box('metal', [x0 - 1, fy + 48, z0 - 1], [x1 + 1, fy + 53, zSplit + 1], { uv: 64, color: 0.72 });
-      // 驾驶室与前引擎盖（前部可踩踏上车顶）
-      world.add([x0 + 2, fy, zSplit], [x1 - 2, fy + 30, z1], 'metal');
-      B.box('mirageVan', [x0 + 2, fy + 10, zSplit], [x1 - 2, fy + 30, z1], { uv: 128, color: 0.94 });
-      B.box('dark', [x0 + 6, fy + 28, zSplit - 2], [x1 - 6, fy + 48, zSplit + 10], { uv: 64 });
-      B.box('metal', [x0, fy + 8, z1 - 2], [x1, fy + 15, z1 + 3], { uv: 64, color: 0.55 });
-      for (const lx of [x0 + 14, x1 - 14]) {
-        B.box('trim', [lx - 7, fy + 18, z1 - 0.5], [lx + 7, fy + 25, z1 + 1.5], { uv: 32, color: 0.96 });
-      }
-      for (const [wx, wz] of [[x0 + 2, z0 + 24], [x1 - 2, z0 + 24], [x0 + 2, z1 - 20], [x1 - 2, z1 - 20]]) {
-        B.geo('dark', new THREE.CylinderGeometry(11, 11, 8, 12).rotateZ(Math.PI / 2), M4().makeTranslation(wx, fy + 11, wz), 0.58);
-      }
-    } else if (p.type === 'ticketBooth') {
-      const x0 = p.x * C + 4, x1 = (p.x + 2) * C - 4, z0 = p.z * C + 4, z1 = (p.z + 2) * C - 4;
-      world.add([x0, fy, z0], [x1, fy + 92, z1], 'stone');
-      B.box('miragePlasterCream', [x0, fy, z0], [x1, fy + 92, z1], { uv: 192, ao: fy, color: 0.96 });
-      B.box('mirageTeal', [x0 - 2, fy + 42, z0 + 12], [x1 + 2, fy + 76, z1 - 12], { uv: 96, color: 0.95 });
-      B.box('dark', [x1 - 2, fy + 48, z0 + 20], [x1 + 2.5, fy + 72, z1 - 20], { uv: 64 });
-      B.box('trim', [x0 - 6, fy + 90, z0 - 6], [x1 + 6, fy + 97, z1 + 6], { uv: 128, bottom: true, color: 0.92 });
-      // 售票亭北侧垫脚木箱（经典 CT 跳上售票亭防守 A 包点）
-      const bx0 = p.x * C + 6, bz0 = (p.z - 1) * C + 8, bx1 = (p.x + 1) * C - 6, bz1 = p.z * C - 6;
-      world.add([bx0, fy, bz0], [bx1, fy + 44, bz1], 'wood', { pen: true });
-      map.addDetailedCrate(B, [bx0, fy, bz0], [bx1, fy + 44, bz1], fy, 0.95);
-    } else if (p.type === 'bench') {
-      const x0 = p.x * C + 6, x1 = (p.x + 1) * C - 14, z0 = (p.z - 1) * C + 12, z1 = (p.z + 2) * C - 12;
-      world.add([x0, fy, z0], [x1, fy + 26, z1], 'wood', { pen: true });
-      B.box('wood', [x0, fy + 18, z0], [x1, fy + 26, z1], { uv: 96, color: 0.96 });
-      B.box('wood', [x0, fy + 26, z0], [x0 + 6, fy + 44, z1], { uv: 96, color: 0.88 });
-      for (const lz of [z0 + 14, (z0 + z1) * 0.5, z1 - 14]) B.box('metal', [x0 + 6, fy, lz - 3], [x1 - 6, fy + 18, lz + 3], { uv: 48, color: 0.52 });
-    } else if (p.type === 'bPillar') {
-      const x0 = p.x * C + 8, x1 = (p.x + 1) * C - 8, z0 = p.z * C + 8, z1 = (p.z + 1) * C - 8;
-      world.add([x0, fy, z0], [x1, fy + 210, z1], 'stone');
-      B.box('mirageStone', [x0, fy, z0], [x1, fy + 210, z1], { uv: 192, ao: fy, color: 0.95 });
-      B.box('mirageTerracotta', [x0 - 4, fy, z0 - 4], [x1 + 4, fy + 18, z1 + 4], { uv: 96, color: 0.92 });
-      B.box('mirageTerracotta', [x0 - 5, fy + 196, z0 - 5], [x1 + 5, fy + 214, z1 + 5], { uv: 96, bottom: true, color: 0.94 });
-    } else if (p.type === 'mirageChair') {
-      world.add([cx - 16, fy, cz - 16], [cx + 16, fy + 38, cz + 16], 'wood', { pen: true });
-      B.box('wood', [cx - 14, fy + 16, cz - 14], [cx + 14, fy + 22, cz + 14], { uv: 64, color: 0.94 });
-      B.box('wood', [cx - 14, fy + 22, cz + 8], [cx + 14, fy + 40, cz + 14], { uv: 64, color: 0.90 });
-      for (const [ox, oz] of [[-11, -11], [11, -11], [-11, 11], [11, 11]]) {
-        B.box('wood', [cx + ox - 2, fy, cz + oz - 2], [cx + ox + 2, fy + 16, cz + oz + 2], { uv: 32, color: 0.85 });
-      }
-    } else if (p.type === 'tvSet') {
-      world.add([cx - 28, fy, cz - 16], [cx + 28, fy + 42, cz + 16], 'wood');
-      B.box('wood', [cx - 26, fy, cz - 14], [cx + 26, fy + 26, cz + 14], { uv: 96, color: 0.88 });
-      B.box('dark', [cx - 18, fy + 26, cz - 10], [cx + 18, fy + 48, cz + 10], { uv: 64 });
-      B.box('metal', [cx - 14, fy + 30, cz + 9.5], [cx + 14, fy + 44, cz + 11.2], { uv: 32, color: 0.42 });
-    } else if (p.type === 'palaceCols') {
-      for (const pxCell of [47, 51, 55, 59]) {
-        const colX = (pxCell + 0.5) * C;
-        B.box('mirageStone', [colX - 8, 88, 60 * C], [colX + 8, 228, 60 * C + 14], { uv: 128, color: 0.92 });
-        B.box('mirageTerracotta', [colX - 10, 88, 60 * C], [colX + 10, 102, 60 * C + 16], { uv: 64, color: 0.92 });
-      }
-    } else {
-      map.buildProp(B, world, p, r);
+  const palmAnchors = [
+    [4290, 220, 880, 340], [4280, 220, 1520, 360],           // 匪家外东侧庭院
+    [760, 140, 3140, 350], [1340, 150, 3680, 330],           // 警家西南背景
+    [220, 230, 320, 310], [2680, 240, 90, 340],              // B 包与中路北天际线
+    [3480, 240, 1240, 350],                                  // 匪口外围建筑天井
+  ];
+  for (let pi = 0; pi < palmAnchors.length; pi++) {
+    const [px, py, pz, hgt] = palmAnchors[pi];
+    const leanX = ((pi % 3) - 1) * 24, leanZ = (((pi + 1) % 3) - 1) * 24;
+    let prev = [px, py, pz];
+    for (let s = 0; s < 6; s++) {
+      const t = (s + 1) / 6;
+      const nx = px + leanX * t * t, nz = pz + leanZ * t * t, ny = py + hgt * t;
+      const len = Math.hypot(nx - prev[0], ny - prev[1], nz - prev[2]);
+      const geo = new THREE.CylinderGeometry(7 - t * 2.5, 8 - t * 2.5, len, 7);
+      const m = M4().lookAt(new THREE.Vector3(...prev), new THREE.Vector3(nx, ny, nz), new THREE.Vector3(0, 0, 1));
+      m.multiply(M4().makeRotationX(Math.PI / 2));
+      m.setPosition((prev[0] + nx) * 0.5, (prev[1] + ny) * 0.5, (prev[2] + nz) * 0.5);
+      B.geo('bark', geo, m, s === 0 ? 0.72 : 1.0);
+      geo.dispose();
+      prev = [nx, ny, nz];
     }
+    const top = new THREE.Vector3(...prev);
+    const frond = makeFrondGeo(115, 0.45);
+    for (let k = 0; k < 9; k++) {
+      const ang = (k / 9) * Math.PI * 2 + pi * 0.7;
+      B.geo('foliage', frond, M4().makeRotationY(ang).setPosition(top), 0.94);
+    }
+    frond.dispose();
   }
 
-  // ---------------- 空中电线 ----------------
-  map.addWires(map.group, r);
+  // 4) 高空摩洛哥巷道电线 (1 个 LineSegments，y=560..630 绝不遮挡视野)
+  const wireSpans = [
+    [[2680, 585, 1340], [3120, 595, 1940]],
+    [[1960, 575, 1280], [2380, 585, 1980]],
+    [[1960, 595, 2580], [2860, 585, 3120]],
+    [[420, 565, 580], [1360, 575, 1120]],
+    [[3460, 575, 1100], [4040, 585, 1780]],
+  ];
+  const wPts = [];
+  for (const [p0, p1] of wireSpans) {
+    const segs = 10, sag = 26;
+    for (let s = 0; s < segs; s++) {
+      const t0 = s / segs, t1 = (s + 1) / segs;
+      const pt = t => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t - sag * 4 * t * (1 - t), p0[2] + (p1[2] - p0[2]) * t];
+      wPts.push(...pt(t0), ...pt(t1));
+    }
+  }
+  const wg = new THREE.BufferGeometry();
+  wg.setAttribute('position', new THREE.Float32BufferAttribute(wPts, 3));
+  const wLine = new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: 0x1a1612 }));
+  wLine.userData.disposeMat = true;
+  wLine.matrixAutoUpdate = false;
+  map.group.add(wLine);
 
-  // ---------------- 贴花（包点红漆 + 摩洛哥壁画海报 + 地面风化）----------------
+  // 5) 贴地/贴墙 A & B 红漆包点标志 + 户外风化地面贴花（合批仅 3 个 Mesh）
   const decalBatches = new Map();
   const tmpObj = new THREE.Object3D();
   const addDecal = (tex, x, y, z, rx, ry, rz, w, h = w) => {
@@ -619,35 +425,50 @@ export function buildMirage(map, B, world, M, r, greedy, hash, smoothstep, frond
     }
     g.dispose();
   };
-  const tA = siteDecal('A'), tB = siteDecal('B');
-  // A 包点墙面 + 地面红 A
-  addDecal(tA, 34 * C, 0.38, 53.5 * C, -Math.PI / 2, 0, 0, 128, 128);
-  addDecal(tA, 29.5 * C, 122, 60 * C - 0.6, 0, Math.PI, 0, 124, 124);
-  // B 包点墙面 + 地面红 B
-  addDecal(tB, 14.5 * C, 0.38, 18.5 * C, -Math.PI / 2, 0, 0, 128, 128);
-  addDecal(tB, 7 * C + 0.6, 122, 13.5 * C, 0, Math.PI / 2, 0, 124, 124);
 
-  const posters = [0, 1, 2, 3].map(k => posterDecal(k + 7));
-  for (let k = 0; k < 12 && exposedEdges.length; k++) {
-    const e = exposedEdges[Math.floor(r() * exposedEdges.length)];
-    const px = (e.ax + e.bx) / 2 + e.dx * 0.6, pz = (e.az + e.bz) / 2 + e.dz * 0.6;
-    addDecal(posters[k % 4], px, e.g + 74 + r() * 26, pz, 0, Math.atan2(e.dx, e.dz), 0, 28, 42);
+  const tA = siteDecal('A'), tB = siteDecal('B');
+  // 地面红漆 A / B（射线贴合真实 Valve 地面 + 0.6u 防闪烁）
+  const hitAF = world.raycast(2318.8, 265, 3202.2, 0, -1, 0, 120);
+  if (hitAF) addDecal(tA, 2318.8, 265 - hitAF.t + 0.6, 3202.2, -Math.PI / 2, 0, 0, 118, 118);
+  const hitBF = world.raycast(731.6, 285, 744.6, 0, -1, 0, 120);
+  if (hitBF) addDecal(tB, 731.6, 285 - hitBF.t + 0.6, 744.6, -Math.PI / 2, 0, 0, 118, 118);
+
+  // 墙面红漆 A / B（射线精确贴合 A 包东/西墙 与 B 包西/南墙）
+  const wallDecals = [
+    [tA, 2600, 318, 3100, 1, 0, 450, 112],
+    [tB, 500, 322, 740, -1, 0, 480, 112],
+    [tB, 730, 322, 950, 0, 1, 420, 108],
+  ];
+  for (const [tex, ox, oy, oz, dx, dz, maxD, sz] of wallDecals) {
+    const h = world.raycast(ox, oy, oz, dx, 0, dz, maxD);
+    if (!h || Math.abs(h.ny) > 0.25) continue;
+    const hx = ox + dx * h.t + h.nx * 0.9;
+    const hz = oz + dz * h.t + h.nz * 0.9;
+    addDecal(tex, hx, oy, hz, 0, Math.atan2(h.nx, h.nz), 0, sz, sz);
   }
-  const grime = [grimeDecal(21), grimeDecal(22, [82, 62, 46]), grimeDecal(23, [120, 98, 74])];
-  for (let k = 0; k < 56; k++) {
-    const x = Math.floor(r() * mw), z = Math.floor(r() * mh);
-    const i = map.idx(x, z);
-    if (!map.isFloor(x, z) || map.rampId[i] >= 0 || map.bridge[i]) continue;
-    const s = 120 + r() * 190;
-    addDecal(grime[k % 3], (x + 0.5) * C, map.floorH[i] + 0.3, (z + 0.5) * C, -Math.PI / 2, 0, r() * 6.28, s, s);
+
+  // 户外砂岩广场自然风化沙尘贴花（仅 1 个合并 Mesh）
+  const grime = grimeDecal(21, [98, 78, 56]);
+  const nA = nav.nAreas;
+  const step = Math.max(1, Math.floor(nA / 28));
+  for (let a = 7; a < nA; a += step) {
+    if (nav.cs2n.areaCeil[a] > 0 || (nav.cs2n.areaFlags[a] & 2)) continue;
+    const x = nav.cx[a], y = nav.cy[a], z = nav.cz[a];
+    const h = world.raycast(x, y + 24, z, 0, -1, 0, 48);
+    if (!h || h.ny < 0.94) continue;
+    const s = 110 + r() * 140;
+    addDecal(grime, x, y + 24 - h.t + 0.45, z, -Math.PI / 2, 0, r() * 6.28, s, s);
   }
+
   for (const [tex, d] of decalBatches) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(d.P, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(d.N, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(d.U, 2));
     geo.computeBoundingSphere();
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 1 }));
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 1,
+    }));
     m.receiveShadow = true;
     m.matrixAutoUpdate = false;
     m.userData.disposeMat = true;
@@ -655,143 +476,157 @@ export function buildMirage(map, B, world, M, r, greedy, hash, smoothstep, frond
   }
 }
 
-function mirageDecorEdge(B, exposedEdges, x, z, dx, dz, ax, az, bx, bz, g, top, flat, hash) {
-  exposedEdges.push({ ax, az, bx, bz, dx, dz, g, top });
-  const h1 = hash(x, z, dx * 3 + dz * 7 + 31);
-  const along = dx ? [0, 0, 1] : [1, 0, 0];
-  const cx = (ax + bx) / 2, cz = (az + bz) / 2;
-  const free = top - g;
-  const P = (u, y, d) => [cx + along[0] * u + dx * d, y, cz + along[2] * u + dz * d];
-  const bx3 = (k, u0, u1, y0, y1, d0, d1, o) => {
-    const a = P(u0, y0, d0), b = P(u1, y1, d1);
-    B.box(k, [Math.min(a[0], b[0]), y0, Math.min(a[2], b[2])], [Math.max(a[0], b[0]), y1, Math.max(a[2], b[2])], o);
-  };
-  if (h1 < 0.16 && free > 200) {
-    // 摩洛哥青绿木百叶窗
-    const wy = g + 148 + hash(x, z, 5) * 34, ww = 28, wh = 44;
-    bx3('dark', -ww / 2, ww / 2, wy - wh / 2, wy + wh / 2, 0, 0.6);
-    bx3('trim', -ww / 2 - 4, ww / 2 + 4, wy - wh / 2 - 5, wy - wh / 2, 0, 5, { uv: 64, bottom: true, color: 0.92 });
-    bx3('mirageTeal', -ww / 2 - 14, -ww / 2 - 2, wy - wh / 2, wy + wh / 2, 1, 2.8, { uv: 64 });
-    bx3('mirageTeal', ww / 2 + 2, ww / 2 + 14, wy - wh / 2, wy + wh / 2, 1, 2.8, { uv: 64 });
-    if (hash(x, z, 8) < 0.38) {
-      const m = new THREE.Matrix4();
-      const geo = new THREE.PlaneGeometry(ww + 20, 30);
-      m.makeRotationY(Math.atan2(dx, dz));
-      m.multiply(new THREE.Matrix4().makeRotationX(-0.85));
-      m.setPosition(cx + dx * 12, wy + wh / 2 + 16, cz + dz * 12);
-      B.geo(hash(x, z, 9) < 0.5 ? 'cloth' : 'cloth2', geo, m, 0.92);
-    }
-  } else if (h1 < 0.25 && free > 170) {
-    // 墙面垂挂摩洛哥红/青色织毯
-    bx3(hash(x, z, 11) < 0.55 ? 'mirageCarpet' : 'mirageTeal', -16, 16, g + 118, g + 178, 0.5, 2.0, { uv: 96, color: 0.92 });
-  } else if (h1 < 0.33 && free > 175) {
-    for (let u = -22; u <= 22; u += 22) bx3('beam', u - 3.5, u + 3.5, top - 36, top - 28, 0, 12, { uv: 32, bottom: true, color: 0.85 });
-  } else if (h1 < 0.40 && flat && free > 170) {
-    // 摩洛哥青绿木门
-    bx3('mirageTeal', -19, 19, g, g + 102, 0, 1.5, { uv: 96, ao: g });
-    bx3('trim', -24, 24, g + 102, g + 112, 0, 4, { uv: 64, bottom: true });
-  } else if (h1 < 0.47 && free > 165) {
-    // 空调外机
-    const ay = g + 128 + hash(x, z, 13) * 30;
-    bx3('metal', -15, 15, ay, ay + 22, 0, 13, { uv: 64, bottom: true, color: 0.88 });
-    bx3('dark', -10, 4, ay + 3, ay + 19, 12.5, 13.8, { uv: 32 });
-  } else if (h1 < 0.54 && flat && free > 180) {
-    bx3('mirageTerracotta', -28, -21, g, top - 16, 0, 5.5, { uv: 192, ao: g, color: 0.88 });
-  }
+// ----------------------------------------------------------------------
+//  4. 写实摩洛哥上午阳光、深蓝晴空预设与官方雷达配色主题 (v4 非过曝写实调校)
+// ----------------------------------------------------------------------
+export const radarTheme = {
+  bg: '#10151c',
+  outdoor: [204, 188, 158],
+  indoor: [126, 116, 102],
+  lower: [88, 150, 186],
+  wallStroke: 'rgba(255,255,255,0.78)',
+};
+
+export const skyPreset = 'mirage';
+export const aoRange = [0.52, 0.96];
+
+export const lightingHint = {
+  skyPreset: 'mirage',
+  exposure: 0.94,
+  envIntensity: 0.44,
+  sunColor: 0xffe6bf,
+  sunIntensity: 2.35,
+  sunOffset: [-1500, 3900, 1600],
+  hemiSky: 0xa6c4e0,
+  hemiGround: 0xb0946e,
+  hemiIntensity: 1.05,
+  fillColor: 0xf0d8b6,
+  fillIntensity: 0.55,
+  fogColor: 0xc4b398,
+  fogNear: 7800,
+  fogFar: 16500,
+  aoRange: [0.52, 0.96],
+};
+
+// ----------------------------------------------------------------------
+//  5. 真实 Valve 3D 世界坐标战术点位 (全部实测落于 Valve .nav 可步行凸多边形 + hullFits!)
+// ----------------------------------------------------------------------
+export const MIRAGE_BOT_SPOTS = {
+  saveSpot: [1084, 137, 2839],
+  holdA: [
+    { c: [2271, 364, 2571], look: [3089, 227, 2565], alt: [2839, 365, 3045] }, // 跳台 (Stairs) 架 A 坡 + 宫殿阳台
+    { c: [1787, 236, 2406], look: [3089, 227, 2565], alt: [2839, 365, 3045] }, // 丛林 (Jungle) 架 A 坡 + 阳台
+    { c: [1723, 235, 3318], look: [3089, 227, 2565], alt: [2839, 365, 3045] }, // 警家售票亭侧架 A 坡 + 阳台
+    { c: [2671, 236, 2696], look: [3089, 227, 2565], alt: [2839, 365, 3045] }, // 三明治/A坡口近点交叉火力
+    { c: [2058, 224, 3218], look: [3089, 227, 2565], alt: [2839, 365, 3045] }, // 三箱/默认包点防守
+  ],
+  holdB: [
+    { c: [350, 236, 795],  look: [802, 356, 257], alt: [1360, 236, 792] },    // B 长椅/森林位架 B 二楼阳台
+    { c: [636, 238, 500],  look: [802, 356, 257], alt: [1360, 236, 792] },    // 白车侧近点架 B 二楼
+    { c: [1360, 236, 792], look: [802, 356, 257], alt: [1688, 234, 865] },    // B 拱门交叉架 B 二楼与 B 小
+    { c: [970, 236, 1579], look: [727, 244, 747], alt: [1360, 236, 792] },    // 超市 (Market) 架 B 包与回防
+  ],
+  holdMid: [
+    { c: [1598, 236, 1926], look: [3032, 239, 1580], alt: [2519, 237, 1391] }, // VIP 窗口直架中路匪口
+    { c: [1900, 236, 1315], look: [3032, 239, 1580], alt: [2093, 209, 2105] }, // B 小高架架中路与连接
+  ],
+  routes: {
+    A_long: {
+      site: 'A',
+      rally: [3476, 142, 2541],
+      next: [[3089, 227, 2565], [2757, 234, 2625], [2485, 229, 3208], [2307, 224, 3142]],
+      looks: [[2757, 234, 2625], [2271, 364, 2571], [1787, 236, 2406], [1723, 235, 3318]],
+      smoke: [2271, 364, 2571],
+      flash: [2757, 234, 2625],
+    },
+    A_short: {
+      site: 'A',
+      rally: [3476, 142, 2541],
+      next: [[3810, 364, 3177], [3317, 364, 3132], [2839, 365, 3045], [2485, 229, 3208]],
+      looks: [[3317, 364, 3132], [2839, 365, 3045], [2271, 364, 2571], [1723, 235, 3318]],
+      smoke: [1787, 236, 2406],
+      flash: [2839, 365, 3045],
+    },
+    B_rush: {
+      site: 'B',
+      rally: [3358, 144, 564],
+      next: [[3225, 268, 237], [2398, 323, 450], [1433, 328, 298], [802, 356, 257], [727, 244, 747]],
+      looks: [[2398, 323, 450], [1433, 328, 298], [802, 356, 257], [636, 238, 500], [1360, 236, 792]],
+      smoke: [970, 236, 1579],
+      flash: [727, 244, 747],
+    },
+    Mid_to_B: {
+      site: 'B',
+      rally: [3032, 239, 1580],
+      next: [[2519, 237, 1391], [1900, 236, 1315], [1688, 234, 865], [1360, 236, 792], [727, 244, 747]],
+      looks: [[1598, 236, 1926], [1900, 236, 1315], [1360, 236, 792], [727, 244, 747], [970, 236, 1579]],
+      smoke: [1598, 236, 1926],
+      flash: [1360, 236, 792],
+    },
+  },
+  plantA: [
+    [2307, 224, 3142],
+    [2485, 229, 3208],
+    [2141, 224, 3225],
+    [2386, 235, 3334],
+  ],
+  plantB: [
+    [727, 244, 747],
+    [582, 244, 775],
+    [852, 244, 742],
+    [701, 244, 932],
+  ],
+  postA: [
+    { c: [3089, 227, 2565], look: [2307, 224, 3142], alt: [1723, 235, 3318] },
+    { c: [2839, 365, 3045], look: [2307, 224, 3142], alt: [2271, 364, 2571] },
+    { c: [2254, 236, 3432], look: [2307, 224, 3142], alt: [1723, 235, 3318] },
+    { c: [2774, 236, 3151], look: [2307, 224, 3142], alt: [1787, 236, 2406] },
+  ],
+  postB: [
+    { c: [802, 356, 257],  look: [727, 244, 747], alt: [1360, 236, 792] },
+    { c: [350, 236, 795],  look: [727, 244, 747], alt: [970, 236, 1579] },
+    { c: [719, 237, 1114], look: [970, 236, 1579], alt: [1360, 236, 792] },
+    { c: [1360, 236, 792], look: [727, 244, 747], alt: [970, 236, 1579] },
+  ],
+};
+
+export const botSpots = MIRAGE_BOT_SPOTS;
+
+// ----------------------------------------------------------------------
+//  6. 阵营出生区 / 路线 / 分路判定（直接基于真实 Valve rawCo 报点 + 坐标兜底）
+// ----------------------------------------------------------------------
+const A_SHORT_CO = new Set(['PalaceInterior', 'Scaffolding']);
+const A_LONG_CO = new Set(['BombsiteA', 'TRamp', 'PalaceAlley', 'Stairs', 'Jungle']);
+const B_RUSH_CO = new Set(['BombsiteB', 'Apartments', 'BackAlley', 'Truck', 'House', 'SideAlley']);
+const MID_CO = new Set(['Middle', 'TopofMid', 'Catwalk', 'Underpass', 'Connector', 'SnipersNest', 'Ladder', 'Shop']);
+
+export function isSpawnCell(cx, cz, y = 0, rawCo = '') {
+  if (rawCo) return rawCo === 'CTSpawn' || rawCo === 'TSpawn';
+  return (cx >= 120 && cz >= 15 && cz <= 71) || (cx <= 48 && cz >= 78 && cz <= 110);
 }
 
-// ======================================================================
-//  高清 Mirage 雷达底图（双层 B 小/下水道 + A 二楼阳台/二楼下 清晰标识）
-// ======================================================================
-export function renderMirageRadar(map, px = 8) {
-  const mw = map.W, mh = map.H;
-  const c = document.createElement('canvas'); c.width = mw * px; c.height = mh * px;
-  const ctx = c.getContext('2d');
-  for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
-    const i = map.idx(x, z);
-    if (map.type[i] !== FLOOR) continue;
-    const h = map.floorH[i];
-    const l = Math.max(80, Math.min(212, 146 + h * 0.62));
-    ctx.fillStyle = map.ceil[i] > 0
-      ? `rgb(${l * 0.62 | 0},${l * 0.56 | 0},${l * 0.50 | 0})`
-      : `rgb(${l | 0},${l * 0.94 | 0},${l * 0.84 | 0})`;
-    ctx.fillRect(x * px, z * px, px + 0.5, px + 0.5);
-    if (map.blocked[i]) {
-      ctx.fillStyle = 'rgba(58,44,32,0.85)';
-      ctx.fillRect(x * px + 0.5, z * px + 0.5, px - 1, px - 1);
-    }
+export function classifyLane(cx, cz, y = 0, rawCo = '') {
+  if (isSpawnCell(cx, cz, y, rawCo)) return null;
+  if (rawCo) {
+    if (A_SHORT_CO.has(rawCo) || A_LONG_CO.has(rawCo)) return 'A';
+    if (B_RUSH_CO.has(rawCo) || rawCo === 'Shop') return 'B';
+    if (MID_CO.has(rawCo)) return 'mid';
   }
-  // 下水道虚线通道提示（穿过 B 小正下方）
-  ctx.save();
-  ctx.strokeStyle = 'rgba(110, 175, 220, 0.85)';
-  ctx.lineWidth = Math.max(1.2, px / 4.2);
-  ctx.setLineDash([px * 0.7, px * 0.5]);
-  ctx.strokeRect(34.2 * px, 19.5 * px, 2.6 * px, 6.5 * px);
-  ctx.restore();
+  if (cz >= 72) return 'A';
+  if (cz <= 38) return 'B';
+  return 'mid';
+}
 
-  // 上层 B 小过街半透明覆盖
-  ctx.fillStyle = 'rgba(225, 210, 185, 0.76)';
-  ctx.fillRect(34 * px, 22 * px, 3 * px, 3 * px);
-  ctx.strokeStyle = 'rgba(255, 232, 175, 0.92)';
-  ctx.lineWidth = Math.max(1.1, px / 4.5);
-  ctx.beginPath();
-  ctx.moveTo(34 * px, 22 * px); ctx.lineTo(37 * px, 22 * px);
-  ctx.moveTo(34 * px, 25 * px); ctx.lineTo(37 * px, 25 * px);
-  ctx.stroke();
-
-  // A 二楼阳台半透明覆盖（二楼下正上方）
-  ctx.fillStyle = 'rgba(218, 155, 118, 0.68)';
-  ctx.fillRect(39 * px, 57 * px, 4 * px, 3 * px);
-  ctx.strokeStyle = 'rgba(255, 218, 180, 0.9)';
-  ctx.strokeRect(39 * px, 57 * px, 4 * px, 3 * px);
-
-  // 高低落差线与外墙轮廓
-  ctx.strokeStyle = 'rgba(42,30,20,0.62)'; ctx.lineWidth = Math.max(1, px / 6);
-  ctx.beginPath();
-  for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
-    const i = map.idx(x, z);
-    if (map.type[i] !== FLOOR) continue;
-    if (map.isFloor(x + 1, z) && Math.abs(map.floorH[i] - map.floorH[map.idx(x + 1, z)]) > 20) {
-      ctx.moveTo((x + 1) * px, z * px); ctx.lineTo((x + 1) * px, (z + 1) * px);
-    }
-    if (map.isFloor(x, z + 1) && Math.abs(map.floorH[i] - map.floorH[map.idx(x, z + 1)]) > 20) {
-      ctx.moveTo(x * px, (z + 1) * px); ctx.lineTo((x + 1) * px, (z + 1) * px);
-    }
+export function classifyRoute(cx, cz, y = 0, rawCo = '') {
+  if (isSpawnCell(cx, cz, y, rawCo)) return null;
+  if (rawCo) {
+    if (A_SHORT_CO.has(rawCo)) return 'A_short';
+    if (A_LONG_CO.has(rawCo)) return 'A_long';
+    if (B_RUSH_CO.has(rawCo)) return 'B_rush';
+    if (MID_CO.has(rawCo)) return 'Mid_to_B';
   }
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(255,255,255,0.72)'; ctx.lineWidth = Math.max(1.1, px / 4.8);
-  ctx.beginPath();
-  for (let z = 0; z < mh; z++) for (let x = 0; x < mw; x++) {
-    if (map.type[map.idx(x, z)] !== FLOOR) continue;
-    if (map.isSolid(x + 1, z)) { ctx.moveTo((x + 1) * px, z * px); ctx.lineTo((x + 1) * px, (z + 1) * px); }
-    if (map.isSolid(x - 1, z)) { ctx.moveTo(x * px, z * px); ctx.lineTo(x * px, (z + 1) * px); }
-    if (map.isSolid(x, z + 1)) { ctx.moveTo(x * px, (z + 1) * px); ctx.lineTo((x + 1) * px, (z + 1) * px); }
-    if (map.isSolid(x, z - 1)) { ctx.moveTo(x * px, z * px); ctx.lineTo((x + 1) * px, z * px); }
-  }
-  ctx.stroke();
-
-  // 包点红框与大字标
-  ctx.strokeStyle = 'rgba(235,75,65,0.72)'; ctx.lineWidth = Math.max(1, px / 5);
-  ctx.strokeRect(27 * px, 48 * px, 13 * px, 9 * px);
-  ctx.strokeRect(10 * px, 12 * px, 9 * px, 9 * px);
-  ctx.font = `800 ${Math.round(px * 4.0)}px "Helvetica Neue", Arial`;
-  ctx.fillStyle = 'rgba(235,68,56,0.95)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('A', 33.5 * px, 52.5 * px);
-  ctx.fillText('B', 14.5 * px, 16.5 * px);
-  if (px >= 10) {
-    ctx.font = `700 ${Math.round(px * 1.15)}px "PingFang SC", "Helvetica Neue", Arial`;
-    const lbls = [
-      ['A二楼', 52, 61.5], ['A坡', 51, 49], ['跳台', 35.5, 45.2], ['丛林', 28, 41],
-      ['连接', 33.8, 39], ['三明治', 39.2, 45.5], ['售票亭', 22.8, 52.5], ['警家', 16.5, 49],
-      ['VIP窗', 26, 31.5], ['梯子', 27.2, 26.8], ['中路', 38.5, 31.5], ['匪口', 49, 31],
-      ['下水道', 35.5, 16.5], ['B小', 30.5, 23.2], ['B二楼', 28, 7.8], ['白车', 11, 12.2],
-      ['超市', 14.5, 29], ['电视房', 51.5, 20.2], ['匪家', 63, 34],
-    ];
-    for (const [t, lx, lz] of lbls) {
-      ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillText(t, lx * px + 1, lz * px + 1);
-      ctx.fillStyle = 'rgba(255,244,214,0.92)'; ctx.fillText(t, lx * px, lz * px);
-    }
-  }
-  return c;
+  if (cz >= 88 && cx >= 84) return 'A_short';
+  if (cz >= 72) return 'A_long';
+  if (cz <= 36) return 'B_rush';
+  return 'Mid_to_B';
 }

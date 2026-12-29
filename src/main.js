@@ -165,19 +165,29 @@ const BASE_VFOV = 73.74;
 const camera = new THREE.PerspectiveCamera(BASE_VFOV, innerWidth / innerHeight, 2, 16500);
 camera.rotation.order = 'YXZ';
 
-// 天空与环境光（IBL 仅在高画质对主场景开启；均衡/竞技档用半球光替代全屏逐像素 PMREM 采样，降低 ~45% 片段着色开销）
-const skyTex = skyTexture();
-const sky = new THREE.Mesh(new THREE.SphereGeometry(12000, 32, 16), new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false }));
-scene.add(sky);
-let sceneEnvTex = null;
-{
+// 分图写实天空盒与 PMREM 环境反射缓存（支持 dust2/mirage/nuke/ancient/inferno 独立天空与曝光）
+const _skyPresets = new Map();
+function getSkyPreset(preset = 'dust2') {
+  const key = ['dust2', 'mirage', 'nuke', 'ancient', 'inferno'].includes(preset) ? preset : 'dust2';
+  let entry = _skyPresets.get(key);
+  if (entry) return entry;
+  const tex = skyTexture(key);
   const pm = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
-  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 24, 12), new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide })));
-  sceneEnvTex = pm.fromScene(envScene, 0.03).texture;
-  scene.environmentIntensity = 0.55;
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 24, 12), new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide })));
+  const envTex = pm.fromScene(envScene, 0.03).texture;
   pm.dispose();
+  entry = { tex, envTex };
+  _skyPresets.set(key, entry);
+  return entry;
 }
+const bootSky = getSkyPreset('dust2');
+const skyTex = bootSky.tex;
+const sky = new THREE.Mesh(new THREE.SphereGeometry(12000, 32, 16), new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false }));
+scene.add(sky);
+let sceneEnvTex = bootSky.envTex;
+let _curSkyPreset = 'dust2';
+scene.environmentIntensity = 0.42;
 // 光照：CS2 沙漠正午立体阳光对比（均衡/高画质启用天空 IBL 环境反射，保持背阴面层次与金属真实高光）
 const hemiLight = new THREE.HemisphereLight(0x9bc4f0, 0x9b7e58, 0.78);
 scene.add(hemiLight);
@@ -196,10 +206,79 @@ fillLight.target.position.copy(CENTER);
 fillLight.castShadow = false;
 scene.add(fillLight); scene.add(fillLight.target);
 
+function applyMapLighting(targetMap, hasEnv) {
+  const lh = targetMap?.lightingHint;
+  const preset = lh?.skyPreset || targetMap?.skyPreset || (targetMap?.id === 'sandline' ? 'dust2' : (['mirage', 'nuke', 'ancient', 'inferno'].includes(targetMap?.id) ? targetMap.id : 'dust2'));
+  const skyObj = getSkyPreset(preset);
+  if (_curSkyPreset !== preset) {
+    _curSkyPreset = preset;
+    sky.material.map = skyObj.tex;
+    sky.material.needsUpdate = true;
+  }
+  sceneEnvTex = skyObj.envTex;
+  if (hasEnv) {
+    scene.environment = skyObj.envTex;
+    scene.environmentIntensity = lh?.envIntensity ?? (lh ? 0.42 : 0.55);
+  }
+  if (!lh) {
+    renderer.toneMappingExposure = 1.06;
+    sun.color.setHex(0xfff1d6);
+    sun.intensity = 3.75;
+    if (scene.fog) { scene.fog.color.setHex(0xe4ecf4); scene.fog.near = 8500; scene.fog.far = 16000; }
+    if (hasEnv) {
+      hemiLight.color.setHex(0x9bc4f0);
+      hemiLight.groundColor.setHex(0x9b7e58);
+      hemiLight.intensity = 0.78;
+      fillLight.color.setHex(0xffe9cf);
+      fillLight.intensity = 0;
+    } else {
+      hemiLight.color.setHex(0xc8def8);
+      hemiLight.groundColor.setHex(0xd2b48a);
+      hemiLight.intensity = 0.90;
+      fillLight.color.setHex(0xffe9cf);
+      fillLight.intensity = 0.35;
+    }
+    return;
+  }
+  renderer.toneMappingExposure = lh.exposure ?? 0.92;
+  sun.color.setHex(lh.sunColor ?? 0xffe4bc);
+  sun.intensity = lh.sunIntensity ?? 2.45;
+  hemiLight.color.setHex(lh.hemiSky ?? 0x86aad0);
+  hemiLight.groundColor.setHex(lh.hemiGround ?? 0x76624a);
+  const baseHemi = lh.hemiIntensity ?? 0.58;
+  hemiLight.intensity = hasEnv ? baseHemi : +(baseHemi * 1.06).toFixed(3);
+  fillLight.color.setHex(lh.fillColor ?? 0xd8c4a6);
+  const baseFill = lh.fillIntensity ?? 0.18;
+  fillLight.intensity = hasEnv ? +(baseFill * 0.85).toFixed(3) : baseFill;
+  if (scene.fog) {
+    scene.fog.color.setHex(lh.fogColor ?? 0xc0b096);
+    scene.fog.near = lh.fogNear ?? 8500;
+    scene.fog.far = lh.fogFar ?? 16000;
+  }
+}
+
+function syncMapLightBounds(targetMap) {
+  const wW = targetMap.worldW || targetMap.W * (targetMap.C || C);
+  const wH = targetMap.worldH || targetMap.H * (targetMap.C || C);
+  const cY = targetMap.centerY || 0;
+  CENTER.set(wW / 2, cY, wH / 2);
+  const sunOff = targetMap.lightingHint?.sunOffset || [-1500, 3800, 1700];
+  sun.position.copy(CENTER).add(new THREE.Vector3(sunOff[0], sunOff[1], sunOff[2]));
+  sun.target.position.copy(CENTER);
+  fillLight.position.copy(CENTER).add(new THREE.Vector3(1400, 1800, -1600));
+  fillLight.target.position.copy(CENTER);
+  const maxSpan = Math.max(wW, wH);
+  const half = targetMap.id === 'redline' ? 1500 : Math.max(2380, Math.round(maxSpan * 0.54));
+  sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
+  sc.far = Math.max(8200, Math.round(maxSpan * 1.45));
+  sc.updateProjectionMatrix();
+}
+
 // ---------------- 世界 ----------------
 let map = new GameMap('sandline');
 const world = new World();
 map.build(scene, world);
+syncMapLightBounds(map);
 const effects = new Effects(scene);
 const vm = new ViewModel();
 vm.initEnv(renderer, skyTex, sceneEnvTex);
@@ -219,14 +298,9 @@ function loadMap(mapId = 'sandline') {
   map = new GameMap(targetId);
   map.build(scene, world);
   game.map = map;
-  CENTER.set(map.W * C / 2, 0, map.H * C / 2);
-  sun.position.copy(CENTER).add(new THREE.Vector3(-1500, 3800, 1700));
-  sun.target.position.copy(CENTER);
+  syncMapLightBounds(map);
   fillLight.position.copy(CENTER).add(new THREE.Vector3(1400, 1800, -1600));
-  fillLight.target.position.copy(CENTER);
-  const half = targetId === 'redline' ? 1500 : 2380;
-  sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
-  sc.updateProjectionMatrix();
+  applyMapLighting(map, scene.environment != null);
   hud.radarImg = null;
   hud._radarMapId = '';
   hud.overviewImg = null;
@@ -327,6 +401,7 @@ function setupQuality() {
     hemiLight.intensity = 0.90;
     fillLight.intensity = 0.35;
   }
+  if (map?.lightingHint) applyMapLighting(map, !!wantEnv);
   const wantShadowType = isWindows
     ? ((q === 'high' && winGpu.tier === 'dgpu') ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap)
     : isTabletDevice
@@ -1142,23 +1217,30 @@ function teamMenu() {
           <div class="seg" id="smoney">${[[800, '$800 竞技'], [16000, '$16000 满钱练枪']].map(([v, l]) => `<button type="button" data-m="${v}" class="${startMoney === v ? 'on' : ''}">${l}</button>`).join('')}</div>
           <div class="seg" id="srounds" style="margin-left:10px">${[[6, '短局(先赢6)'], [9, '中局(先赢9)'], [13, '标准MR12(先赢13)']].map(([v, l]) => `<button type="button" data-r="${v}" class="${winRounds === v ? 'on' : ''}">${l}</button>`).join('')}</div>
         </div>`;
+    const teamDescs = {
+      mirage: ['售票亭 · VIP 窗口 · 跳台 · 超市<br>防守 A / B 包点或回防拆包 · 默认 USP-S', 'A二楼 / A坡 / B二楼 / 下水道 / B小过街<br>多路夹击安放 C4 · 默认 Glock-18'],
+      nuke: ['三楼 Heaven · 铁板 Ramp · 外场大仓 · B控<br>上下双层立体防守 A / B 包点 · 默认 USP-S', '外场大仓 / 铁门黄房 / 管道空降 / 秘密地道<br>上下双层突袭安放 C4 · 默认 Glock-18'],
+      ancient: ['神庙 Temple · 红屋 VIP · B长 / B小<br>控制中路与双包点快速回防 · 默认 USP-S', '水池 / A大 / 甜甜圈 / 肘部中路 / 黑屋 B坡<br>多路协同突袭玛雅神庙 · 默认 Glock-18'],
+      inferno: ['教堂废墟 · 棺材位 · 拱门书房 · 大坑墓地<br>严防香蕉道与 A 二楼阳台 · 默认 USP-S', '香蕉道 / 中路二道 / 锅炉房 / A二楼阳台<br>多路爆弹攻占意式小镇 · 默认 Glock-18'],
+      sandline: ['警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S', '人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18'],
+    };
+    const [ctDesc, tDesc] = teamDescs[mapId] || teamDescs.sandline;
     const entryCards = isAim
       ? `<div class="team-card ct" data-t="RAND" style="flex:1.6"><h3>⚔️ 随机分边 · 立即开始 1v1</h3><p>自动随机分配红蓝出生边 · 不换边<br>无经济系统 · 每回合按已选武器池对称发枪</p></div>
          <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观人机对枪演练<br>第一 / 第三人称与自由视角</p></div>`
-      : mapId === 'mirage'
-        ? `<div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>售票亭 · VIP 窗口 · 跳台 · 超市<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
-           <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>A二楼 / A坡 / B二楼 / 下水道 / B小过街<br>多路夹击安放 C4 · 默认 Glock-18</p></div>
-           <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>`
-        : `<div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>警家位于 A 小高架桥正下方<br>防守 A / B 包点或回防拆包 · 默认 USP-S</p></div>
-           <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>人机自动跟随你抱团推进与补枪<br>突破 A门/A小/B通安放 C4 · 默认 Glock-18</p></div>
-           <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>`;
+      : `<div class="team-card ct" data-t="CT"><h3>加入 反恐精英 (CT)</h3><p>${ctDesc}</p></div>
+         <div class="team-card t" data-t="T"><h3>加入 恐怖分子 (T)</h3><p>${tDesc}</p></div>
+         <div class="team-card spec" data-t="SPEC"><h3>👁 加入观战</h3><p>旁观整场对局<br>第一 / 第三人称与自由视角 · 可开透视</p></div>`;
     const m = showMenu(`
-      <div class="panel" style="width:min(820px,94vw)">
+      <div class="panel" style="width:min(860px,95vw)">
         <div class="panel-head"><h2>单机 / 自定义人机比赛</h2><button type="button" class="btn btn-back-top" id="b-back-top">← 返回</button></div>
         <div class="sub">地图：${MAPS[mapId]?.name || mapId} · ${MAPS[mapId]?.desc || ''} · 刀具：<b style="color:#f0b84a">${curKnifeText()}</b></div>
-        <div class="row" style="margin-top:12px"><label>选择地图</label><div class="seg" id="smap">
+        <div class="row" style="margin-top:12px"><label>选择地图</label><div class="seg" id="smap" style="flex-wrap:wrap">
           <button type="button" data-map="sandline" class="${mapId === 'sandline' ? 'on' : ''}">🏜 沙城 (Dust2)</button>
-          <button type="button" data-map="mirage" class="${mapId === 'mirage' ? 'on' : ''}">🕌 荒漠迷城 (Mirage)</button>
+          <button type="button" data-map="mirage" class="${mapId === 'mirage' ? 'on' : ''}">🕌 迷城 (Mirage)</button>
+          <button type="button" data-map="nuke" class="${mapId === 'nuke' ? 'on' : ''}">☢️ 核子 (Nuke)</button>
+          <button type="button" data-map="ancient" class="${mapId === 'ancient' ? 'on' : ''}">🏛 遗迹 (Ancient)</button>
+          <button type="button" data-map="inferno" class="${mapId === 'inferno' ? 'on' : ''}">🔥 小镇 (Inferno)</button>
           <button type="button" data-map="redline" class="${mapId === 'redline' ? 'on' : ''}">🔴 红线 (1v1)</button>
         </div></div>
         <div class="mp-modes" style="margin-top:12px">
@@ -1733,9 +1815,12 @@ async function multiplayerMenu(initRoom = '', initRole = 'choose', reuseExisting
           <div class="mp-card">
             <h3><span>1. 对战模式与人机编队</span><small style="color:#aaa;font-weight:500">${isHost ? '你是房主，可自由配置' : '等待房主配置或直接选边'}</small></h3>
             <div class="row" style="margin:0 0 10px"><label style="width:72px">对战地图</label>
-              <div class="seg" id="mp-map">
+              <div class="seg" id="mp-map" style="flex-wrap:wrap">
                 <button type="button" data-map="sandline" class="${(cfg.mapId || 'sandline') === 'sandline' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🏜 沙城</button>
-                <button type="button" data-map="mirage" class="${cfg.mapId === 'mirage' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🕌 迷城 (Mirage)</button>
+                <button type="button" data-map="mirage" class="${cfg.mapId === 'mirage' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🕌 迷城</button>
+                <button type="button" data-map="nuke" class="${cfg.mapId === 'nuke' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>☢️ 核子</button>
+                <button type="button" data-map="ancient" class="${cfg.mapId === 'ancient' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🏛 遗迹</button>
+                <button type="button" data-map="inferno" class="${cfg.mapId === 'inferno' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🔥 小镇</button>
                 <button type="button" data-map="redline" class="${cfg.mapId === 'redline' ? 'on' : ''}" ${isHost ? '' : 'disabled'}>🔴 红线 (1v1)</button>
               </div>
             </div>
@@ -2649,10 +2734,11 @@ function updateCamera(dt) {
   if (menuCamera || !me) {
     menuT += dt * 0.05;
     const c = CENTER;
-    const rad = map?.id === 'redline' ? 920 : 1500;
-    const hgt = map?.id === 'redline' ? 620 : 900;
+    const span = Math.max(map?.worldW || 4608, map?.worldH || 4608);
+    const rad = map?.id === 'redline' ? 920 : Math.round(span * 0.33);
+    const hgt = (c.y || 0) + (map?.id === 'redline' ? 620 : 900);
     camera.position.set(c.x + Math.cos(menuT) * rad, hgt, c.z + Math.sin(menuT) * rad);
-    camera.lookAt(c.x, 0, c.z);
+    camera.lookAt(c.x, c.y || 0, c.z);
     if (Math.abs(camera.fov - BASE_VFOV) > 0.01) { camera.fov = BASE_VFOV; camera.updateProjectionMatrix(); }
     return;
   }
@@ -2950,7 +3036,11 @@ function renderStep(now) {
   const capFps = settings.targetFps ?? 120;
   const vsyncHz = isNativeApp()
     ? ((capFps > 0 && capFps <= 65) ? 60 : Math.max(60, Number(window.__nativeHost?.displayMaxHz) || 120))
-    : (pacerMode === 'raf' ? (rafNativeHz >= 100 ? Math.round(rafNativeHz) : (rafNativeHz >= 55 && rafNativeHz <= 66 ? 60 : 0)) : 0);
+    : (pacerMode === 'raf'
+      ? (rafNativeHz >= 100
+        ? ((capFps > 0 && capFps < 240 && rafNativeHz > capFps * 1.15) ? capFps : Math.round(rafNativeHz))
+        : (rafNativeHz >= 55 && rafNativeHz <= 66 ? 60 : 0))
+      : 0);
   const simDtMs = snapVSyncDtMs(rawDtMs, avgFrameMs, vsyncHz, vsyncDtState);
   let dt = Math.min(0.05, Math.max(0.0005, simDtMs / 1000));
   frameCount++;
@@ -3051,19 +3141,22 @@ function renderStep(now) {
       if (!menuShadowRendered) { renderer.shadowMap.needsUpdate = true; lastShadowAt = now; menuShadowRendered = true; }
     } else {
       menuShadowRendered = false;
+      const doorDirty = !!map?._doorDirty;
+      if (doorDirty) map._doorDirty = false;
       if (isWindows) {
-        const winShadowMs = (game.phase === 'freeze' && frameCount > 4) ? 110
-          : winGpu.tier === 'software' ? 120
-          : winGpu.tier === 'igpu' ? 50
-          : 33;
-        if (now - lastShadowAt >= winShadowMs) { renderer.shadowMap.needsUpdate = true; lastShadowAt = now; }
+        const isValve = !!map?.isValveMap;
+        const winShadowMs = (game.phase === 'freeze' && frameCount > 4) ? (isValve ? 120 : 110)
+          : winGpu.tier === 'software' ? (isValve ? 140 : 120)
+          : winGpu.tier === 'igpu' ? (isValve ? 75 : 50)
+          : (isValve ? (settings.quality === 'low' ? 80 : settings.quality === 'high' ? 33 : 50) : 33);
+        if (doorDirty || now - lastShadowAt >= winShadowMs) { renderer.shadowMap.needsUpdate = true; lastShadowAt = now; }
       } else {
         // 120Hz 高刷（含 Mac 原生 ProMotion）均衡档 40Hz / 高画质 60Hz 动态阴影更新，降低 GPU 阴影通道尖峰且保持光影锐利
         let effShadowInt = shadowInterval;
         if (game.phase === 'freeze' && frameCount > 4) effShadowInt = isNativeApp() ? 6 : 8;
         else if (rafNativeHz >= 85) effShadowInt = Math.max(settings.quality === 'high' ? 2 : settings.quality === 'low' ? 4 : 3, shadowInterval);
         else if (!isNativeApp()) effShadowInt = (avgFrameMs > 17.8 || avgWorkMs > 8.5) ? Math.max(2, shadowInterval) : shadowInterval;
-        if (frameCount % effShadowInt === 0) renderer.shadowMap.needsUpdate = true;
+        if (doorDirty || frameCount % effShadowInt === 0) renderer.shadowMap.needsUpdate = true;
       }
     }
   }
@@ -3089,12 +3182,14 @@ function renderStep(now) {
   if (state === 'playing') {
     lastPlayWorkMs = lastPlayWorkMs > 0 ? (lastPlayWorkMs * 0.92 + workMs * 0.08) : workMs;
   }
-  if (settings.autoDrs && state === 'playing' && (frameCount % 60 === 0)) {
+  const drsEvery = rafNativeHz >= 180 ? 120 : 60;
+  if (settings.autoDrs && state === 'playing' && (frameCount % drsEvery === 0)) {
     const fs = computeFrameStats();
     lastP95FrameMs = fs.p95FrameMs;
     lastHitchRatePct = fs.hitchRatePct;
     const refHz = isWindows ? Math.max(60, rafPeakHz || rafNativeHz || 60) : rafNativeHz;
-    const activeHz = refHz >= 88 ? Math.min(120, Math.max(90, refHz)) : 60;
+    const maxGoal = (settings.targetFps > 0) ? settings.targetFps : 240;
+    const activeHz = refHz >= 88 ? Math.min(maxGoal, Math.max(90, Math.round(refHz))) : 60;
     const budgetMs = 1000 / activeHz;
     const minDrs = isWindows
       ? (nativeDeviceDpr() <= 1.05 ? Math.max(0.60, +(0.85 / Math.max(0.5, baseDpr)).toFixed(2)) : 0.60)
@@ -3141,7 +3236,7 @@ function startRafProbe() {
     if (isDocHidden() || pacerMode === 'raf') { rafProbeId = 0; rafProbeLast = 0; return; }
     if (rafProbeLast > 0) {
       const dtMs = t - rafProbeLast;
-      if (dtMs > 2 && dtMs < 120) {
+      if (dtMs > 1.5 && dtMs < 120) {
         const hz = 1000 / dtMs;
         rafNativeHz = rafNativeHz > 0 ? (rafNativeHz * 0.82 + hz * 0.18) : hz;
       }
@@ -3204,7 +3299,7 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
       if (gen !== loopGen || isDocHidden()) return;
       if (prevRaf > 0) {
         const dtMs = now - prevRaf;
-        if (dtMs > 2 && dtMs < 120) {
+        if (dtMs > 1.5 && dtMs < 120) {
           const hz = 1000 / dtMs;
           rafNativeHz = rafNativeHz * 0.85 + hz * 0.15;
           if (hz > rafPeakHz) rafPeakHz = hz;
@@ -3222,7 +3317,7 @@ function startPacerLoop(gen, forceSoftwarePacer = false) {
       }
       prevRaf = now;
       const cap = settings.targetFps ?? 120;
-      if (cap > 0 && cap <= 65 && lastPres > 0 && (now - lastPres) < (1000 / cap) * 0.78) {
+      if (cap > 0 && cap < 240 && rafNativeHz > cap * 1.15 && lastPres > 0 && (now - lastPres) < (1000 / cap) * 0.78) {
         pacerRaf = requestAnimationFrame(onRaf);
         return;
       }
@@ -3355,8 +3450,8 @@ window.addEventListener('focus', syncBgHostTicker);
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
 canvas.addEventListener('webglcontextrestored', () => { renderer.shadowMap.needsUpdate = true; restartLoop(); }, false);
 
-audio.voice = settings.voice;
-audio.setVolume(settings.volume);
+audio.voice = window.__SELF_TEST_MUTE__ ? false : settings.voice;
+audio.setVolume(window.__SELF_TEST_MUTE__ ? 0 : settings.volume);
 mainMenu();
 // 若通过带 ?room=XXXX 的跨网链接或扫码进入，自动作为加入者连接该房间，并清除地址栏残留参数以免后续刷新被锁死在旧房间号
 {

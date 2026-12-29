@@ -320,8 +320,12 @@ function _fireBulletRaw(game, shooter, dir, w) {
   let end = null;
   for (let iter = 0; iter < 4; iter++) {
     const remain = maxRange - travelled;
-    const hit = game.world.raycast(o.x, o.y, o.z, dir.x, dir.y, dir.z, remain, ignore);
-    const wt = hit ? hit.t : remain;
+    let hit = game.world.raycast(o.x, o.y, o.z, dir.x, dir.y, dir.z, remain, ignore);
+    let wt = hit ? hit.t : remain;
+    if (game.world.raycastDoors) {
+      const dh = game.world.raycastDoors(o.x, o.y, o.z, dir.x, dir.y, dir.z, wt, ignore);
+      if (dh && dh.t < wt) { hit = dh; wt = dh.t; }
+    }
     // 烟雾不阻挡子弹，但阻挡视线
     let bestP = null, bestT = wt, bestG = null;
     for (const p of game.players) {
@@ -349,6 +353,9 @@ function _fireBulletRaw(game, shooter, dir, w) {
     end = _bHp;
     game.effects.impact(_bHp, hit, hit.box.mat);
     game.noise(_bHp, 300, shooter);
+    if (hit.box?.isDoor && hit.box.door && game.damageDoor) {
+      game.damageDoor(hit.box.door, dmg, _bHp, shooter);
+    }
     // 穿透
     const thick = exitDistance(_bHp.x + dir.x * 0.05, _bHp.y + dir.y * 0.05, _bHp.z + dir.z * 0.05, dir.x, dir.y, dir.z, hit.box);
     const matK = hit.box.mat === 'wood' ? 42 : hit.box.mat === 'metal' ? 14 : 9;
@@ -382,7 +389,11 @@ function _knifeAttackRaw(game, p, heavy) {
   for (const [ox, oy] of [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.15]]) {
     const r = new THREE.Vector3(Math.cos(p.yaw), 0, -Math.sin(p.yaw));
     const d = f.clone().addScaledVector(r, ox); d.y += oy; d.normalize();
-    const wh = game.world.raycast(o.x, o.y, o.z, d.x, d.y, d.z, range);
+    let wh = game.world.raycast(o.x, o.y, o.z, d.x, d.y, d.z, range);
+    if (game.world.raycastDoors) {
+      const dh = game.world.raycastDoors(o.x, o.y, o.z, d.x, d.y, d.z, wh ? wh.t : range);
+      if (dh && (!wh || dh.t < wh.t)) wh = dh;
+    }
     const lim = wh ? wh.t : range;
     for (const q of game.players) {
       if (!q.alive || q === p) continue;
@@ -403,7 +414,12 @@ function _knifeAttackRaw(game, p, heavy) {
     game.audio.play('knifeHit', { pos: q.pos, vol: 0.9 });
     p.nextFire = now + (heavy ? 1.1 : 0.5);
   } else {
-    if (best && best.wall) { game.audio.play('knifeHit', { pos: p.pos, vol: 0.5, rate: 1.4 }); }
+    if (best && best.wall) {
+      if (best.wall.box?.isDoor && best.wall.box.door && game.damageDoor) {
+        game.damageDoor(best.wall.box.door, heavy ? 65 : 35, null, p);
+      }
+      game.audio.play('knifeHit', { pos: p.pos, vol: 0.5, rate: 1.4 });
+    }
     p.nextFire = now + (heavy ? 1.0 : 0.4);
   }
   p.lastShot = now;

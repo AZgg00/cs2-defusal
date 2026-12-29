@@ -15,6 +15,7 @@ import { switchSlot, switchGrenade } from './weapons.js';
 import { buildWorldGun } from './viewmodel.js';
 import { rescuePlayerFromSolid } from './physics.js';
 import { BotBrain } from './bots.js';
+import { MAPS } from './map.js';
 
 // ----------------------------------------------------------------------
 //  1. 零依赖标准 QR 二维码生成器（Byte 模式 · ECC-L · Version 1~5 自适应，最大 106 字节 URL）
@@ -2998,7 +2999,7 @@ export class MultiplayerManager {
       if (typeof patch.startMoney === 'number') c.startMoney = patch.startMoney;
       if (typeof patch.winRounds === 'number') c.winRounds = Math.max(1, Math.min(50, Math.floor(patch.winRounds)));
       if (Array.isArray(patch.aimWeapons)) c.aimWeapons = normalizeAimWeapons(patch.aimWeapons);
-      if (patch.mapId === 'sandline' || patch.mapId === 'mirage' || patch.mapId === 'redline') c.mapId = patch.mapId;
+      if (patch.mapId && MAPS[patch.mapId]) c.mapId = patch.mapId;
       this._syncP2PHostRoom(true);
       return;
     }

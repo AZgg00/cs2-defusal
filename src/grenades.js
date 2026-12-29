@@ -127,6 +127,13 @@ export class GrenadeSystem {
           const isTeamFF = !!(n.thrower && p !== n.thrower && p.team === n.team);
           g.applyDamage(p, n.thrower, isTeamFF ? dmg * 0.85 : dmg, 'chest', 'hegrenade', { armorPen: 0.5, point: c, dir, utilityFF: isTeamFF });
         }
+        if (g.world?.doors?.length && g.damageDoor) {
+          for (const door of g.world.doors) {
+            if (door.broken || !door.breakable) continue;
+            const dDoor = Math.hypot(door.x - pos.x, (door.y + door.h * 0.5) - pos.y, door.z - pos.z);
+            if (dDoor <= 160) g.damageDoor(door, 220, pos, n.thrower);
+          }
+        }
         g.noise(pos, 2000, n.thrower);
         break;
       }

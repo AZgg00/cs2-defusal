@@ -2,6 +2,8 @@
 //  程序化音效（WebAudio 实时合成，HRTF 3D 定位——听脚步很重要）
 // ======================================================================
 
+const isTestMuted = () => typeof window !== 'undefined' && !!window.__SELF_TEST_MUTE__;
+
 export class AudioSys {
   constructor() {
     this.ctx = null; this.buffers = {}; this.volume = 0.7; this.voice = true;
@@ -13,6 +15,7 @@ export class AudioSys {
   }
 
   init() {
+    if (isTestMuted()) return;
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     this.ctx = new AC();
@@ -24,7 +27,7 @@ export class AudioSys {
     this.generate();
     setTimeout(() => { try { this._resolveVoice(); } catch (e) { /* ignore */ } }, 0);
   }
-  setVolume(v) { this.volume = v; if (this.master) this.master.gain.value = v; }
+  setVolume(v) { this.volume = v; if (this.master) this.master.gain.value = isTestMuted() ? 0 : v; }
 
   buf(dur, fn) {
     const n = Math.floor(dur * this.sr);
@@ -157,6 +160,23 @@ export class AudioSys {
     // 切枪：手部衣物摩擦 + 枪身轻碰 + 握把入手
     B.draw = [0, 1].map(k => H(0.34, [{ t: 0.06 + k * 0.02, a: 0.32, modes: [[2050 + k * 140, 60], [3300, 85], [5100, 110]], body: 0.5 }, { t: 0.2 + k * 0.02, a: 0.5, modes: [[1500, 55], [2600 + k * 120, 75]], body: 0.8, bodyHz: 480 }], { cloth: [0, 0.3, 0.55], clothHz: 1500 + k * 200 }));
     B.pickup = H(0.28, [{ t: 0.05, a: 0.45, modes: [[1700, 55], [2900, 75]], body: 0.7 }, { t: 0.16, a: 0.35, modes: [[2300, 70], [3900, 95]] }], { cloth: [0, 0.26, 0.5] });
+    // 门开/关：机械门锁咔哒 + 短促合页转动低噪
+    B.doorOpen = H(0.28, [
+      { t: 0.005, a: 0.85, modes: [[1350, 55], [2480, 80]], body: 0.85, bodyHz: 320 },
+      { t: 0.14, a: 0.42, modes: [[920, 48], [1680, 70]], body: 0.75, bodyHz: 260 },
+    ], { slide: [0.02, 0.22, 0.22], cloth: [0.03, 0.24, 0.18], clothHz: 680 });
+    // 门碎裂（枪击/HE 手雷炸开）
+    B.doorBreak = this.buf(0.38, (d, sr) => {
+      let lp = 0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / sr, n = Math.random() * 2 - 1;
+        lp += (n - lp) * 0.18;
+        const crack = n * Math.exp(-t * 28) * 0.85;
+        const thump = Math.sin(2 * Math.PI * (120 * Math.exp(-t * 8)) * t) * Math.exp(-t * 18) * 0.9;
+        const debris = lp * Math.exp(-t * 9) * (0.55 + 0.45 * Math.sin(t * 95));
+        d[i] = crack + thump + debris;
+      }
+    });
     // 开镜：瞄准镜清脆机械双段“咔哒”（支持远近距离辨位）
     B.zoom = H(0.09, [
       { t: 0.002, a: 0.72, modes: [[2550, 95], [4050, 125]], body: 0.42 },
@@ -349,7 +369,7 @@ export class AudioSys {
   }
 
   play(name, opts = {}) {
-    if (!this.ctx || this.volume <= 0.001) return null;
+    if (isTestMuted() || !this.ctx || this.volume <= 0.001) return null;
     let b = this.buffers[name];
     if (Array.isArray(b)) b = b[Math.floor(Math.random() * b.length)];
     if (!b) return null;
@@ -414,7 +434,7 @@ export class AudioSys {
   }
 
   say(text) {
-    if (!this.voice || !window.speechSynthesis) return;
+    if (isTestMuted() || !this.voice || !window.speechSynthesis) return;
     setTimeout(() => {
       try {
         const u = new SpeechSynthesisUtterance(text);

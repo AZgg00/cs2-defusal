@@ -532,20 +532,38 @@ export class BotLearner {
     return n - 1;
   }
 
-  _classifyLane(mapId, x, z, map = null) {
+  _classifyLane(mapId, x, z, map = null, y = 0) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
-    if (mapId === 'redline') return 'mid';
+    if (mapId === 'redline' || map?.mode === 'aim') return 'mid';
+    const [cx, cz] = (map && typeof map.cellOf === 'function')
+      ? map.cellOf(x, z)
+      : [Math.floor(x / 64), Math.floor(z / 64)];
+    const rawCo = map?.rawCallout ? map.rawCallout(x, z, y) : '';
+    if (map?.isSpawnPos?.({ x, y, z })) return null;
+    if (typeof map?.isSpawnCell === 'function' && map.isSpawnCell(cx, cz, y, rawCo)) return null;
+    if (typeof map?.classifyLane === 'function') return map.classifyLane(cx, cz, y, rawCo);
     if (map && typeof map.areaName === 'function') {
-      const area = map.areaName(x, z, 0);
+      const area = map.areaName(x, z, y);
       const site = map.siteOfArea?.(area);
       if (site === 'A' || site === 'B') return site;
-      if (['中路', '中门', 'CT 中路', '暗道', 'A 小', 'B1', '中路匪口', 'VIP 窗口', '连接', '下水道', '椅子位', '梯子房'].includes(area)) {
+      const midAreas = [
+        '中路', '中门', 'CT 中路', '暗道', 'A 小', 'B1', '中路匪口', 'VIP 窗口', '连接', '下水道', '椅子位', '梯子房',
+        '外场', '外场大仓', '大厅', '管道', '秘密地道',
+        '红屋', '红屋 (VIP)', '肘部', '甜甜圈', '黑屋', '水池',
+        '二道', '侧道', '锅炉房', '中路坡顶', '拱门',
+      ];
+      if (map.midAreas?.includes(area) || midAreas.includes(area)) {
         return area === 'A 小' ? 'A' : 'mid';
       }
     }
-    const cx = Math.floor(x / 64);
-    const cz = Math.floor(z / 64);
-    if (mapId === 'mirage') {
+    if (typeof map?.classifyRoute === 'function') {
+      const rt = map.classifyRoute(cx, cz, y, rawCo);
+      if (rt === 'A_long' || rt === 'A_short') return 'A';
+      if (rt === 'B_rush') return 'B';
+      if (rt === 'Mid_to_B') return 'mid';
+      return null;
+    }
+    if (mapId === 'mirage' && !map?.isValveMap) {
       if ((cx >= 57 && cz >= 25 && cz <= 42) || (cx <= 21 && cz >= 44 && cz <= 56)) return null;
       if (cz >= 44) return 'A';
       if (cz <= 22) return 'B';
@@ -558,7 +576,7 @@ export class BotLearner {
   }
 
   _classifyAttackRoute(mapId, victim, attacker, map = null) {
-    if (mapId === 'redline') return null;
+    if (mapId === 'redline' || map?.mode === 'aim') return null;
     const valid = ['A_long', 'A_short', 'B_rush', 'Mid_to_B'];
     const r = victim?.brain?.route;
     if (r && valid.includes(r)) return r;
@@ -569,7 +587,12 @@ export class BotLearner {
     const [cx, cz] = (map && typeof map.cellOf === 'function')
       ? map.cellOf(pos.x, pos.z)
       : [Math.floor(pos.x / 64), Math.floor(pos.z / 64)];
-    if (mapId === 'mirage') {
+    const rawCo = map?.rawCallout ? map.rawCallout(pos.x, pos.z, pos.y || 0) : '';
+    if (typeof map?.classifyRoute === 'function') {
+      const mr = map.classifyRoute(cx, cz, pos.y || 0, rawCo);
+      return mr && valid.includes(mr) ? mr : null;
+    }
+    if (mapId === 'mirage' && !map?.isValveMap) {
       if ((cx >= 57 && cz >= 25 && cz <= 42) || (cx <= 21 && cz >= 44 && cz <= 56)) return null;
       if (cz >= 55 && cx >= 43) return 'A_short';
       if (cz >= 45 && cx >= 35) return 'A_long';
@@ -858,26 +881,44 @@ export class BotLearner {
     return dk === 'normal' ? Math.min(0.35, raw) : raw;
   }
 
-  _recordHotspot(m, mapId, pos, team, heatAdd = 1.0) {
+  _recordHotspot(m, mapId, pos, team, heatAdd = 1.0, map = null) {
     if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
-    const cx = Math.floor(pos.x / 64);
-    const cz = Math.floor(pos.z / 64);
-    const inSpawn = mapId === 'mirage'
-      ? ((cx >= 57 && cz >= 25 && cz <= 42) || (cx <= 21 && cz >= 44 && cz <= 56))
-      : (mapId !== 'redline' && (cz >= 54 || cz <= 5));
+    const [cx, cz] = (map && typeof map.cellOf === 'function')
+      ? map.cellOf(pos.x, pos.z)
+      : [Math.floor(pos.x / 64), Math.floor(pos.z / 64)];
+    const rawCo = map?.rawCallout ? map.rawCallout(pos.x, pos.z, pos.y || 0) : '';
+    const inSpawn = map?.isSpawnPos?.(pos)
+      || (typeof map?.isSpawnCell === 'function'
+        ? map.isSpawnCell(cx, cz, pos.y || 0, rawCo)
+        : (mapId === 'mirage' && !map?.isValveMap
+          ? ((cx >= 57 && cz >= 25 && cz <= 42) || (cx <= 21 && cz >= 44 && cz <= 56))
+          : (mapId !== 'redline' && !map?.isValveMap && (cz >= 54 || cz <= 5))));
     if (inSpawn) return;
-    const gx = cx >> 1, gz = cz >> 1;
-    let slot = m.hotspots.find(h => h.gx === gx && h.gz === gz && h.team === team);
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const gx = Math.floor(pos.x / 128), gz = Math.floor(pos.z / 128);
+    let slot = m.hotspots.find(h => h.gx === gx && h.gz === gz && h.team === team && Math.abs((h.y || 0) - py) <= 48);
     if (slot) {
       slot.heat = clamp(slot.heat + heatAdd, 0, 10);
       slot.kills++;
       slot.x = slot.x * 0.65 + pos.x * 0.35;
-      slot.y = slot.y * 0.65 + (pos.y || 0) * 0.35;
+      slot.y = slot.y * 0.65 + py * 0.35;
       slot.z = slot.z * 0.65 + pos.z * 0.35;
+      if (map && typeof map.groundAt === 'function') {
+        if (map.isValveMap) {
+          slot.y = map.groundAt(slot.x, slot.z, slot.y);
+        } else if (typeof map.cellOf === 'function' && typeof map.inside === 'function') {
+          const [scx, scz] = map.cellOf(slot.x, slot.z);
+          if (map.inside(scx, scz)) {
+            const si = map.idx(scx, scz);
+            const onB = map.bridge?.[si] && (map.isUpperBridgeY ? map.isUpperBridgeY(si, slot.y) : slot.y > 20);
+            slot.y = onB ? (map.upperGroundAt ? map.upperGroundAt(slot.x, slot.z) : map.bridgeTop(si)) : map.groundAt(slot.x, slot.z);
+          }
+        }
+      }
     } else {
       m.hotspots.push({
         gx, gz,
-        x: pos.x, y: pos.y || 0, z: pos.z,
+        x: pos.x, y: py, z: pos.z,
         team,
         heat: clamp(heatAdd + 0.5, 0, 10),
         kills: 1,
@@ -915,10 +956,10 @@ export class BotLearner {
     }
 
     if (!attacker.isBot && victim.isBot) {
-      this._recordHotspot(m, mapId, attacker.pos, attacker.team, 1.0);
+      this._recordHotspot(m, mapId, attacker.pos, attacker.team, 1.0, map);
 
-      const lane = this._classifyLane(mapId, victim.pos?.x, victim.pos?.z, map)
-        || this._classifyLane(mapId, attacker.pos.x, attacker.pos.z, map);
+      const lane = this._classifyLane(mapId, victim.pos?.x, victim.pos?.z, map, victim.pos?.y || 0)
+        || this._classifyLane(mapId, attacker.pos.x, attacker.pos.z, map, attacker.pos.y || 0);
       if (lane && attacker.team === 'T' && !this._roundHumanLaneHit[lane]) {
         this._roundHumanLaneHit[lane] = true;
         m.humanLanes[lane] = clamp((m.humanLanes[lane] || 1) + 0.16, 0.5, 4.0);
@@ -973,7 +1014,7 @@ export class BotLearner {
     if (attacker.isBot && victim.isBot) {
       this.combat.selfPlayDuels = (this.combat.selfPlayDuels || 0) + 1;
       m.selfPlayDuels = (m.selfPlayDuels || 0) + 1;
-      this._recordHotspot(m, mapId, attacker.pos, attacker.team, 0.55);
+      this._recordHotspot(m, mapId, attacker.pos, attacker.team, 0.55, map);
       const aSk = attacker.brain?.spotKey;
       if (aSk) {
         const rec = this._roundSpotOutcomes.get(aSk) || { wins: 0, losses: 0 };

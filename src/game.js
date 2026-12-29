@@ -220,6 +220,7 @@ export class Game {
     if (!isAim && this.round === this.halfRounds + 1) this.swapSides();
     this.effects.clearRound();
     this.grenades.clear();
+    this.resetDoors();
     for (const d of this.dropped) this.scene.remove(d.mesh);
     this.dropped = [];
     if (isAim) {
@@ -547,6 +548,7 @@ export class Game {
 
     this.updateBomb(dt);
     this.updateDropped(dt);
+    this.updateDoors(dt);
     this.grenades.update(dt);
 
     if (!skipVisuals) this.updateVisuals(visualDt);
@@ -1689,12 +1691,101 @@ export class Game {
     return best;
   }
 
-  // 按 E：拾取/交换准星指向或脚边的武器与投掷物
+  // ---------------- 交互式 CS2 3D 门（回合重置 / E 键开关 / 机器人自动开门 / 枪击与雷炸破碎）----------------
+  resetDoors() {
+    const doors = this.world?.doors;
+    if (!doors || !doors.length) return;
+    for (let i = 0; i < doors.length; i++) doors[i].reset();
+    if (this.map) this.map._doorDirty = true;
+  }
+
+  toggleDoor(door, actor = null) {
+    if (!door || door.broken) return false;
+    door.targetOpen = door.targetOpen > 0.5 ? 0 : 1;
+    const pos = { x: door.x, y: door.y + door.h * 0.5, z: door.z };
+    this.audio?.play?.('doorOpen', { pos, vol: 0.55 });
+    this.noise(pos, 520, actor);
+    return true;
+  }
+
+  damageDoor(door, amount, impactPos = null, attacker = null) {
+    if (!door || door.broken || !door.breakable || !(amount > 0)) return false;
+    door.hp -= amount;
+    if (door.hp <= 0) {
+      door.hp = 0;
+      door.broken = true;
+      door.updateVisual();
+      if (this.map) this.map._doorDirty = true;
+      const pos = impactPos || { x: door.x, y: door.y + door.h * 0.5, z: door.z };
+      this.audio?.play?.('doorBreak', { pos, vol: 0.9 });
+      this.effects?.impact?.(pos, { nx: 0, ny: 1, nz: 0 }, door.physMat || 'wood');
+      this.noise(pos, 950, attacker);
+      return true;
+    }
+    return false;
+  }
+
+  updateDoors(dt) {
+    const doors = this.world?.doors;
+    if (!doors || !doors.length) return;
+    const step = dt / 0.26;
+    for (let i = 0; i < doors.length; i++) {
+      const door = doors[i];
+      if (door.broken) continue;
+      // 机器人靠近闭合门（<82u）自动推开，绝不卡死在 Squeaky / B 双门 / 锅炉房等通道
+      if (door.targetOpen < 0.5 && this.phase === 'live' && this.time >= (door._botOpenCD || 0)) {
+        for (let pi = 0; pi < this.players.length; pi++) {
+          const p = this.players[pi];
+          if (!p.alive || !p.isBot) continue;
+          if (Math.abs(p.pos.y - door.y) > 72) continue;
+          const dx = p.pos.x - door.x, dz = p.pos.z - door.z;
+          if (dx * dx + dz * dz < 82 * 82) {
+            door._botOpenCD = this.time + 1.2;
+            this.toggleDoor(door, p);
+            break;
+          }
+        }
+      }
+      if (door.openFrac !== door.targetOpen) {
+        if (door.openFrac < door.targetOpen) door.openFrac = Math.min(door.targetOpen, door.openFrac + step);
+        else door.openFrac = Math.max(door.targetOpen, door.openFrac - step);
+        door.updateVisual();
+        if (this.map) this.map._doorDirty = true;
+      }
+    }
+  }
+
+  lookDoor(p) {
+    const doors = this.world?.doors;
+    if (!p || !p.alive || !doors || !doors.length) return null;
+    const ex = p.pos.x, ey = p.pos.y + p.eye, ez = p.pos.z;
+    const cp = Math.cos(p.pitch);
+    const fx = -Math.sin(p.yaw) * cp, fy = Math.sin(p.pitch), fz = -Math.cos(p.yaw) * cp;
+    let best = null, bestScore = -Infinity;
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i];
+      if (d.broken) continue;
+      const vx = d.x - ex, vy = (d.y + d.h * 0.45) - ey, vz = d.z - ez;
+      const dist = Math.hypot(vx, vy, vz);
+      const horiz = Math.hypot(vx, vz);
+      if (horiz > 120 || dist > 145 || Math.abs(p.pos.y - d.y) > 76) continue;
+      const dot = (vx * fx + vy * fy + vz * fz) / Math.max(1e-3, dist);
+      if (horiz > 64 && dot < 0.62) continue;
+      if (horiz <= 64 && dot < 0.15) continue;
+      const score = dot * 2 - dist / 140;
+      if (score > bestScore) { bestScore = score; best = d; }
+    }
+    return best;
+  }
+
+  // 按 E：开门/关门 或 拾取/交换准星指向/脚边的武器与投掷物
   useKey(p) {
     if (!p || !p.alive) return false;
-    // CT 靠近已安放炸弹时 E 用于拆弹，T 携包在包点内时 E 用于下包，均不触发拾取
+    // CT 靠近已安放炸弹时 E 用于拆弹，T 携包在包点内时 E 用于下包，均不触发开门或拾取
     if (p.team === 'CT' && this.bomb.state === 'planted' && p.pos.distanceTo(this.bomb.pos) < 72) return false;
     if (p.team === 'T' && p.inv.c4 && this.phase === 'live' && this.map.inSite(p.pos)) return false;
+    const door = this.lookDoor(p);
+    if (door) return this.toggleDoor(door, p);
     const i = this.lookDropped(p);
     return i >= 0 ? this.pickupDropped(p, i) : false;
   }

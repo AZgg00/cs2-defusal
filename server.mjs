@@ -600,7 +600,7 @@ function handleWsMessage(peer, msg) {
         const allowed = ['pistol', 'rifle', 'sniper'].filter(k => msg.aimWeapons.includes(k));
         rm.config.aimWeapons = allowed.length ? allowed : ['rifle'];
       }
-      if (msg.mapId === 'sandline' || msg.mapId === 'redline') rm.config.mapId = msg.mapId;
+      if (['sandline', 'mirage', 'nuke', 'ancient', 'inferno', 'redline'].includes(msg.mapId)) rm.config.mapId = msg.mapId;
       syncRoomState(rm);
       return;
     }

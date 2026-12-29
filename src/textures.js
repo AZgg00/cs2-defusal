@@ -292,6 +292,73 @@ function trimStone(seed, S = 512) {
   return t.build(1.1);
 }
 
+// ---------------- 工业黄黑斜纹警示条（Nuke 核电站专用，128px 极轻量）----------------
+function hazardStripes(seed, S = 128) {
+  const r = rng(seed), t = new Tex(S);
+  t.rough = new Float32Array(S * S);
+  const n1 = fbm(S, 4, 3, r);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x;
+    const band = (((x + y) / (S / 8)) | 0) & 1;
+    const wear = 0.88 + (n1[i] - 0.5) * 0.16;
+    if (band === 0) {
+      t.set(i, 0.90 * wear, 0.70 * wear, 0.10 * wear, 0.56 + (n1[i] - 0.5) * 0.06);
+      t.rough[i] = 0.55 + n1[i] * 0.12;
+    } else {
+      t.set(i, 0.13 * wear, 0.14 * wear, 0.16 * wear, 0.48 + (n1[i] - 0.5) * 0.05);
+      t.rough[i] = 0.68 + n1[i] * 0.12;
+    }
+  }
+  return t.build(0.9);
+}
+
+// ---------------- 浅水波纹（Ancient 玛雅遗迹浅水池专用，128px 极轻量）----------------
+function waterRipples(seed, S = 128) {
+  const r = rng(seed), t = new Tex(S);
+  const n1 = fbm(S, 4, 3, r), n2 = fbm(S, 8, 2, r);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x;
+    const u = x / S * Math.PI * 2, v = y / S * Math.PI * 2;
+    const rip = Math.sin(u * 4 + n1[i] * 3.0) * 0.25 + Math.cos(v * 5 + u * 2 + n2[i] * 2.5) * 0.25;
+    const h = 0.5 + rip * 0.35 + (n1[i] - 0.5) * 0.18;
+    const c = 0.88 + rip * 0.14 + (n2[i] - 0.5) * 0.10;
+    t.set(i, 0.76 * c, 0.94 * c, 0.94 * c, h);
+  }
+  return t.build(0.75);
+}
+
+// ---------------- 写实风化工业涂漆混凝土/金属面板底纹（128px，均亮 ~0.86，带细微垂向做旧与板缝，绝不惨白塑料）----------------
+function cleanPanel(seed, S = 128) {
+  const r = rng(seed), t = new Tex(S);
+  t.rough = new Float32Array(S * S);
+  const n1 = fbm(S, 4, 4, r), n2 = fbm(S, 12, 2, r), streak = fbm(S, 4, 2, r);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x;
+    const seam = (x % (S / 2) < 1) || (y % (S / 2) < 1);
+    const micro = (n1[i] - 0.5) * 0.11 + (n2[i] - 0.5) * 0.045;
+    const grime = Math.max(0, streak[((y >> 2) % S) * S + x] - 0.54) * 0.16;
+    const h = seam ? 0.38 : 0.52 + micro * 1.1;
+    const c = (0.86 + micro - grime) * (seam ? 0.84 : 1.0);
+    t.rough[i] = seam ? 0.92 : (0.76 + n1[i] * 0.14);
+    t.set(i, c, c, c, h);
+  }
+  return t.build(0.85);
+}
+
+// ---------------- 写实突尼斯沙漠细沙（128px，均亮 ~0.76 沉稳沙色，绝不刺眼惨白）----------------
+function brightSand(seed, S = 128) {
+  const r = rng(seed), t = new Tex(S);
+  const n1 = fbm(S, 3, 4, r), n2 = fbm(S, 8, 2, r), rip = fbm(S, 4, 3, r);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x;
+    const ripple = Math.sin((y * 1.3 + x * 0.3 + rip[i] * 24) * 0.16) * 0.5 + 0.5;
+    const h = 0.48 + (n1[i] - 0.5) * 0.16 + ripple * 0.045 + (n2[i] - 0.5) * 0.03;
+    const c = 0.84 + (n1[i] - 0.5) * 0.11 + (ripple - 0.5) * 0.035 + (n2[i] - 0.5) * 0.03;
+    t.set(i, 0.87 * c, 0.77 * c, 0.58 * c, h);
+  }
+  return t.build(0.65);
+}
+
 // ---------------- 布料（角色）----------------
 export function fabric(seed, base, camo = null, S = 256) {
   const r = rng(seed), t = new Tex(S);
@@ -837,24 +904,97 @@ export function bloodSplat() {
   return toTex(c);
 }
 
-export function skyTexture() {
+const _skyCache = new Map();
+export function skyTexture(preset = 'dust2') {
+  const key = ['dust2', 'mirage', 'nuke', 'ancient', 'inferno'].includes(preset) ? preset : 'dust2';
+  if (_skyCache.has(key)) return _skyCache.get(key);
   const Wd = 1024, Hd = 512; const [c, ctx] = canvas(Wd, Hd);
   const g = ctx.createLinearGradient(0, 0, 0, Hd);
-  g.addColorStop(0, '#2f63a8'); g.addColorStop(0.32, '#6d9bd0'); g.addColorStop(0.47, '#bcd2e6'); g.addColorStop(0.5, '#e9dfc8'); g.addColorStop(0.56, '#d8c39d'); g.addColorStop(1, '#a8895e');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, Wd, Hd);
-  const r = rng(42);
-  for (let i = 0; i < 70; i++) {
-    const x = r() * Wd, y = 60 + r() * 160, w = 60 + r() * 220, h = 8 + r() * 22;
-    const cg = ctx.createRadialGradient(x, y, 0, x, y, w);
-    cg.addColorStop(0, `rgba(255,255,255,${0.10 + r() * 0.12})`); cg.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.save(); ctx.translate(x, y); ctx.scale(1, h / w); ctx.translate(-x, -y);
-    ctx.fillStyle = cg; ctx.fillRect(x - w, y - w, w * 2, w * 2); ctx.restore();
+  const r = rng(42 + key.charCodeAt(0) * 19 + key.charCodeAt(1) * 7);
+
+  if (key === 'nuke') {
+    // 北欧阴天工业灰云天空（柔和漫射，绝无刺眼烈日）
+    g.addColorStop(0, '#465666'); g.addColorStop(0.24, '#5a6b7c'); g.addColorStop(0.41, '#6c7d8d');
+    g.addColorStop(0.50, '#8f9ca8'); g.addColorStop(0.57, '#66717c'); g.addColorStop(1, '#434c54');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, Wd, Hd);
+    for (let i = 0; i < 95; i++) {
+      const x = r() * Wd, y = 25 + r() * 225, w = 85 + r() * 280, h = 14 + r() * 34;
+      const bright = r() < 0.55;
+      const cg = ctx.createRadialGradient(x, y, 0, x, y, w);
+      cg.addColorStop(0, bright ? `rgba(175,188,200,${0.09 + r() * 0.11})` : `rgba(60,72,84,${0.10 + r() * 0.12})`);
+      cg.addColorStop(1, 'rgba(110,124,136,0)');
+      ctx.save(); ctx.translate(x, y); ctx.scale(1, h / w); ctx.translate(-x, -y);
+      ctx.fillStyle = cg; ctx.fillRect(x - w, y - w, w * 2, w * 2); ctx.restore();
+    }
+    const sx = Wd * 0.60, sy = Hd * 0.26;
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 180);
+    sg.addColorStop(0, 'rgba(205,216,226,0.34)'); sg.addColorStop(0.45, 'rgba(168,180,192,0.14)'); sg.addColorStop(1, 'rgba(140,152,164,0)');
+    ctx.fillStyle = sg; ctx.fillRect(0, 0, Wd, Hd);
+  } else if (key === 'ancient') {
+    // 中美洲阴郁潮湿雨林厚云层天空（暗淡写实，完全无眩光）
+    g.addColorStop(0, '#344046'); g.addColorStop(0.26, '#435157'); g.addColorStop(0.42, '#4e5d63');
+    g.addColorStop(0.50, '#687575'); g.addColorStop(0.58, '#46524d'); g.addColorStop(1, '#2b332e');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, Wd, Hd);
+    for (let i = 0; i < 110; i++) {
+      const x = r() * Wd, y = 20 + r() * 235, w = 90 + r() * 290, h = 16 + r() * 38;
+      const dark = r() < 0.58;
+      const cg = ctx.createRadialGradient(x, y, 0, x, y, w);
+      cg.addColorStop(0, dark ? `rgba(38,48,52,${0.14 + r() * 0.14})` : `rgba(126,142,144,${0.08 + r() * 0.09})`);
+      cg.addColorStop(1, 'rgba(72,84,88,0)');
+      ctx.save(); ctx.translate(x, y); ctx.scale(1, h / w); ctx.translate(-x, -y);
+      ctx.fillStyle = cg; ctx.fillRect(x - w, y - w, w * 2, w * 2); ctx.restore();
+    }
+  } else if (key === 'inferno') {
+    // 托斯卡纳傍晚暖金微光天空（克制柔和，非正午过曝惨白）
+    g.addColorStop(0, '#385372'); g.addColorStop(0.28, '#5a738e'); g.addColorStop(0.42, '#6a829a');
+    g.addColorStop(0.50, '#bda68a'); g.addColorStop(0.58, '#8d775f'); g.addColorStop(1, '#584a3a');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, Wd, Hd);
+    for (let i = 0; i < 65; i++) {
+      const x = r() * Wd, y = 55 + r() * 175, w = 70 + r() * 230, h = 10 + r() * 22;
+      const cg = ctx.createRadialGradient(x, y, 0, x, y, w);
+      cg.addColorStop(0, `rgba(222,198,172,${0.07 + r() * 0.09})`); cg.addColorStop(1, 'rgba(222,198,172,0)');
+      ctx.save(); ctx.translate(x, y); ctx.scale(1, h / w); ctx.translate(-x, -y);
+      ctx.fillStyle = cg; ctx.fillRect(x - w, y - w, w * 2, w * 2); ctx.restore();
+    }
+    const sx = Wd * 0.64, sy = Hd * 0.34;
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 150);
+    sg.addColorStop(0, 'rgba(255,222,175,0.68)'); sg.addColorStop(0.18, 'rgba(240,196,142,0.34)'); sg.addColorStop(0.55, 'rgba(206,166,125,0.10)'); sg.addColorStop(1, 'rgba(188,154,120,0)');
+    ctx.fillStyle = sg; ctx.fillRect(0, 0, Wd, Hd);
+  } else if (key === 'mirage') {
+    // 摩洛哥上午写实深蓝微尘天空
+    g.addColorStop(0, '#2e5684'); g.addColorStop(0.30, '#6087b0'); g.addColorStop(0.45, '#99aec0');
+    g.addColorStop(0.51, '#c4b296'); g.addColorStop(0.58, '#9b876a'); g.addColorStop(1, '#6a5943');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, Wd, Hd);
+    for (let i = 0; i < 55; i++) {
+      const x = r() * Wd, y = 60 + r() * 165, w = 65 + r() * 210, h = 8 + r() * 20;
+      const cg = ctx.createRadialGradient(x, y, 0, x, y, w);
+      cg.addColorStop(0, `rgba(224,218,206,${0.06 + r() * 0.08})`); cg.addColorStop(1, 'rgba(224,218,206,0)');
+      ctx.save(); ctx.translate(x, y); ctx.scale(1, h / w); ctx.translate(-x, -y);
+      ctx.fillStyle = cg; ctx.fillRect(x - w, y - w, w * 2, w * 2); ctx.restore();
+    }
+    const sx = Wd * 0.62, sy = Hd * 0.24;
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 125);
+    sg.addColorStop(0, 'rgba(252,238,208,0.72)'); sg.addColorStop(0.14, 'rgba(242,220,182,0.40)'); sg.addColorStop(0.45, 'rgba(218,192,150,0.12)'); sg.addColorStop(1, 'rgba(200,178,142,0)');
+    ctx.fillStyle = sg; ctx.fillRect(0, 0, Wd, Hd);
+  } else {
+    // Dust2 突尼斯写实沙漠深蓝晴空（柔和克制，非刺眼过曝白）
+    g.addColorStop(0, '#2a5280'); g.addColorStop(0.30, '#5a82ad'); g.addColorStop(0.45, '#95a9bc');
+    g.addColorStop(0.51, '#c0b095'); g.addColorStop(0.58, '#988568'); g.addColorStop(1, '#665640');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, Wd, Hd);
+    for (let i = 0; i < 55; i++) {
+      const x = r() * Wd, y = 60 + r() * 165, w = 65 + r() * 210, h = 8 + r() * 20;
+      const cg = ctx.createRadialGradient(x, y, 0, x, y, w);
+      cg.addColorStop(0, `rgba(222,216,204,${0.06 + r() * 0.08})`); cg.addColorStop(1, 'rgba(222,216,204,0)');
+      ctx.save(); ctx.translate(x, y); ctx.scale(1, h / w); ctx.translate(-x, -y);
+      ctx.fillStyle = cg; ctx.fillRect(x - w, y - w, w * 2, w * 2); ctx.restore();
+    }
+    const sx = Wd * 0.62, sy = Hd * 0.24;
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 125);
+    sg.addColorStop(0, 'rgba(250,236,205,0.72)'); sg.addColorStop(0.14, 'rgba(238,216,178,0.38)'); sg.addColorStop(0.45, 'rgba(214,188,148,0.12)'); sg.addColorStop(1, 'rgba(196,174,138,0)');
+    ctx.fillStyle = sg; ctx.fillRect(0, 0, Wd, Hd);
   }
-  const sx = Wd * 0.62, sy = Hd * 0.2;
-  const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 160);
-  sg.addColorStop(0, 'rgba(255,252,240,1)'); sg.addColorStop(0.06, 'rgba(255,245,215,0.9)'); sg.addColorStop(0.3, 'rgba(255,230,180,0.25)'); sg.addColorStop(1, 'rgba(255,220,160,0)');
-  ctx.fillStyle = sg; ctx.fillRect(0, 0, Wd, Hd);
   const t = toTex(c); t.mapping = THREE.EquirectangularReflectionMapping;
+  _skyCache.set(key, t);
   return t;
 }
 
@@ -875,6 +1015,11 @@ export function getMaterials() {
   const basePlanks = planks(11, [0.92, 0.92, 0.92], 512, 4, true);
   const baseBeam = planks(15, [0.92, 0.92, 0.92], 256, 1, false);
   const baseFabric = fabric(19, [0.96, 0.96, 0.96]);
+  const baseTrim = trimStone(12, 256);
+  const baseHazard = hazardStripes(21, 128);
+  const baseWater = waterRipples(23, 128);
+  const baseCleanPanel = cleanPanel(29, 128);
+  const baseBrightSand = brightSand(31, 128);
   const ns95 = () => new THREE.Vector2(0.95, 0.95);
   cache = {
     sandstone: std(baseSandstone, { color: 0xd8b888, normalScale: ns95() }),
@@ -891,7 +1036,7 @@ export function getMaterials() {
     wood: std(basePlanks, { color: 0x704e2e, roughness: 1.0 }),
     woodDoor: std(basePlanks, { color: 0x6b5338, normalScale: ns95(), roughness: 1.0 }),
     beam: std(baseBeam, { color: 0x5e4228, roughness: 1.0 }),
-    trim: std(trimStone(12, 256)),
+    trim: std(baseTrim),
     dark: new THREE.MeshStandardMaterial({ color: 0x15110c, roughness: 0.85, metalness: 0.1 }),
     cloth: new THREE.MeshStandardMaterial({ color: 0xa8502e, roughness: 0.95, side: THREE.DoubleSide }),
     cloth2: new THREE.MeshStandardMaterial({ color: 0x3f6a7a, roughness: 0.95, side: THREE.DoubleSide }),
@@ -906,15 +1051,70 @@ export function getMaterials() {
     arenaFloor: std(baseConcrete, { color: 0x8e939b }),
     redPaint: new THREE.MeshStandardMaterial({ color: 0xc92424, roughness: 0.58, metalness: 0.12, vertexColors: true }),
     redCrate: std(baseCorr, { color: 0x454a52, metalness: 0.42, roughness: 0.88 }),
-    // Mirage 摩洛哥暖阳材质（复用已有程序化贴图，零额外生成与显存开销）
-    mirageTile: std(basePaving, { color: 0xe2d6be, normalScale: ns95() }),
-    mirageCarpet: new THREE.MeshStandardMaterial({ ...baseFabric, color: 0x962c25, roughness: 0.96, vertexColors: true }),
-    miragePlasterCream: std(basePlaster, { color: 0xeee3ce }),
-    miragePlasterWarm: std(basePlaster, { color: 0xdea178 }),
-    mirageTerracotta: std(baseSandstone, { color: 0xc97f56 }),
-    mirageStone: std(baseSandstone, { color: 0xdec7a0, normalScale: ns95() }),
-    mirageTeal: std(basePlanks, { color: 0x2e6472, roughness: 0.85, normalScale: ns95() }),
-    mirageVan: std(baseConcrete, { color: 0xe6e2d8, roughness: 0.55, metalness: 0.16 }),
+    // Dust2 (de_dust2) CS2 Source 2 写实突尼斯日光砂岩与做旧象牙灰泥（绝不过曝惨白）
+    dust2PlasterCream: std(basePlaster, { color: 0xc4b69b, roughness: 0.90 }),
+    dust2Sandstone: std(baseSandstone, { color: 0xae9672, normalScale: ns95(), roughness: 0.90 }),
+    dust2Sand: std(baseBrightSand, { color: 0xdcc7a0, roughness: 0.94 }),
+    dust2Road: std(basePaving, { color: 0x80786c, normalScale: ns95(), roughness: 0.88 }),
+    dust2Blue: std(baseCorr, { color: 0x234d74, metalness: 0.26, roughness: 0.56, normalScale: ns95() }),
+    dust2WoodDoor: std(basePlanks, { color: 0x503821, roughness: 0.92, normalScale: ns95() }),
+    dust2Tunnel: std(baseSandstone, { color: 0x6c655a, normalScale: ns95(), roughness: 0.92 }),
+    // Mirage 摩洛哥写实暖阳材质（沉稳日晒灰泥，绝不过曝）
+    mirageTile: std(basePaving, { color: 0xa4957d, normalScale: ns95(), roughness: 0.88 }),
+    mirageCarpet: new THREE.MeshStandardMaterial({ ...baseFabric, color: 0x7d2520, roughness: 0.95, vertexColors: true }),
+    miragePlasterCream: std(basePlaster, { color: 0xc6b79c, roughness: 0.90 }),
+    miragePlasterWarm: std(basePlaster, { color: 0xb29570, roughness: 0.90 }),
+    mirageTerracotta: std(baseSandstone, { color: 0x96573c, roughness: 0.90 }),
+    mirageStone: std(baseSandstone, { color: 0xa69276, normalScale: ns95(), roughness: 0.90 }),
+    mirageTeal: std(basePlanks, { color: 0x2a5a68, roughness: 0.84, normalScale: ns95() }),
+    mirageVan: std(baseCleanPanel, { color: 0xb0aca2, roughness: 0.54, metalness: 0.14 }),
+    mirageWood: std(basePlanks, { color: 0x5a3e27, roughness: 0.92, normalScale: ns95() }),
+    mirageArch: std(baseSandstone, { color: 0xb29e7e, normalScale: ns95(), roughness: 0.90 }),
+    // Nuke 核子危机 CS2 Source 2 写实阴天工业核电站材质（做旧工业灰白/中灰混凝土/低饱和工业蓝黄红，绝不刺眼医院白）
+    nukeWallWhite: std(baseCleanPanel, { color: 0xb4bcc4, roughness: 0.84, metalness: 0.04 }),
+    nukeWallCream: std(baseCleanPanel, { color: 0xb2aba0, roughness: 0.86, metalness: 0.03 }),
+    nukeWallBlueTrim: std(baseCleanPanel, { color: 0x386386, roughness: 0.62, metalness: 0.16 }),
+    nukeFloorLight: std(baseCleanPanel, { color: 0x8c949c, roughness: 0.80, metalness: 0.05 }),
+    nukeFloorBlue: std(baseCleanPanel, { color: 0x44586a, roughness: 0.68, metalness: 0.08 }),
+    nukeSteelBright: std(baseCorr, { color: 0x7a848e, metalness: 0.34, roughness: 0.46, normalScale: ns95() }),
+    nukeAsphalt: std(baseCleanPanel, { color: 0x4a5058, roughness: 0.90, metalness: 0.02 }),
+    nukeConcrete: std(baseCleanPanel, { color: 0x828b94, roughness: 0.86 }),
+    nukeConcreteDark: std(baseCleanPanel, { color: 0x4e565f, roughness: 0.88 }),
+    nukeSteel: std(baseCorr, { color: 0x48515a, metalness: 0.38, roughness: 0.48, normalScale: ns95() }),
+    nukeBluePanel: std(baseCorr, { color: 0x2d587c, metalness: 0.24, roughness: 0.56, normalScale: ns95() }),
+    nukeYellowPanel: std(baseCleanPanel, { color: 0xb38c38, metalness: 0.12, roughness: 0.58 }),
+    nukeRedContainer: std(baseCorr, { color: 0x8c312b, metalness: 0.24, roughness: 0.58, normalScale: ns95() }),
+    nukeHazard: std(baseHazard, { color: 0xcccccc, roughness: 0.60, metalness: 0.10 }),
+    nukeFloor: std(baseCleanPanel, { color: 0x788088, roughness: 0.80, metalness: 0.05 }),
+    nukeGlass: new THREE.MeshStandardMaterial({
+      color: 0x5c7c90, roughness: 0.18, metalness: 0.16,
+      transparent: true, opacity: 0.38, depthWrite: false, side: THREE.DoubleSide, vertexColors: true,
+    }),
+    // Ancient 远古遗迹 CS2 Source 2 暗淡阴湿雨林玛雅神庙写实材质
+    ancientStone: std(baseSandstone, { color: 0x6c7168, normalScale: ns95(), roughness: 0.90 }),
+    ancientMossStone: std(baseSandstone, { color: 0x4a5b41, normalScale: ns95(), roughness: 0.93 }),
+    ancientWallDark: std(baseSandstone, { color: 0x3f4541, normalScale: ns95(), roughness: 0.92 }),
+    ancientDirt: std(basePaving, { color: 0x564c3f, roughness: 0.96 }),
+    ancientRedWall: std(basePlaster, { color: 0x7a3c30, roughness: 0.90 }),
+    ancientOchre: std(baseSandstone, { color: 0x8a795d, normalScale: ns95(), roughness: 0.90 }),
+    ancientWater: new THREE.MeshStandardMaterial({
+      ...baseWater, color: 0x2e6060, roughness: 0.20, metalness: 0.14,
+      transparent: true, opacity: 0.84, vertexColors: true,
+    }),
+    ancientWood: std(basePlanks, { color: 0x4a3624, roughness: 0.94, normalScale: ns95() }),
+    ancientFoliage: new THREE.MeshStandardMaterial({ color: 0x2a4623, roughness: 0.88, side: THREE.DoubleSide, vertexColors: true }),
+    ancientTempleGold: std(baseTrim, { color: 0x94783c, metalness: 0.34, roughness: 0.52 }),
+    // Inferno 炼狱小镇 CS2 Source 2 傍晚暖金做旧托斯卡纳小镇写实材质
+    infernoStuccoCream: std(basePlaster, { color: 0xc2b69f, roughness: 0.90 }),
+    infernoStuccoOchre: std(basePlaster, { color: 0xb28c56, roughness: 0.90 }),
+    infernoStuccoPeach: std(basePlaster, { color: 0xa26852, roughness: 0.90 }),
+    infernoTerracottaRoof: std(baseCorr, { color: 0x884532, roughness: 0.84, metalness: 0.04, normalScale: ns95() }),
+    infernoCobble: std(basePaving, { color: 0x70695e, normalScale: ns95(), roughness: 0.88 }),
+    infernoStone: std(baseSandstone, { color: 0x837c70, normalScale: ns95(), roughness: 0.90 }),
+    infernoWood: std(basePlanks, { color: 0x503622, roughness: 0.92, normalScale: ns95() }),
+    infernoGreenShutter: std(basePlanks, { color: 0x2c4e35, roughness: 0.84, normalScale: ns95() }),
+    infernoMarble: std(baseCleanPanel, { color: 0xb2aca0, roughness: 0.40, metalness: 0.05 }),
+    infernoBrick: std(baseSandstone, { color: 0x794134, normalScale: ns95(), roughness: 0.92 }),
   };
   return cache;
 }

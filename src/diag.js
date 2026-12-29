@@ -9,7 +9,7 @@ export function snapVSyncDtMs(rawDtMs, avgFrameMs, vsyncHz, errState) {
   }
   const period = 1000 / vsyncHz;
   const mult = Math.round(rawDtMs / period);
-  const tol = Math.max(2.1, period * 0.28);
+  const tol = Math.min(period * 0.34, Math.max(0.85, period * 0.28));
   if (mult >= 1 && mult <= 3 && Math.abs(rawDtMs - mult * period) <= tol && Math.abs(avgFrameMs - period) <= period * 0.18) {
     const snapped = mult * period;
     let err = (errState ? errState.err : 0) + (rawDtMs - snapped);
@@ -106,8 +106,13 @@ export function diagnoseLag(sample = {}) {
     const compositorDropBad = presentHz > 0 && fps >= 90 && presentHz < fps * 0.80;
     const compositorDropWarn = presentHz > 0 && fps >= 90 && presentHz < fps * 0.90;
     const isHighHz = (refHz >= 88 || presentHz >= 88) && (!Number.isFinite(targetFps) || targetFps === 0 || targetFps >= 90);
-    const highHzBad = isHighHz && ((fps > 0 && fps < 85) || p95FrameMs >= 20 || hitchRatePct >= 10);
-    const highHzWarn = isHighHz && ((fps > 0 && fps < 112) || (presentHz > 0 && presentHz < 110) || avgFrameMs >= 9.2 || p95FrameMs >= 13.0 || hitchRatePct >= 2.0);
+    const rawHighHz = refHz >= 88 ? Math.round(refHz) : (presentHz >= 88 ? Math.max(120, Math.round(presentHz)) : 60);
+    const goalHz = isHighHz
+      ? Math.min((Number.isFinite(targetFps) && targetFps > 0) ? targetFps : 360, rawHighHz)
+      : 60;
+    const goalPeriod = 1000 / Math.max(60, goalHz);
+    const highHzBad = isHighHz && ((fps > 0 && fps < goalHz * 0.71) || p95FrameMs >= Math.max(11, goalPeriod * 2.4) || hitchRatePct >= 10);
+    const highHzWarn = isHighHz && ((fps > 0 && fps < goalHz * 0.935) || (presentHz > 0 && presentHz < goalHz * 0.917) || avgFrameMs >= goalPeriod * 1.104 || p95FrameMs >= Math.max(7.2, goalPeriod * 1.56) || hitchRatePct >= 2.0);
     const gpuSupersample = resScale > 1.02 && (highHzBad || highHzWarn || compositorDropBad || compositorDropWarn) && (avgWorkMs <= 0 || avgWorkMs < 4.5);
     suggestNativeRes = gpuSupersample;
     const renderBad = compositorDropBad || highHzBad || (fps > 0 && fps < 48) || p95FrameMs >= 30 || hitchRatePct >= 8;
@@ -127,11 +132,11 @@ export function diagnoseLag(sample = {}) {
     const netWarn = connected && (pingMs >= 55 || jitterMs >= 9 || isRelay);
 
     let renderAdvice = gpuSupersample
-      ? `CPU 仅耗时 ${avgWorkMs.toFixed(2)}ms，掉帧来自 ${Math.round(resScale * 100)}% 超采样像素填充过重；切回「100% 原生满清」即可保持 Retina 物理清晰度并稳定 120 FPS。`
+      ? `CPU 仅耗时 ${avgWorkMs.toFixed(2)}ms，掉帧来自 ${Math.round(resScale * 100)}% 超采样像素填充过重；切回「100% 原生满清」即可保持 Retina 物理清晰度并稳定 ${goalHz} FPS。`
       : (compositorDropBad || compositorDropWarn)
-        ? 'JS 主循环虽在 120Hz，但全屏高分 Retina 像素填充过重导致 GPU 实际呈帧偏低：可将渲染分辨率降至 85% 或画质切到「均衡/竞技」即可满帧。'
+        ? `JS 主循环虽在 ${goalHz}Hz，但全屏高分像素填充过重导致 GPU 实际呈帧偏低：可将渲染分辨率降至 85% 或画质切到「均衡/竞技」即可满帧。`
         : (highHzBad || highHzWarn)
-          ? '本地 120Hz 未能稳满帧：建议插电避免电池降频，并将画质切到「均衡」或将渲染分辨率降至 85%~100%。'
+          ? `本地 ${goalHz}Hz 未能稳满帧：建议插电避免电池降频，并将画质切到「均衡」或将渲染分辨率降至 85%~100%。`
           : '问题不在网络：请确认 Chrome/Edge 开启了硬件加速、笔记本插电且未省电，并将画质调低或渲染分辨率降到 75%。';
     if (!gpuSupersample && isNativeApp && nativeBuild > 0 && nativeBuild < 2 && (highHzBad || highHzWarn || compositorDropBad || compositorDropWarn)) {
       renderAdvice += ' 检测到当前运行的是旧版原生壳（热更仅更新网页内核），请改用最新构建的 dist/爆破行动.app 或重新安装最新 DMG 以启用 ProMotion 120Hz 锁定与不透明硬件直出优化。';
@@ -155,11 +160,11 @@ export function diagnoseLag(sample = {}) {
       code = 'render_bad';
       severity = 'bad';
       title = gpuSupersample
-        ? '渲染瓶颈：超采样导致 GPU 严重掉帧（未满 120Hz）'
+        ? `渲染瓶颈：超采样导致 GPU 严重掉帧（未满 ${goalHz}Hz）`
         : compositorDropBad
-          ? '渲染瓶颈：全屏 GPU 实际呈帧低于 120Hz'
+          ? `渲染瓶颈：全屏 GPU 实际呈帧低于 ${goalHz}Hz`
           : highHzBad
-            ? '渲染/设备瓶颈：120Hz 掉帧或帧时间尖峰明显'
+            ? `渲染/设备瓶颈：${goalHz}Hz 掉帧或帧时间尖峰明显`
             : '渲染/设备瓶颈：掉帧或帧时间尖峰明显';
       advice = renderAdvice;
     } else if (netBad) {
@@ -171,11 +176,11 @@ export function diagnoseLag(sample = {}) {
       code = 'render_warn';
       severity = 'warn';
       title = gpuSupersample
-        ? '渲染波动：超采样导致 GPU 掉帧（未满 120Hz）'
+        ? `渲染波动：超采样导致 GPU 掉帧（未满 ${goalHz}Hz）`
         : compositorDropWarn
           ? '渲染轻度波动：GPU 实际呈帧略低于目标'
           : highHzWarn
-            ? '渲染轻度波动：未稳满 120Hz 或偶发掉帧'
+            ? `渲染轻度波动：未稳满 ${goalHz}Hz 或偶发掉帧`
             : '渲染轻度波动：帧率略低或偶发小卡帧';
       advice = renderAdvice;
     } else if (netWarn) {

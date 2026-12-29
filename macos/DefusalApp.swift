@@ -1494,8 +1494,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let pass = jsStringLiteral(nb.password)
             return "{ directTurnPort: \(nb.directTurnPort), relayTurnPort: \(nb.relayTurnPort), user: \(user), pass: \(pass), physIf: \(phys), physIp: \(physIp), allocPorts: {} }"
         }()
+        let mutePrefix = (isSelfTest || isNetSelfTest || isUpdateSelfTest) ? "window.__SELF_TEST_MUTE__ = true;\n" : ""
         return """
-        window.__nativeHost = {
+        \(mutePrefix)window.__nativeHost = {
           isNative: true,
           platform: 'macos-arm64',
           highRefreshUnlocked: \(highRefreshUnlocked ? "true" : "false"),
@@ -1862,6 +1863,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 exit(1)
             }
         case "syncBotBrain":
+            if isSelfTest || isNetSelfTest || isUpdateSelfTest { break }
             if let raw = dict["data"] as? String, raw.utf8.count > 0, raw.utf8.count <= 2_000_000 {
                 let dst = botBrainURL
                 botBrainQueue.async {
